@@ -172,32 +172,86 @@ class Props:
     conds: tuple[Cond, ...] = ()
 
     # ------------------------------------------------------------------ closure
+    def _index(self):
+        """FDs indexed by determinant column, for a linear-time closure."""
+        idx = self.__dict__.get("_idx")
+        if idx is None:
+            by_col: dict[str, list[int]] = {}
+            by_wild: dict[str, list[str]] = {}
+            empty: list[int] = []
+            counts: list[int] = []
+            for i, fd in enumerate(self.fds):
+                counts.append(len(fd.lhs))
+                if not fd.lhs:
+                    empty.append(i)
+                for c in fd.lhs:
+                    lst = by_col.get(c)
+                    if lst is None:
+                        by_col[c] = lst = []
+                        w = _wild(c)
+                        if w:
+                            by_wild.setdefault(w, []).append(c)
+                    lst.append(i)
+            idx = (by_col, by_wild, empty, counts)
+            object.__setattr__(self, "_idx", idx)
+        return idx
+
     def closure(self, seed: Iterable[str], assume_nn: Iterable[str] = ()) -> Closure:
         cl = Closure(seed, self.notnull | frozenset(assume_nn))
-        pending = [fd for fd in self.fds]
-        changed = True
-        while changed and pending:
-            changed = False
-            rest = []
-            for fd in pending:
-                if not cl.has_all(fd.lhs):
-                    rest.append(fd)
-                    continue
-                lhs_nn = all(c in cl.nn for c in fd.lhs)
-                if fd.lax and not lhs_nn:
-                    rest.append(fd)
-                    continue
-                for c in fd.rhs:
-                    if c not in cl.cols:
-                        cl.cols.add(c)
-                        cl.via[c] = fd
-                        changed = True
-                if fd.nn_rhs and lhs_nn:
-                    before = len(cl.nn)
-                    cl.nn |= fd.rhs
-                    if len(cl.nn) != before:
-                        changed = True
-            pending = rest
+        fds = self.fds
+        if not fds:
+            return cl
+        by_col, by_wild, empty, counts = self._index()
+        need = list(counts)
+        cols, nn, via = cl.cols, cl.nn, cl.via
+        satisfied: set[str] = set()
+        ready: list[int] = list(empty)
+        waiting: list[int] = []  # lax FDs whose determinant is present but not known non-NULL
+        late_nn: list[int] = []  # fired FDs whose nn_rhs could not be applied yet
+
+        def mark(tok: str) -> None:
+            if tok in by_col and tok not in satisfied:
+                satisfied.add(tok)
+                for i in by_col[tok]:
+                    need[i] -= 1
+                    if need[i] == 0:
+                        ready.append(i)
+            if tok in by_wild:
+                for c in by_wild[tok]:
+                    if c not in satisfied:
+                        satisfied.add(c)
+                        for i in by_col[c]:
+                            need[i] -= 1
+                            if need[i] == 0:
+                                ready.append(i)
+
+        for tok in list(cols):
+            mark(tok)
+        while ready:
+            i = ready.pop()
+            fd = fds[i]
+            lhs_nn = fd.lhs <= nn
+            if fd.lax and not lhs_nn:
+                waiting.append(i)
+                continue
+            new = fd.rhs - cols
+            if new:
+                cols |= new
+                for c in new:
+                    via[c] = fd
+                    mark(c)
+            if fd.nn_rhs:
+                if lhs_nn:
+                    if not fd.rhs <= nn:
+                        nn |= fd.rhs
+                        if waiting:
+                            ready.extend(waiting)
+                            waiting = []
+                        if late_nn:
+                            ready.extend(late_nn)
+                            late_nn = []
+                else:
+                    late_nn.append(i)
         return cl
 
     # ------------------------------------------------------------- key queries
@@ -287,7 +341,6 @@ class Props:
     def candidate_keys(self, visible: Sequence[str], limit: int = MAX_KEYS) -> list[Key]:
         """Minimal keys expressible using only ``visible`` columns."""
         vis = list(dict.fromkeys(visible))
-        vis_set = set(vis)
         found: dict[Cols, Key] = {}
 
         def add(cols: Cols, strict: bool, basis: Cols) -> None:
@@ -300,9 +353,6 @@ class Props:
                 continue
             pool = self._relevant(base.cols, vis)
             for lax in (False, True):
-                if lax and any(k.strict and k.cols <= frozenset(pool) for k in found.values()):
-                    # a strict key over (a subset of) the same pool already exists
-                    pass
                 in_base = [c for c in pool if c in base.cols]
                 out_base = [c for c in pool if c not in base.cols]
                 orders = (out_base[::-1] + in_base[::-1], in_base + out_base[::-1])
@@ -398,27 +448,32 @@ class Props:
             if not rhs:
                 return
             if lax:
-                strict_cl = self.closure(lhs)
-                if all(strict_cl.has(c) for c in rhs):
+                prev_strict = fds.get((lhs, False))
+                if prev_strict is not None and rhs <= prev_strict.rhs:
                     return
             nn = lax and all(c in cl.nn for c in rhs)
             prev = fds.get((lhs, lax))
             if prev is None or not rhs <= prev.rhs:
                 fds[(lhs, lax)] = FD(lhs, rhs, lax=lax, nn_rhs=nn, basis=cl.explain(rhs))
 
+        # Only determinants that can fire some FD are worth a closure.
+        by_col = self._index()[0] if self.fds else {}
+        any_lax = any(fd.lax for fd in self.fds)
         seen_lhs: set[Cols] = set()
         add_fd(frozenset(), False)
-        for c in vis:
-            seen_lhs.add(frozenset([c]))
-        for fd in self.fds:
-            if fd.lhs and fd.lhs <= vis_set:
-                seen_lhs.add(fd.lhs)
         const_cols = frozenset(c for c in vis if c in self.closure(()).cols)
+        for c in vis:
+            if c in by_col and c not in const_cols:
+                seen_lhs.add(frozenset([c]))
+        for fd in self.fds:
+            if len(fd.lhs) > 1 and fd.lhs <= vis_set:
+                seen_lhs.add(fd.lhs - const_cols)
         for lhs in seen_lhs:
-            if lhs <= const_cols:
+            if not lhs:
                 continue
             add_fd(lhs, False)
-            add_fd(lhs, True)
+            if any_lax:
+                add_fd(lhs, True)
         conds = tuple(c for c in self.conds if c.terms() <= vis_set)
         return Props(
             tuple(keys),

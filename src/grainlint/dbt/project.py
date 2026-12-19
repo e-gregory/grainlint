@@ -1,0 +1,495 @@
+"""Whole-project grain inference over a dbt manifest.
+
+Models are analysed in dependency order.  For each model we keep two relation
+types:
+
+``inferred``  what the model's own SQL proves, given what is known upstream
+``known``     ``inferred`` plus the facts asserted by the model's own tests
+
+A uniqueness test is *redundant* when ``inferred`` already proves it: the
+proof only uses the model's SQL and facts established upstream, never the test
+itself, so removing every redundant test leaves all remaining guarantees
+intact (induction over the DAG).
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping
+
+from ..analyzer import Analysis, Analyzer, JoinInfo, Options
+from ..props import ALL, Cond, Key, Props
+from ..relation import Catalog, RelType, format_key, format_keys, norm
+from .manifest import Manifest, Node, TestFact, load_manifest
+from .render import Relation, Renderer, RenderError
+
+MERGE_STRATEGIES = {None, "", "merge", "delete+insert", "default"}
+
+
+@dataclass
+class TestResult:
+    test: TestFact
+    #: proven | implied | unproven | conditional
+    verdict: str
+    strength: str | None = None  # strict | lax (what was proven)
+    basis: list[str] = field(default_factory=list)
+    #: a strictly smaller column set that is already provably unique
+    narrower: tuple[str, ...] | None = None
+    note: str = ""
+
+    @property
+    def assumptions(self) -> list[str]:
+        return [b for b in self.basis if b.startswith("assume:")]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "test": self.test.unique_id, "name": self.test.name, "kind": self.test.kind,
+            "columns": list(self.test.columns), "verdict": self.verdict, "strength": self.strength,
+            "basis": self.basis, "narrower": list(self.narrower) if self.narrower else None, "note": self.note,
+            "origin": self.test.origin,
+        }  # fmt: skip
+
+
+@dataclass
+class DeclaredResult:
+    """A grain declared in config (``unique_key``, constraint, ``meta``) checked against inference."""
+
+    source: str  # unique_key | constraint | meta
+    columns: tuple[str, ...]
+    #: proven | narrower | coarser | unproven | unknown
+    verdict: str
+    detail: str = ""
+    tested: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"source": self.source, "columns": list(self.columns), "verdict": self.verdict, "detail": self.detail,
+                "tested": self.tested}  # fmt: skip
+
+
+@dataclass
+class ModelResult:
+    node: Node
+    status: str = "ok"  # ok | source | seed | no-sql | render-error | parse-error | error
+    error: str | None = None
+    sql: str | None = None
+    sql_origin: str | None = None  # compiled | rendered
+    analysis: Analysis | None = None
+    inferred: RelType = field(default_factory=RelType.unknown)
+    known: RelType = field(default_factory=RelType.unknown)
+    tests: list[TestResult] = field(default_factory=list)
+    declared: list[DeclaredResult] = field(default_factory=list)
+    #: keys the SELECT proves per run but which do not carry over to the stored table
+    per_run_only: bool = False
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return self.node.name
+
+    @property
+    def joins(self) -> list[JoinInfo]:
+        return self.analysis.joins if self.analysis else []
+
+    @property
+    def grain(self) -> str:
+        return self.known.describe()
+
+    @property
+    def grain_origin(self) -> str:
+        """inferred | tested | declared | unknown: where the model's grain comes from."""
+        if self.inferred.keys:
+            return "inferred"
+        if self.known.keys:
+            if any(any(b.startswith("config:") or b.startswith("constraint:") for b in k.basis) for k in self.known.keys):
+                if not any(any(b.startswith("test:") for b in k.basis) for k in self.known.keys):
+                    return "declared"
+            return "tested"
+        return "unknown"
+
+    def to_dict(self, with_sql: bool = False) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "id": self.node.unique_id, "name": self.node.name, "resource_type": self.node.resource_type,
+            "materialized": self.node.materialized, "path": self.node.path, "status": self.status, "error": self.error,
+            "grain": self.grain, "grain_origin": self.grain_origin, "inferred": self.inferred.describe(),
+            "keys": self.known.to_dict()["keys"], "columns": list(self.known.columns),
+            "depends_on": list(self.node.depends_on),
+            "tests": [t.to_dict() for t in self.tests], "declared": [d.to_dict() for d in self.declared],
+            "joins": [j.to_dict() for j in self.joins], "per_run_only": self.per_run_only, "notes": self.notes,
+        }  # fmt: skip
+        if with_sql:
+            d["sql"] = self.sql
+            d["selects"] = [s.to_dict() for s in self.analysis.selects] if self.analysis else []
+        return d
+
+
+@dataclass
+class ProjectAnalysis:
+    manifest: Manifest
+    results: dict[str, ModelResult] = field(default_factory=dict)
+    seconds: float = 0.0
+
+    # ----------------------------------------------------------------- views
+    def models(self) -> list[ModelResult]:
+        return [r for r in self.results.values() if r.node.resource_type in ("model", "snapshot")]
+
+    def by_name(self, name: str) -> ModelResult | None:
+        for r in self.results.values():
+            if r.node.name == name:
+                return r
+        return None
+
+    def redundant_tests(self, include_assumed: bool = True) -> list[tuple[ModelResult, TestResult]]:
+        out = []
+        for r in self.models():
+            for t in r.tests:
+                if t.test.kind == "unique" and t.verdict == "proven" and (include_assumed or not t.assumptions):
+                    out.append((r, t))
+        return out
+
+    def fanout_joins(self) -> list[tuple[ModelResult, JoinInfo]]:
+        return [(r, j) for r in self.models() for j in r.joins if j.fans_out]
+
+    def unknown_joins(self) -> list[tuple[ModelResult, JoinInfo]]:
+        return [(r, j) for r in self.models() for j in r.joins if j.cardinality == "unknown"]
+
+    def declared_issues(self) -> list[tuple[ModelResult, DeclaredResult]]:
+        return [(r, d) for r in self.models() for d in r.declared if d.verdict in ("narrower", "coarser", "unproven")]
+
+    def summary(self) -> dict[str, Any]:
+        ms = self.models()
+        ok = [r for r in ms if r.status == "ok"]
+        tests = [t for r in ms for t in r.tests if t.test.kind == "unique"]
+        joins = [j for r in ms for j in r.joins]
+        cards: dict[str, int] = {}
+        for j in joins:
+            cards[j.cardinality] = cards.get(j.cardinality, 0) + 1
+        status: dict[str, int] = {}
+        for r in ms:
+            status[r.status] = status.get(r.status, 0) + 1
+        origin: dict[str, int] = {}
+        for r in ms:
+            origin[r.grain_origin] = origin.get(r.grain_origin, 0) + 1
+        return {
+            "models": len(ms), "analysed": len(ok), "status": status, "grain_origin": origin,
+            "grain_inferred": sum(1 for r in ok if r.inferred.keys),
+            "grain_known": sum(1 for r in ms if r.known.keys),
+            "unique_tests": len(tests),
+            "unique_tests_proven": sum(1 for t in tests if t.verdict == "proven"),
+            "unique_tests_proven_without_assumptions": sum(1 for t in tests if t.verdict == "proven" and not t.assumptions),
+            "unique_tests_implied_by_sibling": sum(1 for t in tests if t.verdict == "implied"),
+            "unique_tests_wider_than_needed": sum(1 for t in tests if t.narrower),
+            "joins": len(joins), "join_cardinality": cards,
+            "declared_checked": sum(len(r.declared) for r in ms),
+            "declared_issues": len(self.declared_issues()),
+            "seconds": round(self.seconds, 2),
+        }  # fmt: skip
+
+    def to_dict(self, with_sql: bool = False) -> dict[str, Any]:
+        return {
+            "project": self.manifest.project_name, "adapter": self.manifest.adapter_type, "summary": self.summary(),
+            "nodes": [r.to_dict(with_sql) for r in self.results.values()],
+        }  # fmt: skip
+
+
+# --------------------------------------------------------------------------- analysis
+
+
+def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: Options | None = None,
+                     project_dir: str | None = None, vars: Mapping[str, Any] | None = None,
+                     select: Iterable[str] | None = None, trust_unique_key: bool = True,
+                     trust_constraints: bool = False, env_vars: Mapping[str, str] | None = None,
+                     progress: Callable[[int, int], None] | None = None) -> ProjectAnalysis:  # fmt: skip
+    """Infer grain for every model of a dbt project.
+
+    ``trust_unique_key``  treat an incremental model's ``unique_key`` as a key of the
+                          stored table even when the batch query is not provably unique on it
+    ``trust_constraints`` treat (usually unenforced) ``primary_key`` / ``unique`` model
+                          constraints as facts rather than as claims to verify
+    """
+    if not isinstance(manifest, Manifest):
+        manifest = load_manifest(manifest, project_dir)
+    t0 = time.time()
+    pa = ProjectAnalysis(manifest)
+    ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints)
+    wanted = set(select) if select else None
+    order = manifest.order()
+    for uid, n in manifest.nodes.items():
+        if n.resource_type == "source":
+            pa.results[uid] = ctx.source(n)
+    for i, node in enumerate(order):
+        res = ctx.model(node)
+        pa.results[node.unique_id] = res
+        if progress:
+            progress(i + 1, len(order))
+    if wanted:
+        pa.results = {u: r for u, r in pa.results.items() if r.node.name in wanted or u in wanted}
+    pa.seconds = time.time() - t0
+    return pa
+
+
+class _Context:
+    def __init__(self, manifest: Manifest, options: Options | None, vars: Mapping[str, Any] | None,
+                 env_vars: Mapping[str, str] | None, trust_unique_key: bool, trust_constraints: bool):  # fmt: skip
+        self.m = manifest
+        self.options = options or Options()
+        self.catalog = Catalog()
+        self.trust_unique_key = trust_unique_key
+        self.trust_constraints = trust_constraints
+        self.current: Node | None = None
+        self._renderer: Renderer | None = None
+        self._vars = {**manifest.vars, **dict(vars or {})}
+        self._env_vars = env_vars
+
+    # ---------------------------------------------------------------- render
+    @property
+    def renderer(self) -> Renderer:
+        if self._renderer is None:
+            self._renderer = Renderer(
+                self.m.macros, adapter_type=self.m.adapter_type, project_name=self.m.project_name, vars=self._vars,
+                resolve_ref=self._ref, resolve_source=self._source, env_vars=self._env_vars,
+            )  # fmt: skip
+        return self._renderer
+
+    def _relation(self, n: Node) -> Relation:
+        return Relation(n.database, n.schema, n.alias or n.name, n.catalog_name)
+
+    def _ref(self, *args: Any, **kwargs: Any) -> Relation:
+        n = self.m.resolve_ref(self.current, *args, **kwargs)
+        if n is None:
+            name = [a for a in args if isinstance(a, str)]
+            return Relation(None, None, name[-1] if name else "unknown_ref")
+        return self._relation(n)
+
+    def _source(self, *args: Any) -> Relation:
+        if len(args) >= 2:
+            n = self.m.resolve_source(args[0], args[1])
+            if n is not None:
+                return self._relation(n)
+            return Relation(None, str(args[0]), str(args[1]))
+        return Relation(None, None, str(args[0]) if args else "unknown_source")
+
+    def _sql(self, node: Node, incremental: bool = False) -> tuple[str, str]:
+        if node.compiled_code and not incremental:
+            return node.compiled_code, "compiled"
+        if node.raw_code is None:
+            raise RenderError("no SQL in manifest")
+        self.current = node
+        try:
+            sql = self.renderer.render(node.raw_code, this=self._relation(node), config=node.config,
+                                       model={"name": node.name, "unique_id": node.unique_id, "alias": node.alias,
+                                              "config": node.config, "path": node.path, "tags": node.tags},
+                                       incremental=incremental)  # fmt: skip
+        finally:
+            self.current = None
+        return sql, "rendered"
+
+    # ----------------------------------------------------------------- facts
+    def _facts(self, node: Node) -> list[TestFact]:
+        facts = list(node.tests)
+        if self.trust_constraints:
+            facts += self.m.constraints.get(node.unique_id, [])
+        return facts
+
+    def _apply_facts(self, rel: RelType, node: Node, facts: Iterable[TestFact], skip: TestFact | None = None) -> RelType:
+        keys: list[Key] = []
+        nn: set[str] = set()
+        for f in facts:
+            if f is skip or f.where:
+                continue
+            if f.kind == "not_null":
+                nn |= set(f.columns)
+            elif f.kind == "unique":
+                keys.append(Key(frozenset(f.columns), f.strict, frozenset([f"{f.origin}:{node.name}({', '.join(f.columns)})"])))
+        props = rel.props
+        if nn:
+            props = props.with_notnull(nn)
+        if keys:
+            props = props.with_keys(keys)
+            props = props.with_notnull(())  # re-evaluate strictness against NOT NULL facts
+            props = Props(tuple(_strictify(props.keys, props.notnull)), props.fds, props.notnull, props.consts, props.conds)
+        cols = rel.columns
+        if rel.open and node.columns:
+            cols = tuple(dict.fromkeys(list(rel.columns) + node.columns))
+        return RelType(cols, rel.open, props)
+
+    # --------------------------------------------------------------- sources
+    def source(self, node: Node) -> ModelResult:
+        res = ModelResult(node, status="source")
+        base = RelType(tuple(node.columns), True, Props())
+        res.known = self._apply_facts(base, node, self._facts(node))
+        self._register(node, res.known)
+        return res
+
+    def _register(self, node: Node, rel: RelType) -> None:
+        self.catalog.add(node.catalog_name, rel, label=node.unique_id)
+
+    # ---------------------------------------------------------------- models
+    def model(self, node: Node) -> ModelResult:
+        res = ModelResult(node)
+        if node.resource_type == "seed":
+            res.status = "seed"
+            base = RelType(tuple(node.columns), True, Props())
+        elif node.language != "sql":
+            res.status = "no-sql"
+            res.error = f"{node.language} model"
+            base = RelType(tuple(node.columns), True, Props())
+        else:
+            base = self._infer(node, res)
+        res.inferred = base
+        stored = self._stored(node, res, base)
+        facts = self._facts(node)
+        res.known = self._apply_facts(stored, node, facts)
+        if node.resource_type in ("model", "snapshot"):
+            self._judge_tests(node, res, stored, facts)
+            self._judge_declared(node, res, base)
+        self._register(node, res.known)
+        return res
+
+    def _infer(self, node: Node, res: ModelResult) -> RelType:
+        try:
+            sql, origin = self._sql(node)
+        except RenderError as e:
+            res.status, res.error = "render-error", str(e)[:300]
+            return RelType(tuple(node.columns), True, Props())
+        res.sql, res.sql_origin = sql, origin
+        an = Analyzer(self.catalog, self.m.dialect, self.options)
+        try:
+            a = an.analyze(sql, name=node.name)
+        except Exception as e:  # never let one model stop the project
+            res.status, res.error = "error", f"{type(e).__name__}: {e}"[:300]
+            return RelType(tuple(node.columns), True, Props())
+        res.analysis = a
+        if a.error:
+            res.status, res.error = "parse-error", a.error[:300]
+            return RelType(tuple(node.columns), True, Props())
+        rel = a.rel
+        if node.materialized == "incremental" and node.raw_code and "is_incremental" in node.raw_code and origin == "rendered":
+            # the grain must hold for the incremental branch of the query too
+            try:
+                sql2, _ = self._sql(node, incremental=True)
+                a2 = Analyzer(self.catalog, self.m.dialect, self.options).analyze(sql2, name=node.name)
+                if a2.error:
+                    raise RenderError(a2.error)
+                keep = [k for k in rel.keys if ALL not in k.cols and a2.rel.key_status(k.cols)]
+                keep = [Key(k.cols, k.strict and a2.rel.key_status(k.cols)[0] == "strict", k.basis) for k in keep]
+                if len(keep) != len(rel.keys):
+                    res.notes.append("some keys hold only for the full-refresh branch of the query")
+                rel = RelType(rel.columns, rel.open, Props(tuple(keep), rel.props.fds, rel.props.notnull & a2.rel.props.notnull,
+                                                           {}, ()))  # fmt: skip
+            except RenderError as e:
+                res.notes.append(f"incremental branch not analysed: {e}"[:200])
+                rel = RelType(rel.columns, rel.open, Props((), (), frozenset(), {}, ()))
+        return rel
+
+    def _stored(self, node: Node, res: ModelResult, rel: RelType) -> RelType:
+        """Grain of the *stored* relation, which can differ from the grain of one run's SELECT."""
+        if node.resource_type == "snapshot":
+            return self._snapshot(node, rel)
+        if node.materialized != "incremental":
+            return rel
+        uk = node.unique_key
+        strategy = node.config.get("incremental_strategy")
+        merges = uk is not None and strategy in MERGE_STRATEGIES
+        if not merges:
+            # append-only (or partition-overwrite): rows accumulate across runs
+            if rel.keys:
+                res.per_run_only = True
+                res.notes.append("incremental without a merge key: per-run keys do not carry over to the table")
+            return RelType(rel.columns, rel.open, Props((), (), frozenset(), {}, ()))
+        st = rel.key_status(uk)
+        keys: list[Key] = []
+        if st is not None:
+            keys.append(Key(frozenset(uk), False, st[1] | frozenset(["incremental merge on unique_key"])))
+        elif self.trust_unique_key:
+            keys.append(Key(frozenset(uk), False, frozenset([f"config:{node.name}.unique_key (not proven for a batch)"])))
+        if rel.keys and (st is None or len(rel.keys) > 1):
+            res.per_run_only = True
+        return RelType(rel.columns, rel.open, Props(tuple(keys), (), frozenset(), {}, ()))
+
+    def _snapshot(self, node: Node, rel: RelType) -> RelType:
+        cols = tuple(dict.fromkeys(list(rel.columns) + ["dbt_scd_id", "dbt_updated_at", "dbt_valid_from", "dbt_valid_to"]))
+        b = frozenset(["snapshot"])
+        keys = [Key(frozenset(["dbt_scd_id"]), True, b)]
+        conds = []
+        uk = node.unique_key
+        if uk:
+            keys.append(Key(frozenset(uk) | {"dbt_valid_from"}, False, b))
+            conds.append(Cond("dbt_valid_to", "is_null", None, key=Key(frozenset(uk), False, frozenset(["snapshot current rows"]))))
+        return RelType(cols, rel.open, Props(tuple(keys), (), frozenset(["dbt_scd_id", "dbt_valid_from"]), {}, tuple(conds)))
+
+    # ----------------------------------------------------------------- tests
+    def _judge_tests(self, node: Node, res: ModelResult, stored: RelType, facts: list[TestFact]) -> None:
+        for f in node.tests:
+            if f.kind != "unique":
+                continue
+            if f.where:
+                res.tests.append(TestResult(f, "conditional", note="test has a where filter; not evaluated"))
+                continue
+            need_strict = f.strict
+            st = stored.key_status(f.columns)
+            if st is not None and (st[0] == "strict" or not need_strict):
+                tr = TestResult(f, "proven", st[0], sorted(st[1]))
+            else:
+                others = self._apply_facts(stored, node, facts, skip=f)
+                st2 = others.key_status(f.columns)
+                if st2 is not None and (st2[0] == "strict" or not need_strict):
+                    tr = TestResult(f, "implied", st2[0], sorted(st2[1]), note="implied by other tests on this model")
+                else:
+                    tr = TestResult(f, "unproven")
+                    if st is not None:
+                        tr.note = "unique where non-NULL is proven, but this test also counts NULLs as duplicates"
+            if len(f.columns) > 1:
+                for k in stored.keys:
+                    if k.cols and k.cols < frozenset(f.columns) and ALL not in k.cols:
+                        tr.narrower = tuple(sorted(k.cols))
+                        break
+            res.tests.append(tr)
+
+    def _judge_declared(self, node: Node, res: ModelResult, batch: RelType) -> None:
+        decls: list[tuple[str, tuple[str, ...]]] = []
+        if node.unique_key and node.resource_type == "model":
+            decls.append(("unique_key", node.unique_key))
+        if not self.trust_constraints:
+            for c in self.m.constraints.get(node.unique_id, []):
+                if c.kind == "unique":
+                    decls.append((f"constraint:{c.name}", c.columns))
+        for key in ("grain", "primary_key", "unique_key"):
+            v = node.meta.get(key)
+            cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None
+            if cols and all(isinstance(c, str) and c.replace("_", "").isalnum() for c in cols):
+                decls.append((f"meta.{key}", tuple(norm(c) for c in cols)))
+        if res.status != "ok":
+            return
+        tested = {frozenset(t.columns) for t in node.tests if t.kind == "unique" and not t.where}
+        for source, cols in decls:
+            cset = frozenset(cols)
+            d = DeclaredResult(source, cols, "unknown", tested=cset in tested)
+            st = batch.key_status(cols)
+            if st is not None:
+                d.verdict = "proven"
+                narrower = next((k for k in batch.keys if k.cols and k.cols < cset), None)
+                if narrower is not None:
+                    d.verdict = "narrower"
+                    d.detail = f"{format_key(narrower)} alone is already unique; the declared key is wider than the grain"
+            elif batch.keys:
+                finer = next((k for k in batch.keys if cset < k.cols and ALL not in k.cols), None)
+                if finer is not None:
+                    d.verdict = "coarser"
+                    d.detail = (
+                        f"the query's provable grain is {format_key(finer)}, which is finer than the declared key; "
+                        f"({', '.join(cols)}) is unique only if the extra column(s) never vary"
+                    )
+                else:
+                    d.verdict = "unproven"
+                    d.detail = f"the query's provable grain is {format_keys(batch.keys)}; the declared key does not follow from it"
+            else:
+                fan = [j for j in res.joins if j.fans_out]
+                if fan:
+                    d.verdict = "unproven"
+                    d.detail = f"not provable, and the query contains {len(fan)} fan-out join(s)"
+            res.declared.append(d)
+
+
+def _strictify(keys: Iterable[Key], notnull: frozenset) -> list[Key]:
+    return [Key(k.cols, k.strict or (bool(k.cols) and k.cols <= notnull and ALL not in k.cols), k.basis) for k in keys]

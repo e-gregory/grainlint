@@ -1,0 +1,454 @@
+"""Offline rendering of dbt model SQL from ``raw_code``.
+
+``dbt parse`` writes a manifest without ``compiled_code`` (compiling needs a
+warehouse connection).  Everything needed to render most models is in the
+manifest though: the model's Jinja, every macro's source, and the resolved
+relation names.  This module is a small, dependency-light stand-in for dbt's
+compiler: it runs with ``execute = False``, so introspective macros take their
+parse-time branch, exactly as they do inside ``dbt parse``.
+
+It is deliberately forgiving: anything it cannot render raises
+:class:`RenderError` and the model is reported as "not analysed".
+"""
+
+from __future__ import annotations
+
+import datetime
+import itertools
+import json
+import os
+import re
+from typing import Any, Callable, Mapping
+
+try:  # pragma: no cover - exercised implicitly
+    import jinja2
+    import jinja2.ext
+    import jinja2.sandbox
+except ImportError:  # pragma: no cover
+    jinja2 = None  # type: ignore[assignment]
+
+
+class RenderError(Exception):
+    pass
+
+
+class _Return(Exception):
+    def __init__(self, value: Any):
+        self.value = value
+
+
+_ADAPTER_CHAIN = {
+    "snowflake": ["snowflake", "default"],
+    "bigquery": ["bigquery", "default"],
+    "postgres": ["postgres", "default"],
+    "redshift": ["redshift", "postgres", "default"],
+    "databricks": ["databricks", "spark", "default"],
+    "spark": ["spark", "default"],
+    "duckdb": ["duckdb", "postgres", "default"],
+    "trino": ["trino", "default"],
+    "athena": ["athena", "default"],
+    "clickhouse": ["clickhouse", "default"],
+    "sqlserver": ["sqlserver", "default"],
+    "fabric": ["fabric", "sqlserver", "default"],
+}
+
+
+class Relation:
+    """Minimal stand-in for ``dbt.adapters.base.BaseRelation``."""
+
+    def __init__(self, database: str | None, schema: str | None, identifier: str | None, rendered: str | None = None,
+                 type: str | None = None):  # fmt: skip
+        self.database = database
+        self.schema = schema
+        self.identifier = identifier
+        self.name = identifier
+        self.table = identifier
+        self.type = type
+        self._rendered = rendered
+
+    def __str__(self) -> str:
+        if self._rendered:
+            return self._rendered
+        return ".".join(p for p in (self.database, self.schema, self.identifier) if p)
+
+    render = __str__
+
+    def include(self, database: bool = True, schema: bool = True, identifier: bool = True) -> "Relation":
+        parts = [p for p, keep in ((self.database, database), (self.schema, schema), (self.identifier, identifier)) if keep and p]
+        return Relation(self.database if database else None, self.schema if schema else None,
+                        self.identifier if identifier else None, ".".join(parts))  # fmt: skip
+
+    def quote(self, **_: Any) -> "Relation":
+        return self
+
+    def replace_path(self, **kw: Any) -> "Relation":
+        return Relation(kw.get("database", self.database), kw.get("schema", self.schema), kw.get("identifier", self.identifier))
+
+    def incorporate(self, **_: Any) -> "Relation":
+        return self
+
+    is_table = True
+    is_view = False
+    is_cte = False
+
+    def __eq__(self, other: object) -> bool:
+        return str(self) == str(other)
+
+    def __hash__(self) -> int:
+        return hash(str(self))
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        return None
+
+
+class _Obj:
+    """Attribute bag whose unknown attributes are permissive no-ops."""
+
+    def __init__(self, **kw: Any):
+        self.__dict__.update(kw)
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        return _noop
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.__dict__.get(key, default)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.__dict__.get(key)
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.__dict__
+
+
+def _noop(*_: Any, **__: Any) -> Any:
+    return None
+
+
+class _Config:
+    def __init__(self, cfg: Mapping[str, Any]):
+        self._cfg = dict(cfg)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> str:
+        return ""
+
+    def get(self, key: str, default: Any = None, validator: Any = None) -> Any:
+        v = self._cfg.get(key)
+        return default if v is None else v
+
+    def require(self, key: str, validator: Any = None) -> Any:
+        return self._cfg.get(key)
+
+    def set(self, *_: Any, **__: Any) -> str:
+        return ""
+
+    def persist_relation_docs(self) -> bool:
+        return False
+
+    def persist_column_docs(self) -> bool:
+        return False
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        return self._cfg.get(item)
+
+
+class _Namespace:
+    def __init__(self, name: str, macros: dict[str, Callable]):
+        self._name = name
+        self._macros = macros
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        try:
+            return self._macros[item]
+        except KeyError:
+            raise RenderError(f"macro {self._name}.{item} not found") from None
+
+    def get(self, item: str, default: Any = None) -> Any:
+        return self._macros.get(item, default)
+
+    def __contains__(self, item: str) -> bool:
+        return item in self._macros
+
+    def __getitem__(self, item: str) -> Any:
+        return getattr(self, item)
+
+
+_MACRO_RE = re.compile(r"{%-?\s*macro\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+class _Macro:
+    """Lazily compiled dbt macro; turns dbt's ``return()`` into a Python return."""
+
+    def __init__(self, renderer: "Renderer", package: str, name: str, sql: str):
+        self.r = renderer
+        self.package = package
+        self.name = name
+        self.sql = sql
+        self._fn: Any = None
+
+    def _compile(self) -> Any:
+        if self._fn is None:
+            try:
+                tpl = self.r.env.from_string(self.sql, globals=self.r.package_globals(self.package))
+                self._fn = getattr(tpl.module, self.name)
+            except jinja2.TemplateError as e:
+                raise RenderError(f"macro {self.package}.{self.name}: {e}") from e
+            except AttributeError:
+                raise RenderError(f"macro {self.package}.{self.name} could not be loaded") from None
+        return self._fn
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        fn = self._compile()
+        self.r.depth += 1
+        if self.r.depth > 200:
+            self.r.depth = 0
+            raise RenderError("macro recursion too deep")
+        try:
+            return fn(*args, **kwargs)
+        except _Return as ret:
+            return ret.value
+        finally:
+            self.r.depth -= 1
+
+
+class Renderer:
+    """Renders model SQL using the macros stored in a manifest."""
+
+    def __init__(self, macros: Mapping[str, Mapping[str, Any]], *, adapter_type: str = "snowflake",
+                 project_name: str = "", vars: Mapping[str, Any] | None = None, target: Mapping[str, Any] | None = None,
+                 resolve_ref: Callable[..., Relation] | None = None, resolve_source: Callable[..., Relation] | None = None,
+                 env_vars: Mapping[str, str] | None = None):  # fmt: skip
+        if jinja2 is None:  # pragma: no cover
+            raise RenderError("jinja2 is required to render models without compiled_code (pip install grainlint[dbt])")
+        self.adapter_type = adapter_type
+        self.project_name = project_name
+        self.vars = dict(vars or {})
+        self.env_vars = dict(env_vars) if env_vars is not None else dict(os.environ)
+        self.resolve_ref = resolve_ref or (lambda *a, **k: Relation(None, None, a[-1]))
+        self.resolve_source = resolve_source or (lambda a, b: Relation(None, a, b))
+        self.depth = 0
+        self.incremental = False
+        self.env = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"], autoescape=False)
+        self.env.filters.update(as_bool=lambda x: x, as_native=lambda x: x, as_number=lambda x: x, as_text=lambda x: x)
+        self.packages: dict[str, dict[str, _Macro]] = {}
+        for m in macros.values():
+            sql = m.get("macro_sql") or ""
+            name = m.get("name") or ""
+            found = _MACRO_RE.search(sql)
+            if not found or found.group(1) != name:
+                continue  # tests, materializations, docs blocks
+            self.packages.setdefault(m.get("package_name") or "", {})[name] = _Macro(self, m.get("package_name") or "", name, sql)
+        self.internal = [p for p in self.packages if p == "dbt" or p.startswith("dbt_") and p[4:] in _ADAPTER_CHAIN]
+        self._pkg_globals: dict[str, dict[str, Any]] = {}
+        tgt = {"name": "prod", "schema": "analytics", "database": "analytics", "type": adapter_type, "profile_name": "default",
+               "threads": 1, "warehouse": "wh", "user": "user", "role": "role", "account": "account"}  # fmt: skip
+        tgt.update(target or {})
+        self.target = _Obj(**tgt)
+        self._install_globals()
+
+    # ---------------------------------------------------------------- globals
+    def package_globals(self, package: str) -> dict[str, Any]:
+        g = self._pkg_globals.get(package)
+        if g is None:
+            g = dict(self.packages.get(package, {}))
+            self._pkg_globals[package] = g
+        return g
+
+    def _lookup(self, name: str, package: str | None = None) -> _Macro | None:
+        order = [package] if package else []
+        order += [self.project_name] + self.internal
+        for p in order:
+            m = self.packages.get(p or "", {}).get(name)
+            if m is not None:
+                return m
+        return None
+
+    def _dispatch(self, macro_name: str, macro_namespace: str | None = None, packages: Any = None) -> Callable:
+        if macro_namespace is None and "." in macro_name:
+            macro_namespace, macro_name = macro_name.split(".", 1)
+        search = [macro_namespace] if macro_namespace else []
+        search += [self.project_name] + self.internal
+        if macro_namespace == "dbt":
+            search = [self.project_name] + self.internal
+        for prefix in _ADAPTER_CHAIN.get(self.adapter_type, [self.adapter_type, "default"]):
+            for p in search:
+                m = self.packages.get(p or "", {}).get(f"{prefix}__{macro_name}")
+                if m is not None:
+                    return m
+        raise RenderError(f"no dispatch implementation for {macro_namespace or ''}.{macro_name}")
+
+    def _install_globals(self) -> None:
+        g = self.env.globals
+        for p in reversed(self.internal):
+            g.update(self.packages.get(p, {}))
+        g.update(self.packages.get(self.project_name, {}))
+        for p, macros in self.packages.items():
+            if p:
+                g[p] = _Namespace(p, dict(macros))
+        if "dbt" in self.packages:
+            merged: dict[str, Any] = {}
+            for p in reversed(self.internal):
+                merged.update(self.packages.get(p, {}))
+            g["dbt"] = _Namespace("dbt", merged)
+
+        def ret(value: Any = None) -> None:
+            raise _Return(value)
+
+        def var(name: str, default: Any = None) -> Any:
+            if name in self.vars:
+                return self.vars[name]
+            return default if default is not None else f"var_{name}"
+
+        def env_var(name: str, default: Any = None) -> Any:
+            if name in self.env_vars:
+                return self.env_vars[name]
+            return default if default is not None else name.lower()
+
+        def raise_error(msg: str = "", *_: Any, **__: Any) -> None:
+            raise RenderError(f"compiler error raised by macro: {msg}")
+
+        adapter = _Obj(
+            dispatch=self._dispatch,
+            type=lambda: self.adapter_type,
+            quote=lambda x: f'"{x}"',
+            get_columns_in_relation=lambda *a, **k: [],
+            get_relation=lambda *a, **k: None,
+            get_missing_columns=lambda *a, **k: [],
+            list_relations_without_caching=lambda *a, **k: [],
+            Relation=Relation,
+        )
+
+        def ref(*args: Any, **kwargs: Any) -> Relation:
+            return self.resolve_ref(*args, **kwargs)
+
+        def source(*args: Any) -> Relation:
+            return self.resolve_source(*args)
+
+        def statement(*_: Any, **kwargs: Any) -> str:
+            return ""
+
+        def fromjson(s: str, default: Any = None) -> Any:
+            try:
+                return json.loads(s)
+            except Exception:
+                return default
+
+        def fromyaml(s: str, default: Any = None) -> Any:
+            try:
+                import yaml
+
+                return yaml.safe_load(s)
+            except Exception:
+                return default
+
+        g.update(
+            {
+                "return": ret,
+                "var": var,
+                "env_var": env_var,
+                "ref": ref,
+                "source": source,
+                "builtins": _Obj(ref=ref, source=source, config=_Config({})),
+                "adapter": adapter,
+                "target": self.target,
+                "execute": False,
+                "is_incremental": lambda: self.incremental,
+                "should_full_refresh": lambda: False,
+                "flags": _Obj(FULL_REFRESH=False, WHICH="compile", STORE_FAILURES=False, full_refresh=False),
+                "exceptions": _Obj(raise_compiler_error=raise_error, raise_not_implemented=raise_error, warn=_noop,
+                                   raise_database_error=raise_error),  # fmt: skip
+                "log": lambda *a, **k: "",
+                "print": lambda *a, **k: "",
+                "run_query": lambda *a, **k: None,
+                "statement": statement,
+                "load_result": lambda *a, **k: None,
+                "store_result": lambda *a, **k: "",
+                "modules": _Obj(datetime=datetime, re=re, itertools=itertools),
+                "run_started_at": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
+                "invocation_id": "00000000-0000-0000-0000-000000000000",
+                "dbt_version": "1.0.0",
+                "project_name": self.project_name,
+                "tojson": lambda v, default=None, sort_keys=False: json.dumps(v, sort_keys=sort_keys, default=str),
+                "fromjson": fromjson,
+                "fromyaml": fromyaml,
+                "toyaml": lambda v, *a, **k: json.dumps(v, default=str),
+                "set": lambda v=(), default=None: set(v),
+                "set_strict": lambda v=(): set(v),
+                "zip": lambda *a, default=None: list(zip(*a)),
+                "zip_strict": lambda *a: list(zip(*a)),
+                "local_md5": lambda s: __import__("hashlib").md5(str(s).encode()).hexdigest(),
+                "api": _Obj(Relation=_Obj(create=lambda database=None, schema=None, identifier=None, **k: Relation(database, schema, identifier)),
+                            Column=_Obj()),  # fmt: skip
+                "graph": _Obj(nodes={}, sources={}),
+                "selected_resources": [],
+                "thread_id": "main",
+                "context": _Obj(),
+            }
+        )
+        g["dbt_metadata_envs"] = {}
+        self._builtin_macros()
+
+    def _builtin_macros(self) -> None:
+        """Replacements for macros that need a database at run time."""
+
+        def union_relations(relations: Any = (), column_override: Any = None, include: Any = (), exclude: Any = (),
+                            source_column_name: str | None = "_dbt_source_relation", where: str | None = None) -> str:  # fmt: skip
+            parts = []
+            for rel in relations or []:
+                head = f"cast('{rel}' as varchar) as {source_column_name}, " if source_column_name else ""
+                cond = f" where {where}" if where else ""
+                parts.append(f"(select {head}* from {rel}{cond})")
+            return "\n union all \n".join(parts)
+
+        def star(from_: Any = None, relation_alias: Any = False, except_: Any = (), prefix: str = "", suffix: str = "",
+                 quote_identifiers: bool = True, **kw: Any) -> str:  # fmt: skip
+            alias = kw.get("relation_alias", relation_alias)
+            return f"{alias}.*" if alias else "*"
+
+        def star_wrapper(*args: Any, **kwargs: Any) -> str:
+            kwargs.pop("from", None)
+            kwargs.pop("except", None)
+            return star(None, **{k: v for k, v in kwargs.items() if k in ("relation_alias",)})
+
+        if "dbt_utils" in self.packages:
+            ns = self.env.globals["dbt_utils"]
+            ns._macros["union_relations"] = union_relations
+            ns._macros["star"] = star_wrapper
+            ns._macros["get_relations_by_pattern"] = lambda *a, **k: []
+            ns._macros["get_relations_by_prefix"] = lambda *a, **k: []
+            self.package_globals("dbt_utils").update(union_relations=union_relations, star=star_wrapper)
+
+    # ----------------------------------------------------------------- render
+    def render(self, raw_code: str, *, this: Relation | None = None, config: Mapping[str, Any] | None = None,
+               model: Mapping[str, Any] | None = None, incremental: bool = False) -> str:  # fmt: skip
+        g = self.env.globals
+        cfg = _Config(config or {})
+        g["config"] = cfg
+        g["builtins"] = _Obj(ref=g["ref"], source=g["source"], config=cfg)
+        g["this"] = this or Relation(None, None, "this")
+        g["model"] = dict(model or {})
+        g["schema"] = (this.schema if this else None) or self.target.schema
+        g["database"] = (this.database if this else None) or self.target.database
+        self.incremental = incremental
+        self.depth = 0
+        try:
+            return self.env.from_string(raw_code).render()
+        except RenderError:
+            raise
+        except _Return as r:
+            return str(r.value or "")
+        except jinja2.TemplateError as e:
+            raise RenderError(f"{type(e).__name__}: {e}") from e
+        except RecursionError as e:
+            raise RenderError("recursion limit while rendering") from e
+        except Exception as e:  # macros can fail in arbitrary ways without a database
+            raise RenderError(f"{type(e).__name__}: {e}") from e
+        finally:
+            self.incremental = False

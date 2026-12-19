@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel
 
 from .props import ALL, FD, Cond, Key, Props, _prune, composite
 from .relation import Catalog, RelType, format_key, format_keys, norm
@@ -54,6 +55,7 @@ CARD_LABEL = {
     "explode": "row-expanding (lateral/unnest)",
     "range": "range join",
     "semi": "semi/anti join",
+    "anti": "anti join (unmatched rows only)",
     "unknown": "unknown cardinality",
 }
 
@@ -80,13 +82,15 @@ class JoinInfo:
     #: catalog labels of the relations feeding each side (for lineage views)
     left_tables: list[str] = field(default_factory=list)
     right_tables: list[str] = field(default_factory=list)
+    #: right-side terms that can only be NULL on an unmatched row (anti-join detection)
+    _probe: frozenset = field(default=frozenset(), repr=False, compare=False)
 
     @property
     def fans_out(self) -> bool:
         return self.cardinality in ("one_to_many", "many_to_many")
 
     def to_dict(self) -> dict[str, Any]:
-        d = dict(self.__dict__)
+        d = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
         d["on"] = [list(p) for p in self.on]
         d["label"] = CARD_LABEL.get(self.cardinality, self.cardinality)
         return d
@@ -124,6 +128,7 @@ class Issue:
     code: str
     message: str
     start: int | None = None
+    severity: str = "info"
     line: int | None = None
     col: int | None = None
 
@@ -230,6 +235,8 @@ class _Scope:
         self.input_names: set[str] = set()
         self.prefer_alias = False
         self.tables: dict[str, frozenset] = {}
+        #: alias -> the join that repeats its rows (for the double-counting check)
+        self.multiplied: dict[str, JoinInfo] = {}
 
     def alias_of(self, term: str) -> str | None:
         if term.startswith("(") or term.startswith("^") or term.startswith("?"):
@@ -365,11 +372,11 @@ class Analyzer:
         if getattr(obj, "start", None) is not None:
             obj.line, obj.col = line_col(self._sql, obj.start)
 
-    def _issue(self, code: str, message: str, node: exp.Expression | None = None) -> None:
+    def _issue(self, code: str, message: str, node: exp.Expression | None = None, severity: str = "info") -> None:
         pos = position(node)
         if any(i.code == code and i.message == message for i in self._an.issues):
             return
-        self._an.issues.append(Issue(code, message, pos[0] if pos else None))
+        self._an.issues.append(Issue(code, message, pos[0] if pos else None, severity))
 
     def _assume(self, name: str) -> bool:
         return name in self.options.assume
@@ -550,13 +557,12 @@ class Analyzer:
                 src = self._source(from_.this, scope)
                 self._add_source(scope, src)
                 scope.props = _prefixed(src)
-            for j in sel.args.get("joins") or []:
-                self._join(scope, j, sel, sinfo)
+            self._joins(scope, sel.args.get("joins") or [], sel, sinfo)
             for lat in sel.args.get("laterals") or []:
                 self._lateral_view(scope, lat, sinfo)
             where = sel.args.get("where")
             if where is not None:
-                self._filter(scope, where.this)
+                self._anti_joins(scope, sinfo, self._filter(scope, where.this))
             for e in sel.expressions:
                 if isinstance(e, exp.Alias):
                     scope.aliases.setdefault(norm(e.alias), e.this)
@@ -809,7 +815,7 @@ class Analyzer:
             if not ident.args.get("quoted"):
                 ident.set("this", str(ident.this).lower())
         try:
-            text = c.sql(comments=False)
+            text = c.sql(comments=False, unsupported_level=ErrorLevel.IGNORE)
         except Exception:  # pragma: no cover - generator edge cases
             text = repr(c)
         return f"({text})"
@@ -1179,11 +1185,97 @@ class Analyzer:
                 props = props.with_notnull({t} | (f.a.deps if f.a.strict_null else frozenset()))
         return props
 
-    def _filter(self, scope: _Scope, cond: exp.Expression) -> None:
+    def _filter(self, scope: _Scope, cond: exp.Expression) -> list[_Fact]:
         facts = self._facts(scope, cond)
         scope.props = _reduce(self._apply(scope.props, facts))
+        return facts
+
+    def _anti_joins(self, scope: _Scope, sinfo: SelectInfo, facts: Sequence[_Fact]) -> None:
+        """``LEFT JOIN r ... WHERE r.key IS NULL`` keeps only unmatched left rows: it cannot multiply them."""
+        nulls = {f.a.term for f in facts if f.kind == "is_null" and f.a is not None and f.a.term}
+        for ji in sinfo.joins:
+            hit = sorted(nulls & ji._probe)
+            if not hit or ji.cardinality in ("one_to_one", "many_to_one"):
+                continue
+            ji.cardinality = "anti"
+            ji.severity = "info"
+            ji.message = (
+                f"anti join: {_show(hit[0])} IS NULL keeps only the left rows without a match in {ji.right}; "
+                "no rows are multiplied"
+            )
+            for a in [a for a, j in scope.multiplied.items() if j is ji]:
+                del scope.multiplied[a]
 
     # -------------------------------------------------------------------- joins
+    def _joins(self, scope: _Scope, joins: list[exp.Join], sel: exp.Select, sinfo: SelectInfo) -> None:
+        """Process the join list, honouring that JOIN binds tighter than the comma.
+
+        ``FROM a, b RIGHT JOIN c ON ...`` means ``a x (b RIGHT JOIN c)``.  For
+        inner, left and cross joins that equals the left-deep reading, so only
+        comma groups containing a RIGHT or FULL join are evaluated on their own.
+        (Dialects where comma and JOIN have equal precedence make sqlglot emit
+        ``kind="CROSS"`` for commas, which keeps everything left-deep.)
+        """
+        i = 0
+        while i < len(joins):
+            comma = _is_comma(joins[i])
+            end = i + 1
+            if comma:
+                while end < len(joins) and not _is_comma(joins[end]):
+                    end += 1
+            group = joins[i:end]
+            if comma and any((g.side or "").upper() in ("RIGHT", "FULL") for g in group[1:]):
+                self._join_group(scope, group, sel, sinfo)
+            else:
+                for g in group:
+                    self._join(scope, g, sel, sinfo)
+            i = end
+
+    def _join_group(self, scope: _Scope, group: list[exp.Join], sel: exp.Select, sinfo: SelectInfo) -> None:
+        sub = _Scope(scope)
+        sub.input_names = scope.input_names
+        head = self._source(group[0].this, scope)
+        self._add_source(sub, head)
+        sub.props = _prefixed(head)
+        for g in group[1:]:
+            self._join(sub, g, sel, sinfo)
+        left_aliases = list(scope.sources)
+        lp = scope.props
+        gp = sub.props
+        l_wild = [f"{a}.*" for a in left_aliases]
+        g_wild = [f"{a}.*" for a in sub.sources]
+        if sub.outer_refs:
+            # correlated with earlier FROM items: the group's facts hold per outer row only
+            gk = [k for k in gp.keys if ALL not in k.cols and not any(c.startswith("^") for c in k.cols)]
+            keys = [composite(a, b) for a in [k for k in lp.keys if ALL not in k.cols][:4] for b in gk[:4]]
+            fds = _dedupe_fds(lp.fds + tuple(lp.keys_as_fds(l_wild)))
+            nn = lp.notnull | frozenset(c for c in gp.notnull if not c.startswith("^"))
+            p = Props(tuple(_prune(keys)), fds, nn, dict(lp.consts), _conds_as_fd(lp, l_wild))
+        else:
+            p = _product(lp, gp, l_wild, g_wild)
+        for a, src in sub.sources.items():
+            self._add_source(scope, src)
+        scope.merged.update(sub.merged)
+        scope.hidden |= sub.hidden
+        scope.registered |= sub.registered
+        scope.term_fds.update(sub.term_fds)
+        scope.term_deps.update(sub.term_deps)
+        scope.props = p
+        pos = position(group[0]) if "start" in group[0].meta else position(group[0].this)
+        end = position(group[0].this)
+        single = gp.single_row or lp.single_row
+        sinfo.joins.append(JoinInfo(
+            kind="cross", cardinality="many_to_one" if gp.single_row else "one_to_many" if lp.single_row else "cross",
+            left=", ".join(left_aliases), right=", ".join(sub.sources), right_name=head.name, on=[],
+            left_unique=None, right_unique=None, left_grain=format_keys(_display_keys(lp.keys)),
+            right_grain=format_keys(_display_keys(gp.keys)),
+            message=("cross join with a single-row relation; grain is preserved" if single else
+                     f"cross join with ({', '.join(sub.sources)}): every left row is paired with every row of that join"),
+            severity="info" if single else "warning", scope=sinfo.name, start=pos[0] if pos else None,
+            end=end[1] if end else None, left_tables=sorted(set().union(*[scope.tables.get(a, frozenset()) for a in left_aliases])),
+            right_tables=sorted(set().union(*[s.tables for s in sub.sources.values()])),
+        ))  # fmt: skip
+
     def _join(self, scope: _Scope, j: exp.Join, sel: exp.Select, sinfo: SelectInfo) -> None:
         side = (j.side or "").upper()
         kind = (j.kind or "").upper()
@@ -1418,12 +1510,22 @@ class Analyzer:
         pos = position(j) if "start" in j.meta else position(j.this)
         end = position(j.this)
         ltables = sorted(set().union(*[scope.tables.get(a, frozenset()) for a in left_aliases])) if left_aliases else []
-        return JoinInfo(
+        probe: frozenset = frozenset()
+        if jtype == "left":
+            probe = frozenset(b for _, b in pairs) | _cols_of(rp, right.alias) & rp.notnull
+        ji = JoinInfo(
             kind=jtype, cardinality=card, left=left, right=right.alias, right_name=right.name,
             on=[(_show(a), _show(b)) for a, b in pairs], left_unique=lu, right_unique=ru, left_grain=lg, right_grain=rg,
             message=msg, severity=sev, scope=sinfo.name, start=pos[0] if pos else None,
             end=(end[1] if end else (pos[1] if pos else None)), left_tables=ltables, right_tables=sorted(right.tables),
+            _probe=probe,
         )  # fmt: skip
+        if ru is False or card in ("cross", "explode"):
+            for a in left_aliases:
+                scope.multiplied.setdefault(a, ji)
+        if lu is False or card == "cross":
+            scope.multiplied.setdefault(right.alias, ji)
+        return ji
 
     # ----------------------------------------------------------------- grouping
     def _group(self, scope: _Scope, sel: exp.Select) -> None:
@@ -1463,6 +1565,7 @@ class Analyzer:
                 if info.term is not None:
                     terms.append(info.term)
             scope.prefer_alias = False
+        self._double_counting(scope, sel)
         gset = frozenset(terms)
         old = scope.props
         wild = [f"{a}.*" for a in scope.sources]
@@ -1472,6 +1575,42 @@ class Analyzer:
         scope.grouped = True
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
+
+    def _double_counting(self, scope: _Scope, sel: exp.Select) -> None:
+        """SUM/AVG over columns of a relation whose rows were repeated by a fan-out join."""
+        if not scope.multiplied:
+            return
+        roots = list(sel.expressions)
+        having = sel.args.get("having")
+        if having is not None:
+            roots.append(having.this)
+        stop = (exp.Select, exp.SetOperation, exp.Window, exp.Subquery)
+        for root in roots:
+            for n in root.walk(prune=lambda n: isinstance(n, stop)):
+                if not isinstance(n, (exp.Sum, exp.Avg)) or isinstance(n.this, exp.Distinct) or n.find(exp.Distinct):
+                    continue
+                aliases = scope.aliases_of(self._einfo(scope, n.this).deps)
+                if len(aliases) != 1:
+                    continue
+                (alias,) = aliases
+                ji = scope.multiplied.get(alias)
+                src = scope.sources.get(alias)
+                if ji is None or src is None:
+                    continue
+                keys = _prefixed(src).keys
+                if not keys or any(not k.cols or scope.props.key_status(k.cols) for k in keys):
+                    continue  # grain unknown, or the rows are provably not repeated after filtering
+                self._locate(ji)
+                other = ji.right if alias != ji.right else ji.left
+                where = f" (line {ji.line})" if ji.line else ""
+                self._issue(
+                    "fanout-aggregate",
+                    f"{n.sql(dialect=self.dialect, unsupported_level=ErrorLevel.IGNORE)} double counts: rows of {alias} "
+                    f"are repeated by the {CARD_LABEL.get(ji.cardinality, ji.cardinality)} join with {other}{where}, "
+                    f"so each {alias} value is aggregated once per matching row",
+                    n,
+                    "warning",
+                )
 
     # --------------------------------------------------------------- projection
     def _project(self, scope: _Scope, sel: exp.Select, distinct: bool) -> RelType:
@@ -1561,6 +1700,10 @@ class Analyzer:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _is_comma(j: exp.Join) -> bool:
+    return not j.kind and not j.side and not j.method and j.args.get("on") is None and not j.args.get("using")
 
 
 def _show(term: str) -> str:
@@ -1805,10 +1948,9 @@ def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope
         keys += [Key(k.cols, False, k.basis) for k in lk]
     if lu is True:
         keys += [Key(k.cols, False, k.basis) for k in rk]
-    l_anch = lp.notnull | frozenset(t for t, ns in l_eq if not ns)
-    r_anch = rp.notnull | frozenset(t for t, ns in r_eq if not ns)
-    fds = _anchored(list(lp.fds) + lp.keys_as_fds(l_wild), l_anch)
-    fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), r_anch)
+    # every row of either side can appear unmatched, so only NOT NULL columns anchor an FD
+    fds = _anchored(list(lp.fds) + lp.keys_as_fds(l_wild), lp.notnull)
+    fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), rp.notnull)
     notnull: set[str] = set()
     if pairs and both_unique:
         merged = []

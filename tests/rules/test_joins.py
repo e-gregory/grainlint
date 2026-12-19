@@ -1,0 +1,235 @@
+"""Rule JOIN: cardinality classification and key propagation."""
+
+import pytest
+
+# (sql, expected grain, expected join cardinalities in source order)
+INNER = [
+    # many-to-one: the lookup side is unique on the join key; left grain survives
+    ("select o.order_id, c.name from orders o join customers c on o.customer_id = c.customer_id",
+     "(order_id)", ["many_to_one"]),
+    ("select o.order_id, c.name from orders o join customers c on c.customer_id = o.customer_id",
+     "(order_id)", ["many_to_one"]),
+    # joining on a UNIQUE (lax) column is enough: NULLs never match
+    ("select o.order_id from orders o join customers c on o.status = c.email", "(order_id)", ["many_to_one"]),
+    # one-to-many: the result takes the grain of the many side
+    ("select o.order_id, i.line_no from orders o join order_items i on o.order_id = i.order_id",
+     "(line_no, order_id)", ["one_to_many"]),
+    ("select o.order_id, p.payment_id from orders o join payments p on p.order_id = o.order_id",
+     "(payment_id)", ["one_to_many"]),
+    ("select o.amount, p.method from orders o join payments p on p.order_id = o.order_id", "unknown", ["one_to_many"]),
+    # many-to-many: only the combination of both keys identifies a row
+    ("select o.order_id, p.payment_id from orders o join payments p on o.customer_id = p.amount",
+     "(order_id, payment_id)", ["many_to_many"]),
+    ("select o.order_id from orders o join payments p on o.customer_id = p.amount", "unknown", ["many_to_many"]),
+    # one-to-one
+    ("select a.order_id from orders a join orders b on a.order_id = b.order_id", "(order_id)", ["one_to_one"]),
+    ("select o.order_id, t.q from orders o join (select order_id, sum(qty) q from order_items group by 1) t "
+     "on t.order_id = o.order_id", "(order_id)", ["one_to_one"]),
+    # composite keys: every key column must be pinned by an equality or a constant
+    ("select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and r.currency = o.status",
+     "(order_id)", ["many_to_one"]),
+    ("select o.order_id, r.currency from orders o join daily_rates r on r.day = o.created_at",
+     "(currency, order_id)", ["many_to_many"]),
+    ("select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and r.currency = 'USD'",
+     "(order_id)", ["many_to_one"]),
+    ("select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id and i.line_no = 1",
+     "(order_id)", ["one_to_one"]),
+    # USING / NATURAL
+    ("select order_id, name from orders join customers using (customer_id)", "(order_id)", ["many_to_one"]),
+    ("select payment_id from orders natural join payments", "(payment_id)", ["one_to_many"]),
+    # join keys wrapped in expressions
+    ("select o.order_id from orders o join customers c on o.customer_id = cast(c.customer_id as int)",
+     "(order_id)", ["many_to_one"]),
+    ("select o.order_id from orders o join customers c on o.status = lower(c.email)", "unknown", ["many_to_many"]),
+    # predicates in WHERE count for comma joins
+    ("select o.order_id from orders o, customers c where o.customer_id = c.customer_id", "(order_id)", ["many_to_one"]),
+    ("select o.order_id, c.customer_id from orders o, customers c", "(customer_id, order_id)", ["cross"]),
+    ("select o.order_id from orders o cross join customers c", "unknown", ["cross"]),
+    # cross join with a single-row relation preserves the grain
+    ("select o.order_id, t.m from orders o cross join (select max(amount) m from orders) t", "(order_id)", ["many_to_one"]),
+    # no equality at all
+    ("select o.order_id, r.day, r.currency from orders o join daily_rates r on r.day < o.created_at",
+     "(currency, day, order_id)", ["many_to_many"]),
+    # multi-way chains
+    ("select i.order_id, i.line_no, p.sku, c.name from order_items i join orders o on o.order_id = i.order_id "
+     "join customers c on c.customer_id = o.customer_id join products p on p.product_id = i.product_id",
+     "(line_no, order_id)", ["many_to_one", "many_to_one", "many_to_one"]),
+    ("select c.customer_id, i.order_id, i.line_no from customers c join orders o on o.customer_id = c.customer_id "
+     "join order_items i on i.order_id = o.order_id", "(line_no, order_id)", ["one_to_many", "one_to_many"]),
+]
+
+UNKNOWN = [
+    # neither side has a known grain
+    ("select a.x from foo a join bar b on a.id = b.id", "unknown", ["unknown"]),
+    # left grain unknown, lookup side unique: still safe
+    ("select e.event_id, c.name from events e join customers c on e.user_id = c.customer_id", "unknown", ["many_to_one"]),
+    # left grain unknown, right side provably not unique on the join key: rows multiply
+    ("select e.event_id from events e join order_items i on e.user_id = i.order_id", "unknown", ["one_to_many"]),
+    # right grain unknown
+    ("select o.order_id from orders o join events e on o.customer_id = e.user_id", "unknown", ["unknown"]),
+    ("select o.order_id from orders o join events e on o.order_id = e.event_id", "unknown", ["unknown"]),
+]
+
+OUTER = [
+    ("select o.*, c.name from orders o left join customers c on c.customer_id = o.customer_id", "(order_id)", ["many_to_one"]),
+    ("select o.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id",
+     "(line_no, order_id)", ["one_to_many"]),
+    # only right-side columns: unmatched orders all show (NULL, NULL), so the key is lax
+    ("select i.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id",
+     "(line_no, order_id)?", ["one_to_many"]),
+    # ...unless NULLs are filtered out again
+    ("select i.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id "
+     "where i.order_id is not null and i.line_no is not null", "(line_no, order_id)", ["one_to_many"]),
+    # the right side's key is nullable after a LEFT JOIN
+    ("select c.customer_id, t.n from (select customer_id, count(*) n from orders group by 1) t "
+     "left join customers c on c.customer_id = t.customer_id", "(customer_id)?", ["one_to_one"]),
+    # RIGHT JOIN is read from its preserved side
+    ("select o.order_id, c.name from customers c right join orders o on o.customer_id = c.customer_id",
+     "(order_id)", ["many_to_one"]),
+    ("select o.order_id, i.line_no from order_items i right join orders o on o.order_id = i.order_id",
+     "(line_no, order_id)", ["one_to_many"]),
+    # FULL JOIN of two relations keyed on the join column: the merged column is the key
+    ("select coalesce(a.customer_id, b.customer_id) as customer_id, a.n, b.m from "
+     "(select customer_id, count(*) n from orders group by 1) a full join "
+     "(select customer_id, count(*) m from orders group by 1) b on a.customer_id = b.customer_id",
+     "(customer_id)?", ["one_to_one"]),
+    ("select customer_id, a.n, c.name from (select customer_id, count(*) n from orders where customer_id is not null group by 1) a "
+     "full join customers c using (customer_id)", "(customer_id)", ["one_to_one"]),
+    ("select a.customer_id as a_id, c.customer_id as c_id from (select customer_id, count(*) n from orders group by 1) a "
+     "full join customers c on a.customer_id = c.customer_id", "(a_id, c_id) | (a_id)? | (c_id)?", ["one_to_one"]),
+    # a predicate on the preserved side inside ON does not filter rows
+    ("select o.order_id, c.name from orders o left join customers c on c.customer_id = o.customer_id and o.status = 'x'",
+     "(order_id)", ["many_to_one"]),
+    # a predicate on the nullable side inside ON can make it unique
+    ("select o.order_id, i.qty from orders o left join order_items i on i.order_id = o.order_id and i.line_no = 1",
+     "(order_id)", ["one_to_one"]),
+]
+
+SPECIAL = [
+    # anti-join idiom: LEFT JOIN ... WHERE right key IS NULL never multiplies rows
+    ("select o.order_id from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null",
+     "(order_id)", ["anti"]),
+    ("select o.order_id from orders o left join order_items i on i.order_id = o.order_id where i.line_no is null",
+     "(order_id)", ["anti"]),
+    # IS NULL on a nullable non-key column proves nothing about matching
+    ("select o.order_id, p.payment_id from orders o left join payments p on p.order_id = o.order_id where p.method is null",
+     "(order_id, payment_id) | (payment_id)?", ["one_to_many"]),
+    ("select o.* from orders o where not exists (select 1 from payments p where p.order_id = o.order_id)", "(order_id)", []),
+    ("select o.* from orders o where o.customer_id in (select customer_id from customers)", "(order_id)", []),
+    # as-of / SCD2 lookup: unique only if validity ranges do not overlap
+    ("select o.order_id, u.plan from orders o left join users_scd u on u.user_id = o.customer_id "
+     "and o.created_at >= u.valid_from and o.created_at < u.valid_to", "unknown", ["range"]),
+    # lateral flatten: the element index/path extends the key
+    ("select o.order_id, f.index, f.value from orders o, lateral flatten(input => o.status) f", "(index, order_id)?", ["explode"]),
+    ("select o.order_id, f.path from orders o, lateral flatten(input => o.status) f", "(order_id, path)", ["explode"]),
+]
+
+
+@pytest.mark.parametrize("sql,grain,cards", INNER + UNKNOWN + OUTER + SPECIAL)
+def test_join(g, sql, grain, cards):
+    a = g(sql, "snowflake")
+    assert a.error is None, a.error
+    got = [j.cardinality for j in sorted(a.joins, key=lambda j: j.start or 0)]
+    assert (a.grain, got) == (grain, cards)
+
+
+def test_join_flags(g):
+    a = g("select * from orders o join payments p on p.order_id = o.order_id")
+    (j,) = a.joins
+    assert j.fans_out and j.severity == "warning"
+    assert j.left_unique is True and j.right_unique is False
+    assert j.on == [("o.order_id", "p.order_id")]
+    assert "p" in j.message and "not unique" in j.message
+
+
+def test_many_to_one_is_not_flagged(g):
+    a = g("select * from orders o join customers c on c.customer_id = o.customer_id")
+    (j,) = a.joins
+    assert not j.fans_out and j.severity == "info"
+    assert j.right_unique is True
+
+
+def test_unknown_join_names_the_side_without_grain(g):
+    a = g("select * from orders o join events e on o.customer_id = e.user_id")
+    (j,) = a.joins
+    assert j.cardinality == "unknown" and j.severity == "warning"
+    assert "e" in j.message
+
+
+def test_fanout_then_aggregate_of_the_many_side_is_fine(g):
+    a = g("select o.order_id, sum(i.qty) q from orders o join order_items i on i.order_id = o.order_id group by 1")
+    (j,) = a.joins
+    assert j.cardinality == "one_to_many"
+    assert a.grain == "(order_id)"
+    assert [i.code for i in a.issues] == []
+
+
+DOUBLE = [
+    # a measure of the "one" side summed after the fan-out
+    ("select o.customer_id, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", ["o"]),
+    ("select sum(o.amount) from orders o left join payments p on p.order_id = o.order_id", ["o"]),
+    ("select avg(o.amount) from orders o join order_items i on i.order_id = o.order_id", ["o"]),
+    ("select sum(o.amount) + sum(i.qty) from orders o join order_items i on i.order_id = o.order_id", ["o"]),
+    # chained fan-outs double count the middle table too
+    ("select c.customer_id, sum(o.amount), sum(p.amount) from customers c join orders o on o.customer_id = c.customer_id "
+     "join payments p on p.order_id = o.order_id group by 1", ["o"]),
+    # two independent fan-outs from the same parent multiply each other
+    ("select o.order_id, sum(i.qty), sum(p.amount) from orders o join order_items i on i.order_id = o.order_id "
+     "join payments p on p.order_id = o.order_id group by 1", ["i", "p"]),
+    # the lookup side of a many-to-one join is repeated once per fact row
+    ("select sum(c.customer_id) from orders o join customers c on c.customer_id = o.customer_id", ["c"]),
+    ("select o.order_id from orders o join order_items i on i.order_id = o.order_id group by 1 having sum(o.amount) > 10", ["o"]),
+    # not double counting
+    ("select sum(i.qty) from orders o join order_items i on i.order_id = o.order_id", []),
+    ("select sum(o.amount) from orders o join customers c on c.customer_id = o.customer_id", []),
+    ("select sum(distinct o.amount), max(o.amount), min(o.amount), count(distinct o.order_id) from orders o "
+     "join order_items i on i.order_id = o.order_id", []),
+    ("select sum(o.amount) from orders o join order_items i on i.order_id = o.order_id and i.line_no = 1", []),
+    ("select sum(o.amount) from orders o join order_items i on i.order_id = o.order_id where i.line_no = 1", []),
+    ("select sum(o.amount * i.qty) from orders o join order_items i on i.order_id = o.order_id", []),
+    ("select sum(o.amount) from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null", []),
+    ("select sum(o.amount) over (partition by o.customer_id) from orders o join order_items i on i.order_id = o.order_id", []),
+    # the fanned-out side has no known grain: nothing can be claimed
+    ("select sum(e.user_id) from events e join order_items i on i.order_id = e.user_id", []),
+    ("select sum(o.amount) from orders o join events e on e.user_id = o.customer_id", []),
+]
+
+
+@pytest.mark.parametrize("sql,aliases", DOUBLE)
+def test_double_counting(g, sql, aliases):
+    a = g(sql)
+    hits = [i for i in a.issues if i.code == "fanout-aggregate"]
+    assert sorted(i.message.split("rows of ")[1].split(" ")[0] for i in hits) == aliases
+    assert all(i.severity == "warning" and i.line for i in hits)
+
+
+def test_double_counting_message(g):
+    sql = "select o.customer_id,\n  sum(o.amount) as revenue\nfrom orders o\njoin order_items i on i.order_id = o.order_id\ngroup by 1"
+    (i,) = g(sql).issues
+    assert i.message == (
+        "SUM(o.amount) double counts: rows of o are repeated by the one-to-many (fan-out) join with i (line 4), "
+        "so each o value is aggregated once per matching row"
+    )
+    assert (i.line, i.col) == (2, 3)
+
+
+def test_join_tables_recorded(g):
+    a = g("with o as (select * from orders) select * from o join customers c on c.customer_id = o.customer_id")
+    (j,) = a.joins
+    assert j.left_tables == ["orders"] and j.right_tables == ["customers"]
+
+
+def test_join_position_points_at_join_keyword(g):
+    sql = "select *\nfrom orders o\nleft join payments p\n  on p.order_id = o.order_id"
+    (j,) = g(sql).joins
+    assert (j.line, j.col) == (3, 1)
+    assert sql[j.start : j.start + 9] == "left join"
+
+
+def test_comma_binds_looser_than_join(g):
+    # a, (b RIGHT JOIN c): every (a, c) pair survives, so c's key alone is not a key
+    sql = "select c.customer_id from products p, orders o right join customers c on o.customer_id = c.customer_id"
+    assert g.grain(sql, "duckdb") == "unknown"
+    sql = "select c.customer_id, p.product_id, o.order_id from products p, orders o right join customers c on o.customer_id = c.customer_id"
+    # (order_id, product_id) is unique wherever order_id is not NULL-extended
+    assert g.grain(sql, "duckdb") == "(customer_id, order_id, product_id) | (order_id, product_id)?"

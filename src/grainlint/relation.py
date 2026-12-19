@@ -128,7 +128,12 @@ def format_key(k: Key) -> str:
 def format_keys(keys: Sequence[Key]) -> str:
     if not keys:
         return "unknown"
-    return " | ".join(format_key(k) for k in keys)
+    return " | ".join(format_key(k) for k in display_order(keys))
+
+
+def display_order(keys: Sequence[Key]) -> list[Key]:
+    """Stable presentation order: strict keys first, then shorter, then alphabetical."""
+    return sorted(keys, key=lambda k: (not k.strict, len(k.cols), sorted(k.cols)))
 
 
 class Catalog:

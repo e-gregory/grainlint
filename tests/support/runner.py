@@ -50,6 +50,17 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
             fails.append(f"seed {seed}: oracle error {e}\n{sql}")
             continue
         if vs:
+            # rule out engine bugs: the claim must also fail with the optimizer off
+            try:
+                con.execute("pragma disable_optimizer")
+                vs2 = check_query(con, sql, a)
+            except duckdb.Error:
+                vs2 = vs
+            finally:
+                con.execute("pragma enable_optimizer")
+            if not vs2:
+                stats["engine_bug"] = stats.get("engine_bug", 0) + 1
+                continue
             ddl = "; ".join(f"{t.name}{t.spec() or '(undeclared ' + str(t.cols) + ')'}" for t in tables)
             fails.append(f"seed {seed}: UNSOUND\n  schema: {ddl}\n  sql: {sql}\n  grain: {a.grain}\n  " + "\n  ".join(map(str, vs)))
     con.close()
@@ -59,12 +70,12 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
 def main(argv: list[str]) -> int:
     lo, hi = int(argv[0]), int(argv[1])
     strict = len(argv) > 2 and argv[2] == "strict"
-    total = {"queries": 0, "invalid": 0, "keyed": 0, "errors": 0}
+    total = {"queries": 0, "invalid": 0, "keyed": 0, "errors": 0, "engine_bug": 0}
     nfail = 0
     for seed in range(lo, hi):
         fails, stats = run_seed(seed, Options.strict() if strict else None)
         for k in total:
-            total[k] += stats[k]
+            total[k] += stats.get(k, 0)
         for f in fails:
             nfail += 1
             if nfail <= 8:
