@@ -181,3 +181,23 @@ def test_catalog_export_roundtrip(pa):
     cat = Catalog.from_dict(pa.catalog().to_dict())
     a = analyze("select c.customer_id, o.order_count from stg_customers c join customer_orders o using (customer_id)", cat, "duckdb")
     assert (a.grain, [j.cardinality for j in a.joins]) == ("(customer_id)", ["one_to_one"])
+
+
+def test_playground_lineage_data_for_the_shop_is_current(shop_build):
+    """``playground/data/shop`` is generated from this fixture; regenerate it when the fixture changes:
+
+    ``python playground/build.py data --name shop --manifest <built manifest.json> --title "Shop (demo project)"``
+    """
+    import gzip
+    import json
+    from pathlib import Path
+
+    from grainlint.lineage import project_lineage
+
+    committed = Path(__file__).resolve().parents[2] / "playground" / "data" / "shop" / "graph.json.gz"
+    if not committed.exists():
+        pytest.skip("playground data not generated")
+    old = json.loads(gzip.decompress(committed.read_bytes()))
+    new = project_lineage(analyze_manifest(str(shop_build.manifest)))
+    strip = lambda g: ([{k: v for k, v in n.items() if k != "s"} for n in g["nodes"]], g["edges"])  # noqa: E731
+    assert strip(json.loads(json.dumps(new))) == strip(old)

@@ -7,6 +7,7 @@ stamp ``meta["start"|"end"|"line"|"col"]`` on the nodes we care about.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 
 import sqlglot
@@ -68,9 +69,13 @@ def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
         trees = parser.parse(tokens, sql)
     except ParseError as e:
         line = col = None
+        msg = str(e).split("\n")[0]
         if e.errors:
             line, col = e.errors[0].get("line"), e.errors[0].get("col")
-        raise SqlError(str(e).split("\n")[0], line, col) from e
+            desc = e.errors[0].get("description")
+            if desc:
+                msg = f"{_tidy(desc)} (line {line}, col {col})" if line else _tidy(desc)
+        raise SqlError(msg, line, col) from e
     except TokenError as e:
         raise SqlError(str(e).split("\n")[0]) from e
     except RecursionError as e:  # pathological nesting
@@ -79,6 +84,22 @@ def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
     for t in out:
         _fill_positions(t)
     return out
+
+
+_TOKEN_REPR = re.compile(r"<Token token_type: (?:<)?TokenType\.(\w+)(?:: [^>]*>)?, text: (.*?), line: \d+, col: \d+, start: \d+, end: \d+, comments: \[.*?\]>")
+
+
+_MISSING = re.compile(r"Required keyword: '\w+' missing for <class '[\w.]+\.(\w+)'>")
+
+
+def _tidy(description: str) -> str:
+    """sqlglot error text with token dumps replaced by the token itself."""
+
+    def token(m: re.Match) -> str:
+        return "the end of the query" if m.group(1) in ("SENTINEL", "EOF") or not m.group(2) else f"'{m.group(2)}'"
+
+    text = _TOKEN_REPR.sub(token, description).rstrip(".")
+    return _MISSING.sub(lambda m: f"incomplete {m.group(1).upper()} clause", text)
 
 
 def parse_one(sql: str, dialect: str | None = None) -> exp.Expression:

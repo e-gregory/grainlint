@@ -1,0 +1,92 @@
+{
+ "projects": {
+  "shop": {
+   "title": "Shop (demo project)",
+   "project": "shop",
+   "adapter": "duckdb",
+   "nodes": 24,
+   "edges": 31,
+   "shards": 1,
+   "compressed": true,
+   "summary": {
+    "models": 18,
+    "analysed": 18,
+    "status": {
+     "ok": 18
+    },
+    "grain_origin": {
+     "inferred": 18
+    },
+    "grain_inferred": 18,
+    "grain_known": 18,
+    "unique_tests": 20,
+    "unique_tests_proven": 19,
+    "unique_tests_proven_without_assumptions": 14,
+    "unique_tests_implied_by_sibling": 0,
+    "unique_tests_restating_unique_key": 0,
+    "unique_tests_wider_than_needed": 1,
+    "joins": 12,
+    "join_cardinality": {
+     "many_to_one": 4,
+     "one_to_many": 3,
+     "one_to_one": 4,
+     "many_to_many": 1
+    },
+    "declared_checked": 2,
+    "declared_issues": 1,
+    "seconds": 0.04
+   },
+   "source": "tests/fixtures/shop in this repository",
+   "focus": "order_revenue_buggy"
+  },
+  "gitlab": {
+   "title": "GitLab analytics",
+   "project": "gitlab_snowflake",
+   "adapter": "snowflake",
+   "nodes": 4995,
+   "edges": 6646,
+   "shards": 34,
+   "compressed": true,
+   "summary": {
+    "models": 3529,
+    "analysed": 3525,
+    "status": {
+     "ok": 3525,
+     "parse-error": 4
+    },
+    "grain_origin": {
+     "tested": 525,
+     "inferred": 1770,
+     "unknown": 1151,
+     "declared": 83
+    },
+    "grain_inferred": 1770,
+    "grain_known": 2369,
+    "unique_tests": 1252,
+    "unique_tests_proven": 517,
+    "unique_tests_proven_without_assumptions": 216,
+    "unique_tests_implied_by_sibling": 21,
+    "unique_tests_restating_unique_key": 48,
+    "unique_tests_wider_than_needed": 7,
+    "joins": 5043,
+    "join_cardinality": {
+     "cross": 60,
+     "one_to_one": 448,
+     "unknown": 789,
+     "one_to_many": 416,
+     "many_to_one": 2416,
+     "many_to_many": 615,
+     "explode": 261,
+     "anti": 29,
+     "range": 9
+    },
+    "declared_checked": 442,
+    "declared_issues": 90,
+    "seconds": 46.34
+   },
+   "source": "GitLab Data Team dbt project (public fork gitlab.com/laplaudjose/analytics @ 0e2cd0fc)",
+   "license": "MIT",
+   "focus": "mart_ping_instance"
+  }
+ }
+}

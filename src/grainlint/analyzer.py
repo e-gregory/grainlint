@@ -652,6 +652,7 @@ class Analyzer:
                 rel = None
                 kind = "table"
                 label = ".".join(norm(p) for p in parts)
+                shown = label  # what messages call the relation: its name as written, not the catalog's id for it
                 tables: frozenset = frozenset()
                 if len(parts) == 1:
                     rel = self._cte_lookup(tname)
@@ -662,6 +663,7 @@ class Analyzer:
                     hit = self._local.lookup(parts)
                     if hit is not None:
                         rel, label = hit
+                        shown = tname
                         self._tables.add(label)
                         tables = frozenset([label])
                     else:
@@ -673,7 +675,7 @@ class Analyzer:
                 if node.args.get("pivots"):
                     rel = RelType.unknown()
                     self._issue("pivot", "PIVOT/UNPIVOT: grain not inferred", node)
-                return _mk_source(alias or tname, named(rel), label, kind, tables)
+                return _mk_source(alias or tname, named(rel), shown, kind, tables)
             # table function: TABLE(FLATTEN(...)), GENERATOR(...), UNNEST handled below
             fname = _func_name(inner) if isinstance(inner, exp.Expression) else ""
             rel = _explode_rel(inner, col_names) if isinstance(inner, exp.Expression) else RelType.unknown()
