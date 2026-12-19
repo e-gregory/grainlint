@@ -1,0 +1,123 @@
+"""Parsing with source positions.
+
+sqlglot records positions on identifiers but not on ``SELECT`` or ``JOIN``
+nodes.  Lints need to point at those, so we wrap each dialect's parser and
+stamp ``meta["start"|"end"|"line"|"col"]`` on the nodes we care about.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import ParseError, TokenError
+
+__all__ = ["parse", "parse_one", "SqlError", "position", "line_col"]
+
+
+class SqlError(Exception):
+    """The SQL could not be parsed."""
+
+    def __init__(self, message: str, line: int | None = None, col: int | None = None):
+        super().__init__(message)
+        self.line = line
+        self.col = col
+
+
+def _stamp(node, tok) -> None:
+    if node is None or tok is None:
+        return
+    meta = node.meta
+    if "start" not in meta:
+        meta["start"] = tok.start
+        meta["end"] = tok.end
+
+
+@lru_cache(maxsize=None)
+def _parser_class(base):
+    class PositionedParser(base):  # type: ignore[misc, valid-type]
+        def _parse_select(self, *args, **kwargs):
+            tok = self._curr
+            node = super()._parse_select(*args, **kwargs)
+            if isinstance(node, (exp.Select, exp.SetOperation)):
+                _stamp(node, tok)
+            return node
+
+        def _parse_join(self, *args, **kwargs):
+            tok = self._curr
+            node = super()._parse_join(*args, **kwargs)
+            if isinstance(node, exp.Join):
+                _stamp(node, tok)
+            return node
+
+    PositionedParser.__name__ = f"Positioned{base.__name__}"
+    return PositionedParser
+
+
+def _dialect(dialect) -> Dialect:
+    return Dialect.get_or_raise(dialect)
+
+
+def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
+    d = _dialect(dialect)
+    try:
+        tokens = d.tokenize(sql)
+        parser = _parser_class(d.parser_class)(dialect=d)
+        trees = parser.parse(tokens, sql)
+    except ParseError as e:
+        line = col = None
+        if e.errors:
+            line, col = e.errors[0].get("line"), e.errors[0].get("col")
+        raise SqlError(str(e).split("\n")[0], line, col) from e
+    except TokenError as e:
+        raise SqlError(str(e).split("\n")[0]) from e
+    except RecursionError as e:  # pathological nesting
+        raise SqlError("query is nested too deeply to analyse") from e
+    out = [t for t in trees if t is not None]
+    for t in out:
+        _fill_positions(t)
+    return out
+
+
+def parse_one(sql: str, dialect: str | None = None) -> exp.Expression:
+    trees = parse(sql, dialect)
+    if not trees:
+        raise SqlError("no SQL statement found")
+    return trees[-1]
+
+
+def _fill_positions(tree: exp.Expression) -> None:
+    """First branch of a set operation shares the set operation's start."""
+    for node in tree.find_all(exp.SetOperation):
+        first = node.this
+        if isinstance(first, (exp.Select, exp.SetOperation)) and "start" not in first.meta and "start" in node.meta:
+            first.meta.update({k: node.meta[k] for k in ("start", "end")})
+
+
+def position(node: exp.Expression | None) -> tuple[int, int] | None:
+    """Best-effort ``(start, end)`` character offsets of ``node`` (end inclusive).
+
+    Uses the node's own stamp, else the span of the identifiers inside it.
+    """
+    if node is None:
+        return None
+    if "start" in node.meta:
+        return node.meta["start"], node.meta["end"]
+    lo = hi = None
+    for ident in node.find_all(exp.Identifier):
+        m = ident.meta
+        if "start" in m:
+            lo = m["start"] if lo is None else min(lo, m["start"])
+            hi = m["end"] if hi is None else max(hi, m["end"])
+    if lo is None:
+        return None
+    return lo, hi
+
+
+def line_col(sql: str, offset: int) -> tuple[int, int]:
+    """1-based line and column of a character offset."""
+    line = sql.count("\n", 0, offset) + 1
+    col = offset - (sql.rfind("\n", 0, offset) + 1) + 1
+    return line, col

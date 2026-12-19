@@ -1,0 +1,465 @@
+"""Relational properties: keys, functional dependencies and nullability.
+
+This module is the algebra underneath grain inference.  It knows nothing about
+SQL syntax; :mod:`grainlint.analyzer` translates SQL constructs into
+operations on :class:`Props`.
+
+Vocabulary (modelled on the lax/strict distinction used by query optimizers
+such as CockroachDB's ``FuncDepSet`` and Calcite's ``ignoreNulls`` flag):
+
+*strict key*
+    No two rows agree on the key columns when NULL is treated as an ordinary
+    value.  ``GROUP BY``, ``DISTINCT`` and ``ROW_NUMBER() = 1`` produce strict
+    keys.
+
+*lax key*
+    SQL ``UNIQUE`` semantics, which is also what dbt's ``unique`` test checks:
+    no two rows agree on the key columns *among rows where every key column is
+    non-NULL*.  A lax key whose columns are all known to be NOT NULL is strict.
+
+*strict FD* ``X -> Y``
+    Any two rows that agree on ``X`` (NULLs equal) agree on ``Y``.
+
+*lax FD* ``X ~> Y``
+    Only guaranteed for rows where every column of ``X`` is non-NULL.
+
+A relation's *grain* is its set of candidate keys.  The empty key means the
+relation has at most one row.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Iterable, Iterator, Mapping, Sequence
+
+Cols = frozenset
+
+#: Marker for "every column of the relation" used by DISTINCT over a relation
+#: whose column list is not fully known.
+ALL = "*"
+
+MAX_KEYS = 12
+
+
+def _wild(col: str) -> str | None:
+    """``alias.*`` wildcard that covers a plain column term ``alias.col``.
+
+    Expression terms always start with ``(`` and are never covered.
+    """
+    if col.startswith("("):
+        return None
+    head, sep, _ = col.partition(".")
+    return f"{head}.*" if sep else None
+
+
+@dataclass(frozen=True)
+class FD:
+    lhs: Cols
+    rhs: Cols
+    lax: bool = False
+    #: on rows where ``lhs`` is entirely non-NULL the ``rhs`` columns are non-NULL
+    nn_rhs: bool = False
+    basis: Cols = frozenset()
+
+    def rename(self, m: Mapping[str, str]) -> "FD":
+        return FD(
+            frozenset(m.get(c, c) for c in self.lhs),
+            frozenset(m.get(c, c) for c in self.rhs),
+            self.lax,
+            self.nn_rhs,
+            self.basis,
+        )
+
+
+@dataclass(frozen=True)
+class Key:
+    cols: Cols
+    strict: bool = True
+    basis: Cols = frozenset()
+
+    def rename(self, m: Mapping[str, str]) -> "Key":
+        return Key(frozenset(m.get(c, c) for c in self.cols), self.strict, self.basis)
+
+    def __str__(self) -> str:  # pragma: no cover - debugging aid
+        inner = ", ".join(sorted(self.cols))
+        return f"({inner})" if self.strict else f"({inner})?"
+
+
+@dataclass(frozen=True)
+class Cond:
+    """A fact that becomes true once a filter ``term <op> value`` is applied.
+
+    ``op`` is ``"="`` (value is a canonical literal) or ``"is_null"``.
+    Used for ``COUNT(*) OVER (PARTITION BY p) = 1`` and for dbt snapshots
+    (``dbt_valid_to IS NULL`` selects one row per ``unique_key``).
+    """
+
+    term: str
+    op: str
+    value: str | None
+    key: Key | None = None
+    fd: FD | None = None
+
+    def rename(self, m: Mapping[str, str]) -> "Cond":
+        return Cond(
+            m.get(self.term, self.term),
+            self.op,
+            self.value,
+            self.key.rename(m) if self.key else None,
+            self.fd.rename(m) if self.fd else None,
+        )
+
+    def terms(self) -> Cols:
+        out = {self.term}
+        if self.key:
+            out |= self.key.cols
+        if self.fd:
+            out |= self.fd.lhs | self.fd.rhs
+        return frozenset(out)
+
+
+class Closure:
+    """Result of an attribute-closure computation, with provenance."""
+
+    __slots__ = ("cols", "nn", "via", "seed")
+
+    def __init__(self, seed: Iterable[str], nn: Iterable[str]):
+        self.seed = frozenset(seed)
+        self.cols: set[str] = set(self.seed)
+        self.nn: set[str] = set(nn)
+        self.via: dict[str, FD] = {}
+
+    def has(self, col: str) -> bool:
+        if col in self.cols:
+            return True
+        w = _wild(col)
+        return w is not None and w in self.cols
+
+    def has_all(self, cols: Iterable[str]) -> bool:
+        return all(self.has(c) for c in cols)
+
+    def is_nn(self, col: str) -> bool:
+        return col in self.nn
+
+    def explain(self, cols: Iterable[str]) -> Cols:
+        """Union of the ``basis`` labels of every FD needed to derive ``cols``."""
+        out: set[str] = set()
+        seen: set[str] = set()
+        stack = list(cols)
+        while stack:
+            c = stack.pop()
+            if c in seen:
+                continue
+            seen.add(c)
+            fd = self.via.get(c)
+            if fd is None:
+                w = _wild(c)
+                fd = self.via.get(w) if w else None
+            if fd is None:
+                continue
+            out |= fd.basis
+            stack.extend(fd.lhs)
+        return frozenset(out)
+
+
+@dataclass(frozen=True)
+class Props:
+    keys: tuple[Key, ...] = ()
+    fds: tuple[FD, ...] = ()
+    notnull: Cols = frozenset()
+    #: column -> canonical literal text for columns holding a single value
+    consts: Mapping[str, str] = field(default_factory=dict)
+    conds: tuple[Cond, ...] = ()
+
+    # ------------------------------------------------------------------ closure
+    def closure(self, seed: Iterable[str], assume_nn: Iterable[str] = ()) -> Closure:
+        cl = Closure(seed, self.notnull | frozenset(assume_nn))
+        pending = [fd for fd in self.fds]
+        changed = True
+        while changed and pending:
+            changed = False
+            rest = []
+            for fd in pending:
+                if not cl.has_all(fd.lhs):
+                    rest.append(fd)
+                    continue
+                lhs_nn = all(c in cl.nn for c in fd.lhs)
+                if fd.lax and not lhs_nn:
+                    rest.append(fd)
+                    continue
+                for c in fd.rhs:
+                    if c not in cl.cols:
+                        cl.cols.add(c)
+                        cl.via[c] = fd
+                        changed = True
+                if fd.nn_rhs and lhs_nn:
+                    before = len(cl.nn)
+                    cl.nn |= fd.rhs
+                    if len(cl.nn) != before:
+                        changed = True
+            pending = rest
+        return cl
+
+    # ------------------------------------------------------------- key queries
+    def _covering(self, cl: Closure, lax: bool) -> Key | None:
+        best: Key | None = None
+        for k in self.keys:
+            if ALL in k.cols:
+                continue
+            if not cl.has_all(k.cols):
+                continue
+            if k.strict or all(c in cl.nn for c in k.cols):
+                if best is None or len(k.cols) < len(best.cols):
+                    best = k
+        return best
+
+    def key_status(self, cols: Iterable[str]) -> tuple[str, Cols] | None:
+        """Is ``cols`` a key?  Returns ``("strict"|"lax", basis)`` or ``None``."""
+        cols = frozenset(cols)
+        cl = self.closure(cols)
+        k = self._covering(cl, lax=False)
+        if k is not None:
+            return "strict", k.basis | cl.explain(k.cols)
+        cl = self.closure(cols, assume_nn=cols)
+        k = self._covering(cl, lax=True)
+        if k is not None:
+            return "lax", k.basis | cl.explain(k.cols)
+        return None
+
+    def is_key(self, cols: Iterable[str]) -> bool:
+        return self.key_status(cols) is not None
+
+    def is_strict_key(self, cols: Iterable[str]) -> bool:
+        st = self.key_status(cols)
+        return st is not None and st[0] == "strict"
+
+    @property
+    def single_row(self) -> bool:
+        return any(not k.cols and k.strict for k in self.keys)
+
+    # -------------------------------------------------------------- minimizing
+    def _relevant(self, targets: Iterable[str], pool: Sequence[str]) -> list[str]:
+        """Columns of ``pool`` that can contribute to deriving ``targets``."""
+        need: set[str] = set(targets)
+        wilds = {w for w in (_wild(c) for c in need) if w}
+        changed = True
+        fds = list(self.fds)
+        while changed:
+            changed = False
+            rest = []
+            for fd in fds:
+                hit = any(c in need or c in wilds for c in fd.rhs)
+                if not hit:
+                    # a wildcard on the rhs covers plain terms of that alias
+                    hit = any(
+                        c.endswith(".*") and any(n.startswith(c[:-1]) and not n.startswith("(") for n in need)
+                        for c in fd.rhs
+                    )
+                if hit:
+                    before = len(need)
+                    need |= fd.lhs
+                    if len(need) != before:
+                        wilds = {w for w in (_wild(c) for c in need) if w}
+                        changed = True
+                else:
+                    rest.append(fd)
+            fds = rest
+        return [c for c in pool if c in need]
+
+    def _minimize(self, pool: Sequence[str], base: Key, lax: bool, order: Sequence[str]) -> Cols | None:
+        def ok(xs: Sequence[str]) -> bool:
+            cl = self.closure(xs, assume_nn=xs if lax else ())
+            if not cl.has_all(base.cols):
+                return False
+            return base.strict or all(c in cl.nn for c in base.cols)
+
+        cur = list(pool)
+        if not ok(cur):
+            return None
+        for c in order:
+            if c not in cur:
+                continue
+            trial = [x for x in cur if x != c]
+            if ok(trial):
+                cur = trial
+        return frozenset(cur)
+
+    def candidate_keys(self, visible: Sequence[str], limit: int = MAX_KEYS) -> list[Key]:
+        """Minimal keys expressible using only ``visible`` columns."""
+        vis = list(dict.fromkeys(visible))
+        vis_set = set(vis)
+        found: dict[Cols, Key] = {}
+
+        def add(cols: Cols, strict: bool, basis: Cols) -> None:
+            prev = found.get(cols)
+            if prev is None or (strict and not prev.strict):
+                found[cols] = Key(cols, strict, basis)
+
+        for base in self.keys:
+            if ALL in base.cols:
+                continue
+            pool = self._relevant(base.cols, vis)
+            for lax in (False, True):
+                if lax and any(k.strict and k.cols <= frozenset(pool) for k in found.values()):
+                    # a strict key over (a subset of) the same pool already exists
+                    pass
+                in_base = [c for c in pool if c in base.cols]
+                out_base = [c for c in pool if c not in base.cols]
+                orders = (out_base[::-1] + in_base[::-1], in_base + out_base[::-1])
+                got = False
+                for order in orders:
+                    cols = self._minimize(pool, base, lax, order)
+                    if cols is None:
+                        break
+                    got = True
+                    cl = self.closure(cols, assume_nn=cols if lax else ())
+                    strict = not lax
+                    if lax and all(c in self.notnull for c in cols):
+                        strict = self.key_status(cols)[0] == "strict"  # type: ignore[index]
+                    add(cols, strict, base.basis | cl.explain(base.cols))
+                if got and not lax:
+                    break
+            if len(found) >= limit * 2:
+                break
+        keys = _prune(found.values())
+        return keys[:limit]
+
+    # ---------------------------------------------------------------- builders
+    def with_keys(self, keys: Iterable[Key]) -> "Props":
+        return replace(self, keys=tuple(_prune(list(self.keys) + list(keys))))
+
+    def with_fds(self, fds: Iterable[FD]) -> "Props":
+        new = tuple(fd for fd in fds if fd.rhs - fd.lhs)
+        return replace(self, fds=self.fds + new) if new else self
+
+    def with_notnull(self, cols: Iterable[str]) -> "Props":
+        nn = self.notnull | frozenset(cols)
+        if nn == self.notnull:
+            return self
+        return replace(self, notnull=nn, keys=tuple(_upgrade(self.keys, nn)))
+
+    def with_const(self, col: str, value: str | None, basis: Cols = frozenset()) -> "Props":
+        consts = dict(self.consts)
+        if value is not None:
+            consts[col] = value
+        p = replace(self, consts=consts)
+        return p.with_fds([FD(frozenset(), frozenset([col]), basis=basis)])
+
+    def rename(self, m: Mapping[str, str]) -> "Props":
+        return Props(
+            tuple(k.rename(m) for k in self.keys),
+            tuple(fd.rename(m) for fd in self.fds),
+            frozenset(m.get(c, c) for c in self.notnull),
+            {m.get(c, c): v for c, v in self.consts.items()},
+            tuple(c.rename(m) for c in self.conds),
+        )
+
+    def keys_as_fds(self, all_cols: Iterable[str]) -> list[FD]:
+        rhs = frozenset(all_cols)
+        out = []
+        for k in self.keys:
+            if ALL in k.cols:
+                continue
+            lax = not k.strict and not all(c in self.notnull for c in k.cols)
+            out.append(FD(k.cols, rhs - k.cols, lax=lax, basis=k.basis))
+        return out
+
+    def activate(self, term: str, op: str, value: str | None) -> "Props":
+        """Apply the facts guarded by ``term <op> value`` (a filter was seen)."""
+        if not self.conds:
+            return self
+        keys, fds, rest = [], [], []
+        for c in self.conds:
+            if c.term == term and c.op == op and (op == "is_null" or c.value == value):
+                if c.key:
+                    keys.append(c.key)
+                if c.fd:
+                    fds.append(c.fd)
+            else:
+                rest.append(c)
+        if not keys and not fds:
+            return self
+        p = replace(self, conds=tuple(rest))
+        return p.with_keys(keys).with_fds(fds)
+
+    # -------------------------------------------------------------- projection
+    def project(self, visible: Sequence[str], all_key: bool = False) -> "Props":
+        """Restrict to ``visible`` columns, re-deriving keys and FDs."""
+        vis = list(dict.fromkeys(visible))
+        vis_set = frozenset(vis)
+        keys = self.candidate_keys(vis)
+        if all_key:
+            keys = _prune(keys + [Key(vis_set, True, frozenset(["DISTINCT"]))])
+        fds: dict[tuple[Cols, bool], FD] = {}
+
+        def add_fd(lhs: Cols, lax: bool) -> None:
+            cl = self.closure(lhs, assume_nn=lhs if lax else ())
+            rhs = frozenset(c for c in vis if cl.has(c)) - lhs
+            if not rhs:
+                return
+            if lax:
+                strict_cl = self.closure(lhs)
+                if all(strict_cl.has(c) for c in rhs):
+                    return
+            nn = lax and all(c in cl.nn for c in rhs)
+            prev = fds.get((lhs, lax))
+            if prev is None or not rhs <= prev.rhs:
+                fds[(lhs, lax)] = FD(lhs, rhs, lax=lax, nn_rhs=nn, basis=cl.explain(rhs))
+
+        seen_lhs: set[Cols] = set()
+        add_fd(frozenset(), False)
+        for c in vis:
+            seen_lhs.add(frozenset([c]))
+        for fd in self.fds:
+            if fd.lhs and fd.lhs <= vis_set:
+                seen_lhs.add(fd.lhs)
+        const_cols = frozenset(c for c in vis if c in self.closure(()).cols)
+        for lhs in seen_lhs:
+            if lhs <= const_cols:
+                continue
+            add_fd(lhs, False)
+            add_fd(lhs, True)
+        conds = tuple(c for c in self.conds if c.terms() <= vis_set)
+        return Props(
+            tuple(keys),
+            tuple(fds.values()),
+            self.notnull & vis_set,
+            {c: v for c, v in self.consts.items() if c in vis_set},
+            conds,
+        )
+
+
+def _upgrade(keys: Iterable[Key], notnull: Cols) -> list[Key]:
+    out = []
+    for k in keys:
+        if not k.strict and k.cols <= notnull and ALL not in k.cols:
+            k = Key(k.cols, True, k.basis)
+        out.append(k)
+    return _prune(out)
+
+
+def _prune(keys: Iterable[Key]) -> list[Key]:
+    """Drop duplicates and keys subsumed by a smaller key of equal or better strength."""
+    uniq: dict[Cols, Key] = {}
+    for k in keys:
+        if not k.cols and not k.strict:
+            continue  # "at most one row among rows with no NULLs" is not a usable fact
+        prev = uniq.get(k.cols)
+        if prev is None or (k.strict and not prev.strict):
+            uniq[k.cols] = k
+    ks = sorted(uniq.values(), key=lambda k: (len(k.cols), not k.strict, sorted(k.cols)))
+    out: list[Key] = []
+    for k in ks:
+        if any(o.cols <= k.cols and (o.strict or not k.strict) for o in out):
+            continue
+        out.append(k)
+    return out
+
+
+def composite(a: Key, b: Key, strict_ok: bool = True) -> Key:
+    return Key(a.cols | b.cols, a.strict and b.strict and strict_ok, a.basis | b.basis)
+
+
+def iter_basis(keys: Iterable[Key]) -> Iterator[str]:
+    for k in keys:
+        yield from k.basis

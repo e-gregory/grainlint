@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "grainlint"
+version = "0.1.0"
+description = "Static grain (unique key) inference for SQL and dbt projects: fan-out join detection, redundant unique-test detection, SQLFluff plugin."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["sqlglot>=26"]
+
+[project.optional-dependencies]
+dbt = ["jinja2>=3"]
+sqlfluff = ["sqlfluff>=3"]
+dev = ["pytest", "hypothesis", "duckdb", "jinja2>=3", "sqlfluff>=3", "pyyaml"]
+
+[project.scripts]
+grainlint = "grainlint.cli:main"
+
+[project.entry-points.sqlfluff]
+grainlint = "grainlint.sqlfluff_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+grainlint = ["sqlfluff_plugin/*.cfg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: long-running fuzz / end-to-end tests",
+  "dbt: needs dbt-core + dbt-duckdb installed",
+  "browser: needs Playwright + a built playground",
+  "corpus: runs against vendored real-world SQL",
+]

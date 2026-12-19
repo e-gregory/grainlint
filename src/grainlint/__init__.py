@@ -1,0 +1,24 @@
+"""grainlint: static grain (unique key) inference for SQL."""
+
+from .analyzer import Analysis, Analyzer, JoinInfo, Options, SelectInfo
+from .props import FD, Key, Props
+from .relation import Catalog, RelType
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "Analysis", "Analyzer", "Catalog", "FD", "JoinInfo", "Key", "Options", "Props", "RelType", "SelectInfo",
+    "analyze", "__version__",
+]  # fmt: skip
+
+
+def analyze(sql: str, catalog: "Catalog | dict | None" = None, dialect: str | None = None,
+            options: "Options | None" = None) -> Analysis:  # fmt: skip
+    """Infer the grain of ``sql``.
+
+    ``catalog`` describes the tables the query reads: a :class:`Catalog` or a
+    plain dict ``{"orders": {"columns": [...], "keys": [["order_id"]]}}``.
+    """
+    if isinstance(catalog, dict):
+        catalog = Catalog.from_dict(catalog)
+    return Analyzer(catalog, dialect, options).analyze(sql)

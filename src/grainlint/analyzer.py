@@ -1,0 +1,1987 @@
+"""Grain inference over a sqlglot AST.
+
+Every query expression is assigned a :class:`~grainlint.relation.RelType`
+(columns, candidate keys, functional dependencies, nullability).  The rules
+are documented in ``docs/typing-rules.md``; each ``_Scope`` below is the
+working relation of one ``SELECT`` whose columns are *terms*:
+
+* ``alias.col``   a column of a FROM/JOIN source
+* ``(<sql>)``     a canonicalised expression over such columns
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Any, Iterable, Sequence
+
+from sqlglot import exp
+
+from .props import ALL, FD, Cond, Key, Props, _prune, composite
+from .relation import Catalog, RelType, format_key, format_keys, norm
+from .sqlparse import SqlError, line_col, parse, position
+
+# --------------------------------------------------------------------------- options
+
+
+@dataclass(frozen=True)
+class Options:
+    """Analysis switches.
+
+    ``assume`` lists the practical assumptions grainlint may rely on.  Keys
+    derived with their help carry an ``assume:<name>`` label in their basis.
+
+    ``hash``      MD5/SHA/HASH of a key is a key (no collisions)
+    ``cast``      casts other than to DATE/TIME/BOOLEAN keep values distinct
+    ``concat``    ``a || '-' || b`` keeps (a, b) pairs distinct
+    ``coalesce``  ``COALESCE(x, <literal>)`` never collides with a real value
+    """
+
+    assume: frozenset = frozenset({"hash", "cast", "concat", "coalesce"})
+
+    @classmethod
+    def strict(cls) -> "Options":
+        return cls(assume=frozenset())
+
+
+# --------------------------------------------------------------------------- results
+
+CARD_LABEL = {
+    "one_to_one": "one-to-one",
+    "many_to_one": "many-to-one",
+    "one_to_many": "one-to-many (fan-out)",
+    "many_to_many": "many-to-many (fan-out)",
+    "cross": "cross join",
+    "explode": "row-expanding (lateral/unnest)",
+    "range": "range join",
+    "semi": "semi/anti join",
+    "unknown": "unknown cardinality",
+}
+
+
+@dataclass
+class JoinInfo:
+    kind: str
+    cardinality: str
+    left: str
+    right: str
+    right_name: str
+    on: list[tuple[str, str]]
+    left_unique: bool | None
+    right_unique: bool | None
+    left_grain: str
+    right_grain: str
+    message: str
+    severity: str
+    scope: str
+    start: int | None = None
+    end: int | None = None
+    line: int | None = None
+    col: int | None = None
+    #: catalog labels of the relations feeding each side (for lineage views)
+    left_tables: list[str] = field(default_factory=list)
+    right_tables: list[str] = field(default_factory=list)
+
+    @property
+    def fans_out(self) -> bool:
+        return self.cardinality in ("one_to_many", "many_to_many")
+
+    def to_dict(self) -> dict[str, Any]:
+        d = dict(self.__dict__)
+        d["on"] = [list(p) for p in self.on]
+        d["label"] = CARD_LABEL.get(self.cardinality, self.cardinality)
+        return d
+
+
+@dataclass
+class SelectInfo:
+    name: str
+    kind: str  # cte | final | subquery | statement
+    rel: RelType
+    start: int | None = None
+    end: int | None = None
+    line: int | None = None
+    col: int | None = None
+    joins: list[JoinInfo] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "start": self.start,
+            "end": self.end,
+            "line": self.line,
+            "col": self.col,
+            "grain": self.rel.describe(),
+            "keys": self.rel.to_dict()["keys"],
+            "columns": list(self.rel.columns),
+            "open": self.rel.open,
+            "joins": [j.to_dict() for j in self.joins],
+        }
+
+
+@dataclass
+class Issue:
+    code: str
+    message: str
+    start: int | None = None
+    line: int | None = None
+    col: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+
+@dataclass
+class Analysis:
+    sql: str
+    rel: RelType
+    selects: list[SelectInfo] = field(default_factory=list)
+    issues: list[Issue] = field(default_factory=list)
+    #: catalog labels of every external relation referenced
+    tables: list[str] = field(default_factory=list)
+    unknown_tables: list[str] = field(default_factory=list)
+    error: str | None = None
+    #: relations created by CREATE statements in a script, in order
+    created: dict[str, RelType] = field(default_factory=dict)
+
+    @property
+    def joins(self) -> list[JoinInfo]:
+        return [j for s in self.selects for j in s.joins]
+
+    @property
+    def grain(self) -> str:
+        return self.rel.describe()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "grain": self.grain,
+            "keys": self.rel.to_dict()["keys"],
+            "columns": list(self.rel.columns),
+            "open": self.rel.open,
+            "selects": [s.to_dict() for s in self.selects],
+            "joins": [j.to_dict() for j in self.joins],
+            "issues": [i.to_dict() for i in self.issues],
+            "tables": list(self.tables),
+            "unknown_tables": list(self.unknown_tables),
+            "error": self.error,
+            "created": {k: v.to_dict() for k, v in self.created.items()},
+        }
+
+
+# --------------------------------------------------------------------------- internals
+
+
+@dataclass
+class _EInfo:
+    term: str | None
+    deps: frozenset = frozenset()
+    inj: str | None = None  # 'strict' | 'lax'
+    strict_null: bool = False
+    null_free: bool = False
+    const: str | None = None
+    det: bool = True
+    window: bool = False
+    agg: bool = False
+    assumptions: frozenset = frozenset()
+    is_col: bool = False
+    node: exp.Expression | None = None
+
+
+@dataclass
+class _Source:
+    alias: str
+    rel: RelType
+    cols: dict[str, None]
+    name: str
+    kind: str  # table | cte | subquery | values | lateral | unnest | function | unknown
+    tables: frozenset = frozenset()
+
+    @property
+    def open(self) -> bool:
+        return self.rel.open
+
+
+@dataclass
+class _Fact:
+    kind: str  # eq | const | is_null | not_null | other
+    a: _EInfo | None = None
+    b: _EInfo | None = None
+    value: str | None = None
+    null_safe: bool = False
+    deps: frozenset = frozenset()
+    range_terms: tuple[frozenset, frozenset] | None = None
+
+
+class _Scope:
+    def __init__(self, parent: "_Scope | None"):
+        self.parent = parent
+        self.sources: dict[str, _Source] = {}
+        self.props = Props()
+        self.aliases: dict[str, exp.Expression] = {}
+        self.merged: dict[str, str] = {}
+        self.hidden: set[str] = set()  # right-hand USING columns omitted from *
+        self.grouped = False
+        self.group_terms: frozenset = frozenset()
+        self.registered: set[str] = set()
+        self.term_fds: dict[str, list[FD]] = {}
+        self.term_deps: dict[str, frozenset] = {}
+        self.outer_refs: set[str] = set()
+        self.expanding: set[str] = set()
+        self.input_names: set[str] = set()
+        self.prefer_alias = False
+        self.tables: dict[str, frozenset] = {}
+
+    def alias_of(self, term: str) -> str | None:
+        if term.startswith("(") or term.startswith("^") or term.startswith("?"):
+            return None
+        head, sep, _ = term.partition(".")
+        return head if sep and head in self.sources else None
+
+    def aliases_of(self, deps: Iterable[str]) -> set[str]:
+        out: set[str] = set()
+        for d in deps:
+            a = self.alias_of(d)
+            if a is not None:
+                out.add(a)
+            elif d in self.term_deps:
+                out |= self.aliases_of(self.term_deps[d])
+        return out
+
+
+_HASH_FUNCS = {
+    "MD5", "MD5_HEX", "MD5_BINARY", "MD5_NUMBER_LOWER64", "MD5_NUMBER_UPPER64", "SHA", "SHA1", "SHA1_HEX",
+    "SHA2", "SHA2_HEX", "SHA256", "SHA512", "HASH", "FARM_FINGERPRINT", "XXHASH64", "TO_HEX", "HEX",
+    "HEX_ENCODE", "BASE64_ENCODE", "TO_BASE64", "SHA224", "SHA384", "MD5DIGEST",
+}  # fmt: skip
+_NONDET_FUNCS = {
+    "RAND", "RANDOM", "UUID", "UUID_STRING", "GEN_RANDOM_UUID", "NEWID", "GENERATE_UUID", "RANDSTR",
+    "UNIFORM", "NORMAL", "SEQ1", "SEQ2", "SEQ4", "SEQ8", "NEXTVAL", "RANDN", "UUID4", "UUID7",
+}  # fmt: skip
+_LOSSY_TYPES = {"DATE", "TIME", "BOOLEAN", "TIMETZ", "DATE32"}
+_RANKS = (exp.Rank, exp.DenseRank)
+
+
+def _arg(node: exp.Expression, name: str):
+    v = node.args.get(name)
+    if v is None:
+        v = node.args.get(name + "_")
+    return v
+
+
+def _unwrap(e: exp.Expression) -> exp.Expression:
+    while isinstance(e, (exp.Paren, exp.Alias)):
+        e = e.this
+    return e
+
+
+def _conjuncts(e: exp.Expression | None) -> list[exp.Expression]:
+    if e is None:
+        return []
+    e = e.unnest() if isinstance(e, exp.Paren) else e
+    if isinstance(e, exp.And):
+        return _conjuncts(e.this) + _conjuncts(e.expression)
+    return [e]
+
+
+def _literal(e: exp.Expression) -> str | None:
+    """Canonical text of a literal-ish constant expression, else ``None``."""
+    e = _unwrap(e)
+    if isinstance(e, exp.Literal):
+        return e.sql()
+    if isinstance(e, exp.Boolean):
+        return "TRUE" if e.this else "FALSE"
+    if isinstance(e, exp.Null):
+        return "NULL"
+    if isinstance(e, exp.Neg) and isinstance(e.this, exp.Literal):
+        return "-" + e.this.sql()
+    if isinstance(e, (exp.Cast,)) and _literal(e.this) is not None:
+        return _literal(e.this)
+    return None
+
+
+def _func_name(e: exp.Expression) -> str:
+    if isinstance(e, exp.Anonymous):
+        return str(e.this).upper()
+    return (e.sql_name() if hasattr(e, "sql_name") else type(e).__name__).upper()
+
+
+# --------------------------------------------------------------------------- analyzer
+
+
+class Analyzer:
+    """Infers grain for SQL queries against a :class:`Catalog` of known relations."""
+
+    def __init__(self, catalog: Catalog | None = None, dialect: str | None = None, options: Options | None = None):
+        self.catalog = catalog or Catalog()
+        self.dialect = dialect
+        self.options = options or Options()
+        self._reset("")
+
+    # ----------------------------------------------------------------- public
+    def analyze(self, sql: str, name: str = "query") -> Analysis:
+        """Analyse a SQL string (one query, or a script of several statements)."""
+        self._reset(sql)
+        try:
+            trees = parse(sql, self.dialect)
+        except SqlError as e:
+            a = Analysis(sql, RelType.unknown(), error=str(e))
+            a.issues.append(Issue("parse-error", str(e), line=e.line, col=e.col))
+            return a
+        rel = RelType.unknown()
+        created: dict[str, RelType] = {}
+        try:
+            for tree in trees:
+                r = self._statement(tree, name, created)
+                if r is not None:
+                    rel = r
+        except RecursionError:
+            self._an.error = "query is nested too deeply to analyse"
+        a = self._an
+        a.rel = rel
+        a.created = created
+        a.tables = sorted(self._tables)
+        a.unknown_tables = sorted(self._unknown)
+        for s in a.selects:
+            self._locate(s)
+            for j in s.joins:
+                self._locate(j)
+        for i in a.issues:
+            self._locate(i)
+        a.selects.sort(key=lambda s: (s.start is None, s.start or 0))
+        return a
+
+    # --------------------------------------------------------------- plumbing
+    def _reset(self, sql: str) -> None:
+        self._sql = sql
+        self._an = Analysis(sql, RelType.unknown())
+        self._ctes: list[dict[str, RelType]] = []
+        self._cte_tables: list[dict[str, frozenset]] = []
+        self._tables: set[str] = set()
+        self._unknown: set[str] = set()
+        self._local = self.catalog.copy()
+        self._anon = 0
+
+    def _locate(self, obj) -> None:
+        if getattr(obj, "start", None) is not None:
+            obj.line, obj.col = line_col(self._sql, obj.start)
+
+    def _issue(self, code: str, message: str, node: exp.Expression | None = None) -> None:
+        pos = position(node)
+        if any(i.code == code and i.message == message for i in self._an.issues):
+            return
+        self._an.issues.append(Issue(code, message, pos[0] if pos else None))
+
+    def _assume(self, name: str) -> bool:
+        return name in self.options.assume
+
+    # -------------------------------------------------------------- statements
+    def _statement(self, tree: exp.Expression, name: str, created: dict[str, RelType]) -> RelType | None:
+        if isinstance(tree, exp.Create):
+            target = tree.this
+            schema = target if isinstance(target, exp.Schema) else None
+            table = schema.this if schema is not None else target
+            if not isinstance(table, exp.Table):
+                return None
+            tname = ".".join(p.name for p in table.parts)
+            query = tree.expression
+            if isinstance(query, exp.Query):
+                rel = self._query(query, None, norm(table.name), "statement")
+                if schema is not None and schema.expressions and not rel.open:
+                    names = [norm(c.name) for c in schema.expressions if isinstance(c, (exp.Identifier, exp.ColumnDef))]
+                    if len(names) == len(rel.columns):
+                        rel = _rename_cols(rel, names)
+            elif schema is not None:
+                rel = _ddl_rel(schema, tname)
+            else:
+                return None
+            self._local.add(tname, rel, label=norm(table.name))
+            created[norm(table.name)] = rel
+            return rel
+        if isinstance(tree, exp.Insert) and isinstance(tree.expression, exp.Query):
+            return self._query(tree.expression, None, name, "final")
+        if isinstance(tree, exp.Query):
+            return self._query(tree, None, name, "final")
+        return None
+
+    # ------------------------------------------------------------------ query
+    def _query(self, node: exp.Expression, parent: _Scope | None, name: str, kind: str) -> RelType:
+        if isinstance(node, exp.Subquery):
+            ctes = _arg(node, "with")
+            if ctes is None and not node.args.get("pivots"):
+                return self._query(node.this, parent, name, kind)
+            self._push_ctes(ctes, parent)
+            try:
+                rel = self._query(node.this, parent, name, kind)
+            finally:
+                self._ctes.pop()
+                self._cte_tables.pop()
+            if node.args.get("pivots"):
+                rel = RelType.unknown()
+            return rel
+        if isinstance(node, exp.Select):
+            return self._select(node, parent, name, kind)
+        if isinstance(node, exp.SetOperation):
+            return self._setop(node, parent, name, kind)
+        if isinstance(node, exp.Values):
+            return _values_rel(node)
+        if isinstance(node, exp.Table):
+            scope = _Scope(parent)
+            return self._source(node, scope).rel
+        self._issue("unsupported", f"unsupported query form {type(node).__name__}", node)
+        return RelType.unknown()
+
+    def _push_ctes(self, with_: exp.Expression | None, parent: _Scope | None) -> None:
+        frame: dict[str, RelType] = {}
+        tframe: dict[str, frozenset] = {}
+        self._ctes.append(frame)
+        self._cte_tables.append(tframe)
+        if with_ is None:
+            return
+        recursive = bool(with_.args.get("recursive"))
+        for cte in with_.expressions:
+            cname = norm(cte.alias)
+            if recursive and _references(cte.this, cname):
+                frame[cname] = RelType.unknown()
+                rel = self._query(cte.this, parent, cname, "cte")
+                rel = RelType(rel.columns, rel.open, Props())
+                self._issue("recursive-cte", f"recursive CTE {cname}: grain not inferred", cte)
+                for s in self._an.selects:
+                    if s.name == cname and s.kind == "cte":
+                        s.rel = rel
+            else:
+                rel = self._query(cte.this, parent, cname, "cte")
+            alias = cte.args.get("alias")
+            names = [norm(c.name) for c in (alias.columns if alias is not None else [])]
+            if names and not rel.open and len(names) == len(rel.columns):
+                rel = _rename_cols(rel, names)
+            frame[cname] = rel
+            # what the CTE reads (directly or through other CTEs)
+            tframe[cname] = self._query_tables(cte.this)
+            pos = position(alias.this) if alias is not None else None
+            for s in self._an.selects:
+                if s.kind == "cte" and s.name == cname and s.rel is not None and pos and not getattr(s, "_named", False):
+                    s.start, s.end = pos
+                    s._named = True  # type: ignore[attr-defined]
+                    s.rel = rel
+
+    def _query_tables(self, node: exp.Expression) -> frozenset:
+        out: set[str] = set()
+        for t in node.find_all(exp.Table):
+            if not isinstance(t.this, exp.Identifier):
+                continue
+            nm = norm(t.name)
+            if not t.args.get("db"):
+                hit = self._cte_tables_lookup(nm)
+                if hit is not None:
+                    out |= hit
+                    continue
+                if self._cte_lookup(nm) is not None:
+                    continue
+            found = self._local.lookup([p.name for p in t.parts])
+            out.add(found[1] if found else ".".join(norm(p.name) for p in t.parts))
+        return frozenset(out)
+
+    def _cte_lookup(self, name: str) -> RelType | None:
+        for frame in reversed(self._ctes):
+            if name in frame:
+                return frame[name]
+        return None
+
+    def _cte_tables_lookup(self, name: str) -> frozenset | None:
+        for frame in reversed(self._cte_tables):
+            if name in frame:
+                return frame[name]
+        return None
+
+    # ----------------------------------------------------------------- set ops
+    def _setop(self, node: exp.SetOperation, parent: _Scope | None, name: str, kind: str) -> RelType:
+        self._push_ctes(_arg(node, "with"), parent)
+        try:
+            if isinstance(node, exp.Union):
+                branches: list[exp.Expression] = []
+                all_flags: list[bool] = []
+                self._flatten_union(node, branches, all_flags)
+                rels = [self._query(b, parent, name, "branch") for b in branches]
+                rel = _union_rel(rels, distinct=not all(all_flags))
+            else:
+                left = self._query(node.this, parent, name, "branch")
+                right = self._query(node.expression, parent, name, "branch")
+                rel = _except_intersect_rel(left, right, isinstance(node, exp.Intersect), node.args.get("distinct") is not False)
+            limit = node.args.get("limit")
+            if limit is not None and _limit_one(limit):
+                rel = RelType(rel.columns, rel.open, rel.props.with_keys([Key(frozenset(), True, frozenset(["LIMIT 1"]))]))
+        finally:
+            self._ctes.pop()
+            self._cte_tables.pop()
+        if kind != "branch":
+            pos = position(node)
+            self._an.selects.append(SelectInfo(name, kind, rel, pos[0] if pos else None, pos[1] if pos else None))
+        return rel
+
+    def _flatten_union(self, node: exp.Expression, branches: list, all_flags: list) -> None:
+        if isinstance(node, exp.Union) and _arg(node, "with") is None or isinstance(node, exp.Union) and not branches and not all_flags:
+            distinct = node.args.get("distinct")
+            for side in (node.this, node.expression):
+                inner = side
+                if (
+                    isinstance(inner, exp.Union)
+                    and _arg(inner, "with") is None
+                    and not inner.args.get("limit")
+                    and (inner.args.get("distinct") is False) == (distinct is False)
+                    and not inner.args.get("by_name")
+                ):
+                    self._flatten_union(inner, branches, all_flags)
+                else:
+                    branches.append(side)
+            all_flags.append(distinct is False)
+        else:
+            branches.append(node)
+
+    # ------------------------------------------------------------------ select
+    def _select(self, sel: exp.Select, parent: _Scope | None, name: str, kind: str) -> RelType:
+        self._push_ctes(_arg(sel, "with"), parent)
+        try:
+            pos = position(sel) if "start" in sel.meta else None
+            sinfo = SelectInfo(name, kind, RelType.unknown(), pos[0] if pos else None, pos[1] if pos else None)
+            scope = _Scope(parent)
+            self._prescan(sel, scope)
+            from_ = _arg(sel, "from")
+            if from_ is not None:
+                src = self._source(from_.this, scope)
+                self._add_source(scope, src)
+                scope.props = _prefixed(src)
+            for j in sel.args.get("joins") or []:
+                self._join(scope, j, sel, sinfo)
+            for lat in sel.args.get("laterals") or []:
+                self._lateral_view(scope, lat, sinfo)
+            where = sel.args.get("where")
+            if where is not None:
+                self._filter(scope, where.this)
+            for e in sel.expressions:
+                if isinstance(e, exp.Alias):
+                    scope.aliases.setdefault(norm(e.alias), e.this)
+            if sel.args.get("connect") or sel.args.get("match"):
+                scope.props = Props()
+            self._group(scope, sel)
+            having = sel.args.get("having")
+            if having is not None:
+                scope.prefer_alias = True
+                self._filter(scope, having.this)
+                scope.prefer_alias = False
+            qualify = sel.args.get("qualify")
+            if qualify is not None:
+                scope.prefer_alias = True
+                self._filter(scope, qualify.this)
+                scope.prefer_alias = False
+            distinct = sel.args.get("distinct")
+            if distinct is not None and distinct.args.get("on") is not None:
+                on = distinct.args["on"]
+                exprs = on.expressions if isinstance(on, exp.Tuple) else [on]
+                terms = [self._term(scope, x) for x in exprs]
+                scope.props = scope.props.with_keys([Key(frozenset(terms), True, frozenset(["DISTINCT ON"]))])
+                distinct = None
+            rel = self._project(scope, sel, distinct is not None)
+            limit = sel.args.get("limit")
+            if limit is not None and _limit_one(limit):
+                rel = RelType(rel.columns, rel.open, rel.props.with_keys([Key(frozenset(), True, frozenset(["LIMIT 1"]))]))
+        finally:
+            self._ctes.pop()
+            self._cte_tables.pop()
+        sinfo.rel = rel
+        if kind != "branch" or sinfo.joins:
+            self._an.selects.append(sinfo)
+        return rel
+
+    def _prescan(self, sel: exp.Select, scope: _Scope) -> None:
+        for e in sel.expressions:
+            for c in _columns(e):
+                if not c.table:
+                    scope.input_names.add(norm(c.name))
+
+    # ----------------------------------------------------------------- sources
+    def _add_source(self, scope: _Scope, src: _Source) -> None:
+        scope.sources[src.alias] = src
+        scope.tables[src.alias] = src.tables
+
+    def _source(self, node: exp.Expression, scope: _Scope) -> _Source:
+        alias_node = node.args.get("alias")
+        alias = norm(node.alias) if getattr(node, "alias", "") else ""
+        col_names = [norm(c.name) for c in (alias_node.columns if isinstance(alias_node, exp.TableAlias) else [])]
+
+        def named(rel: RelType) -> RelType:
+            if col_names and not rel.open and len(col_names) == len(rel.columns):
+                return _rename_cols(rel, col_names)
+            if col_names and not rel.columns:
+                return RelType(tuple(col_names), False, Props())
+            return rel
+
+        def fresh(prefix: str) -> str:
+            self._anon += 1
+            return f"_{prefix}{self._anon}"
+
+        if isinstance(node, exp.Table):
+            inner = node.this
+            if isinstance(inner, exp.Identifier):
+                tname = norm(node.name)
+                parts = [p.name for p in node.parts]
+                rel = None
+                kind = "table"
+                label = ".".join(norm(p) for p in parts)
+                tables: frozenset = frozenset()
+                if len(parts) == 1:
+                    rel = self._cte_lookup(tname)
+                    if rel is not None:
+                        kind = "cte"
+                        tables = self._cte_tables_lookup(tname) or frozenset()
+                if rel is None:
+                    hit = self._local.lookup(parts)
+                    if hit is not None:
+                        rel, label = hit
+                        self._tables.add(label)
+                        tables = frozenset([label])
+                    else:
+                        rel = RelType.unknown()
+                        kind = "unknown"
+                        self._unknown.add(label)
+                        self._tables.add(label)
+                        tables = frozenset([label])
+                if node.args.get("pivots"):
+                    rel = RelType.unknown()
+                    self._issue("pivot", "PIVOT/UNPIVOT: grain not inferred", node)
+                return _mk_source(alias or tname, named(rel), label, kind, tables)
+            # table function: TABLE(FLATTEN(...)), GENERATOR(...), UNNEST handled below
+            fname = _func_name(inner) if isinstance(inner, exp.Expression) else ""
+            rel = _explode_rel(inner, col_names) if isinstance(inner, exp.Expression) else RelType.unknown()
+            for c in _columns(inner) if isinstance(inner, exp.Expression) else []:
+                self._column(scope, c)
+            return _mk_source(alias or fresh("fn"), rel, fname.lower() or "function", "function", frozenset())
+        if isinstance(node, exp.Subquery):
+            a = alias or fresh("sub")
+            rel = self._query(node, scope if node.args.get("lateral") else scope.parent, a, "subquery")
+            tables = self._query_tables(node.this)
+            return _mk_source(a, named(rel), a, "subquery", tables)
+        if isinstance(node, exp.Lateral):
+            a = alias or fresh("lat")
+            inner = node.this
+            if isinstance(inner, exp.Subquery):
+                rel = self._query(inner, scope, a, "subquery")
+                return _mk_source(a, named(rel), a, "lateral", self._query_tables(inner))
+            for c in _columns(inner):
+                self._column(scope, c)
+            return _mk_source(a, _explode_rel(inner, col_names), _func_name(inner).lower(), "lateral", frozenset())
+        if isinstance(node, exp.Unnest):
+            a = alias or fresh("unnest")
+            for x in node.expressions:
+                for c in _columns(x):
+                    self._column(scope, c)
+            cols = list(col_names)
+            keys: list[Key] = []
+            off = node.args.get("offset")
+            if off is not None:
+                oname = norm(off.name) if isinstance(off, exp.Identifier) else "offset"
+                if not cols:
+                    cols = [a]
+                cols.append(oname)
+                keys.append(Key(frozenset([oname]), True, frozenset(["UNNEST WITH OFFSET"])))
+            elif not cols:
+                cols = [a]
+            rel = RelType(tuple(cols), False, Props(tuple(keys), (), frozenset(k for key in keys for k in key.cols)))
+            return _mk_source(a, rel, "unnest", "unnest", frozenset())
+        if isinstance(node, exp.Values):
+            a = alias or fresh("values")
+            return _mk_source(a, named(_values_rel(node, col_names)), "values", "values", frozenset())
+        if isinstance(node, exp.Paren):
+            return self._source(node.this, scope)
+        self._issue("unsupported", f"unsupported FROM item {type(node).__name__}", node)
+        return _mk_source(alias or fresh("src"), RelType.unknown(), "unknown", "unknown", frozenset())
+
+    # ------------------------------------------------------------- expressions
+    def _column(self, scope: _Scope, col: exp.Column) -> _EInfo:
+        name = norm(col.name)
+        table = norm(col.table) if col.table else ""
+        if isinstance(col.this, exp.Star):
+            return _EInfo(None, det=False)
+        if table:
+            src = scope.sources.get(table)
+            if src is not None:
+                if name not in src.cols:
+                    if not src.open:
+                        self._issue("unknown-column", f"column {table}.{name} not found in {src.name}", col)
+                    src.cols[name] = None
+                return self._col_info(scope, f"{table}.{name}")
+            # struct field access: "table" is really a column
+            owners = [s for s in scope.sources.values() if table in s.cols]
+            if len(owners) == 1:
+                base = self._col_info(scope, f"{owners[0].alias}.{table}")
+                return _EInfo(f"({base.term}.{name})", frozenset([base.term]), node=col)
+            p = scope.parent
+            while p is not None:
+                if table in p.sources:
+                    term = f"^{table}.{name}"
+                    scope.outer_refs.add(f"{table}.{name}")
+                    if term not in scope.registered:
+                        scope.registered.add(term)
+                        scope.props = scope.props.with_fds([FD(frozenset(), frozenset([term]))])
+                    return _EInfo(term, frozenset([term]), is_col=True, node=col)
+                p = p.parent
+            return _EInfo(f"?{table}.{name}", frozenset([f"?{table}.{name}"]), is_col=True, det=False, node=col)
+
+        if name in scope.merged:
+            return self._col_info(scope, scope.merged[name])
+        alias_expr = scope.aliases.get(name)
+        knowers = [s for s in scope.sources.values() if name in s.cols and f"{s.alias}.{name}" not in scope.hidden]
+        opens = [s for s in scope.sources.values() if s.open]
+        if alias_expr is not None and scope.prefer_alias and name not in scope.expanding:
+            declared = any(name in s.rel.columns for s in scope.sources.values())
+            if self.dialect in ("bigquery",) or (not declared and name not in scope.input_names):
+                return self._expand_alias(scope, name, alias_expr)
+        if len(knowers) >= 1:
+            if len(knowers) > 1:
+                declared = [s for s in knowers if name in s.rel.columns]
+                if len(declared) == 1:
+                    knowers = declared
+                else:
+                    self._issue("ambiguous-column", f"column {name} is ambiguous", col)
+            return self._col_info(scope, f"{knowers[0].alias}.{name}")
+        if alias_expr is not None and name not in scope.expanding and (not opens or scope.prefer_alias):
+            return self._expand_alias(scope, name, alias_expr)
+        if len(opens) == 1:
+            opens[0].cols[name] = None
+            return self._col_info(scope, f"{opens[0].alias}.{name}")
+        if alias_expr is not None and name not in scope.expanding:
+            return self._expand_alias(scope, name, alias_expr)
+        p = scope.parent
+        while p is not None:
+            hits = [s for s in p.sources.values() if name in s.cols]
+            if hits or (len(p.sources) == 1 and next(iter(p.sources.values())).open and not scope.sources):
+                owner = hits[0] if hits else next(iter(p.sources.values()))
+                term = f"^{owner.alias}.{name}"
+                scope.outer_refs.add(f"{owner.alias}.{name}")
+                if term not in scope.registered:
+                    scope.registered.add(term)
+                    scope.props = scope.props.with_fds([FD(frozenset(), frozenset([term]))])
+                return _EInfo(term, frozenset([term]), is_col=True, node=col)
+            p = p.parent
+        if scope.sources:
+            self._issue("unresolved-column", f"cannot tell which table column {name} belongs to", col)
+        return _EInfo(f"?.{name}", frozenset([f"?.{name}"]), is_col=True, det=False, node=col)
+
+    def _expand_alias(self, scope: _Scope, name: str, expr: exp.Expression) -> _EInfo:
+        scope.expanding.add(name)
+        try:
+            return self._einfo(scope, expr, True)
+        finally:
+            scope.expanding.discard(name)
+
+    def _col_info(self, scope: _Scope, term: str) -> _EInfo:
+        if term.startswith("("):
+            return _EInfo(
+                term,
+                frozenset([term]),
+                null_free=term in scope.props.notnull,
+                const=scope.props.consts.get(term),
+            )
+        return _EInfo(
+            term,
+            frozenset([term]),
+            inj="strict",
+            strict_null=True,
+            null_free=term in scope.props.notnull,
+            const=scope.props.consts.get(term),
+            is_col=True,
+        )
+
+    def _term(self, scope: _Scope, e: exp.Expression) -> str:
+        info = self._einfo(scope, e, True)
+        return info.term or "(?)"
+
+    def _canon(self, scope: _Scope, e: exp.Expression) -> str:
+        c = e.copy()
+        if isinstance(c, exp.Column):
+            info = self._column(scope, c)
+            return info.term or "(?)"
+        for col in list(c.find_all(exp.Column)):
+            if _inside_query(col, c) or isinstance(col.this, exp.Star):
+                continue
+            info = self._column(scope, col)
+            col.replace(exp.Var(this=info.term or "?"))
+        for ident in c.find_all(exp.Identifier):
+            if not ident.args.get("quoted"):
+                ident.set("this", str(ident.this).lower())
+        try:
+            text = c.sql(comments=False)
+        except Exception:  # pragma: no cover - generator edge cases
+            text = repr(c)
+        return f"({text})"
+
+    def _einfo(self, scope: _Scope, e: exp.Expression, need_term: bool = False) -> _EInfo:
+        e = _unwrap(e)
+        info = self._einfo_inner(scope, e, need_term)
+        if info.node is None:
+            info.node = e
+        if info.term is not None and not info.is_col:
+            self._register(scope, info)
+        return info
+
+    def _children(self, scope: _Scope, e: exp.Expression) -> list[_EInfo]:
+        out = []
+        for child in e.iter_expressions():
+            if isinstance(child, (exp.DataType, exp.Identifier, exp.Var, exp.DataTypeParam)):
+                continue
+            out.append(self._einfo(scope, child))
+        return out
+
+    def _einfo_inner(self, scope: _Scope, e: exp.Expression, need_term: bool) -> _EInfo:
+        if isinstance(e, exp.Column):
+            return self._column(scope, e)
+        lit = _literal(e) if isinstance(e, (exp.Literal, exp.Boolean, exp.Null, exp.Neg)) else None
+        if lit is not None:
+            return _EInfo(f"({lit})" if need_term else None, const=lit, null_free=lit != "NULL")
+        if isinstance(e, (exp.Subquery, exp.Exists, exp.Select, exp.SetOperation)) or (
+            isinstance(e, exp.In) and e.args.get("query") is not None
+        ):
+            return self._subquery_expr(scope, e)
+        if isinstance(e, exp.Window):
+            return self._window(scope, e)
+        if isinstance(e, exp.AggFunc):
+            return self._aggregate(scope, e)
+
+        def term() -> str | None:
+            return self._canon(scope, e) if need_term else None
+
+        if isinstance(e, (exp.Cast, exp.TryCast)):
+            inner = self._einfo(scope, e.this)
+            to = e.args.get("to")
+            tname = to.this.name if isinstance(to, exp.DataType) and hasattr(to.this, "name") else str(to)
+            ok = inner.inj is not None and tname.upper() not in _LOSSY_TYPES
+            if ok and not inner.const and not self._assume("cast"):
+                ok = False
+            is_try = type(e) is exp.TryCast or bool(e.args.get("safe"))
+            return _EInfo(
+                term(),
+                inner.deps,
+                inj=("lax" if is_try else inner.inj) if ok else None,
+                strict_null=inner.strict_null,
+                null_free=inner.null_free and not is_try,
+                const=inner.const,
+                det=inner.det,
+                window=inner.window,
+                assumptions=inner.assumptions | (frozenset(["assume:cast"]) if ok else frozenset()),
+            )
+        if isinstance(e, exp.Func) and _func_name(e) in _HASH_FUNCS:
+            kids = self._children(scope, e)
+            real = [k for k in kids if k.const is None]
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            det = all(k.det for k in kids)
+            ok = self._assume("hash") and len(real) >= 1 and all(k.inj for k in real)
+            inj = None
+            strict_null = False
+            null_free = bool(kids) and all(k.null_free for k in kids)
+            if ok and len(real) == 1:
+                inj, strict_null = real[0].inj, real[0].strict_null
+            elif ok and _func_name(e) == "HASH":
+                inj = "strict" if all(k.inj == "strict" for k in real) else None
+                null_free = True
+            return _EInfo(
+                term(), deps, inj=inj, strict_null=strict_null, null_free=null_free, det=det,
+                window=any(k.window for k in kids),
+                assumptions=frozenset().union(*[k.assumptions for k in real], ["assume:hash"]) if inj else frozenset(),
+            )  # fmt: skip
+        if isinstance(e, (exp.DPipe, exp.Concat)):
+            parts_nodes = _concat_parts(e)
+            kids = [self._einfo(scope, p) for p in parts_nodes]
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            real = [k for k in kids if k.const is None]
+            null_free = all(k.null_free for k in kids)
+            det = all(k.det for k in kids)
+            inj = None
+            strict_null = False
+            null_propagating = isinstance(e, exp.DPipe) or self.dialect not in ("postgres", "redshift", "duckdb", "mysql", "tsql")
+            if real and all(k.inj for k in real) and _separated(kids):
+                if len(real) == 1 and (null_propagating or null_free):
+                    inj, strict_null = real[0].inj, real[0].strict_null
+                elif len(real) > 1 and self._assume("concat"):
+                    if null_free:
+                        inj, strict_null = "strict", all(k.strict_null for k in real)
+                    elif null_propagating:
+                        inj, strict_null = "lax", all(k.strict_null for k in real)
+            assumptions = frozenset()
+            if inj:
+                assumptions = frozenset().union(*[k.assumptions for k in real])
+                if len(real) > 1:
+                    assumptions |= frozenset(["assume:concat"])
+            return _EInfo(term(), deps, inj=inj, strict_null=strict_null, null_free=null_free, det=det,
+                          window=any(k.window for k in kids), assumptions=assumptions)  # fmt: skip
+        if isinstance(e, exp.Coalesce) or (isinstance(e, exp.Func) and _func_name(e) in ("IFNULL", "NVL")):
+            args = [e.this] + list(e.expressions) if isinstance(e, exp.Coalesce) else list(e.args.values())
+            args = [a for a in args if isinstance(a, exp.Expression)]
+            kids = [self._einfo(scope, a) for a in args]
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            null_free = any(k.null_free for k in kids)
+            det = all(k.det for k in kids)
+            inj = None
+            assumptions = frozenset()
+            if len(kids) == 2 and kids[1].const not in (None, "NULL") and kids[0].inj == "strict" and self._assume("coalesce"):
+                inj = "strict"
+                assumptions = kids[0].assumptions | frozenset(["assume:coalesce"])
+            t = term()
+            if need_term and len(kids) == 2 and kids[0].is_col and kids[1].is_col:
+                # FULL JOIN merged key columns are registered under this spelling
+                t = f"(COALESCE({kids[0].term}, {kids[1].term}))"
+                rev = f"(COALESCE({kids[1].term}, {kids[0].term}))"
+                if rev in scope.registered and t not in scope.registered:
+                    t = rev
+            return _EInfo(t, deps, inj=inj, null_free=null_free, det=det, window=any(k.window for k in kids),
+                          assumptions=assumptions)  # fmt: skip
+        if isinstance(e, exp.Nullif):
+            inner = self._einfo(scope, e.this)
+            other = self._einfo(scope, e.expression)
+            ok = inner.inj is not None and other.const is not None
+            return _EInfo(term(), inner.deps | other.deps, inj="lax" if ok else None, strict_null=inner.strict_null,
+                          det=inner.det and other.det, window=inner.window, assumptions=inner.assumptions)  # fmt: skip
+        if isinstance(e, exp.Neg):
+            inner = self._einfo(scope, e.this)
+            return replace(inner, term=term(), is_col=False, const=None, node=None)
+        if isinstance(e, (exp.Add, exp.Sub)):
+            a, b = self._einfo(scope, e.this), self._einfo(scope, e.expression)
+            var, lit_side = (a, b) if b.const not in (None, "NULL") else (b, a)
+            if lit_side.const not in (None, "NULL") and var.const is None:
+                return _EInfo(term(), var.deps, inj=var.inj, strict_null=var.strict_null, null_free=var.null_free,
+                              det=var.det, window=var.window, assumptions=var.assumptions)  # fmt: skip
+            return _EInfo(term(), a.deps | b.deps, null_free=a.null_free and b.null_free, det=a.det and b.det,
+                          window=a.window or b.window)  # fmt: skip
+        if isinstance(e, exp.Is):
+            kids = self._children(scope, e)
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            return _EInfo(term(), deps, null_free=True, det=all(k.det for k in kids), window=any(k.window for k in kids))
+        if isinstance(e, exp.Not) and isinstance(e.this, exp.Is):
+            inner = self._einfo(scope, e.this)
+            return replace(inner, term=term(), is_col=False, node=None)
+
+        kids = self._children(scope, e)
+        deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+        det = all(k.det for k in kids)
+        if isinstance(e, exp.Func) and _func_name(e) in _NONDET_FUNCS:
+            det = False
+        null_free = False
+        if isinstance(e, (exp.Binary, exp.Not, exp.Upper, exp.Lower, exp.Trim)) and not isinstance(e, (exp.Div, exp.Mod, exp.IntDiv)):
+            null_free = bool(kids) and all(k.null_free for k in kids)
+        elif isinstance(e, (exp.Case, exp.If)):
+            null_free = _case_null_free(e, lambda x: self._einfo(scope, x).null_free)
+        elif isinstance(e, (exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime)):
+            null_free = True
+        return _EInfo(term(), deps, null_free=null_free, det=det, window=any(k.window for k in kids))
+
+    def _subquery_expr(self, scope: _Scope, e: exp.Expression) -> _EInfo:
+        self._anon += 1
+        tag = f"(subquery#{self._anon})"
+        deps: set[str] = set()
+        queries = [e] if isinstance(e, (exp.Select, exp.SetOperation)) else []
+        if isinstance(e, exp.Subquery):
+            queries = [e]
+        elif isinstance(e, exp.Exists):
+            queries = [e.this]
+        elif isinstance(e, exp.In):
+            deps |= self._einfo(scope, e.this).deps
+            queries = [e.args["query"]]
+        for q in queries:
+            # analyse for nested joins / diagnostics; correlated refs resolve through ``scope``
+            self._query(q, scope, "subquery", "subquery")
+            for c in q.find_all(exp.Column):
+                if c.table and norm(c.table) in scope.sources and not _shadowed(c, q, norm(c.table)):
+                    deps.add(self._column(scope, exp.column(c.name, c.table)).term or "?")
+        return _EInfo(tag, frozenset(deps), null_free=isinstance(e, exp.Exists))
+
+    def _aggregate(self, scope: _Scope, e: exp.AggFunc) -> _EInfo:
+        if not scope.grouped:
+            # an aggregate outside a grouped scope (e.g. inside a window spec)
+            kids = self._children(scope, e)
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            return _EInfo(None, deps, det=False, window=True)
+        term = self._canon(scope, e)
+        null_free = isinstance(e, (exp.Count, exp.CountIf)) or _func_name(e) in ("COUNT", "COUNT_IF", "COUNTIF")
+        return _EInfo(term, frozenset([term]), null_free=null_free, agg=True)
+
+    def _window(self, scope: _Scope, w: exp.Window) -> _EInfo:
+        term = self._canon(scope, w)
+        func = w.this
+        if isinstance(func, (exp.IgnoreNulls, exp.RespectNulls)):
+            func = func.this
+        null_free = isinstance(func, (exp.RowNumber, exp.Rank, exp.DenseRank, exp.Count, exp.Ntile))
+        info = _EInfo(term, frozenset([term]), null_free=null_free, det=False, window=True)
+        if term in scope.registered:
+            return info
+        parts = [self._term(scope, p) for p in (w.args.get("partition_by") or [])]
+        order = w.args.get("order")
+        orders = [self._term(scope, o.this if isinstance(o, exp.Ordered) else o) for o in (order.expressions if order else [])]
+        if isinstance(w.args.get("alias"), exp.Identifier) and not parts and order is None:
+            return info  # named window: definition not resolved
+        pset = frozenset(parts)
+        numbering = isinstance(func, exp.RowNumber)
+        if isinstance(func, _RANKS) and orders and scope.props.is_strict_key(pset | frozenset(orders)):
+            numbering = True
+        if numbering:
+            label = "ROW_NUMBER" if isinstance(func, exp.RowNumber) else "RANK over a key"
+            scope.props = scope.props.with_keys([Key(pset | {term}, True, frozenset([label]))])
+        elif isinstance(func, exp.Count) and order is None and w.args.get("spec") is None:
+            arg = func.this
+            if isinstance(arg, exp.Star) or _literal(arg) not in (None, "NULL"):
+                cond = Cond(term, "=", "1", key=Key(pset, True, frozenset(["COUNT(*) OVER = 1"])))
+                scope.props = replace(scope.props, conds=scope.props.conds + (cond,))
+        return info
+
+    def _register(self, scope: _Scope, info: _EInfo) -> None:
+        term = info.term
+        if term is None or term in scope.registered:
+            return
+        scope.registered.add(term)
+        scope.term_deps[term] = info.deps - {term}
+        fds: list[FD] = []
+        if info.agg:
+            fds.append(FD(scope.group_terms, frozenset([term])))
+        elif info.det and not info.window:
+            fds.append(FD(info.deps, frozenset([term])))
+            if info.inj and info.deps and not info.agg:
+                fds.append(FD(frozenset([term]), info.deps, lax=info.inj == "lax", nn_rhs=info.strict_null,
+                              basis=info.assumptions))  # fmt: skip
+        scope.term_fds[term] = fds
+        p = scope.props.with_fds(fds)
+        if info.null_free:
+            p = p.with_notnull([term])
+        if info.const is not None and info.const != "NULL":
+            consts = dict(p.consts)
+            consts[term] = info.const
+            p = replace(p, consts=consts)
+        scope.props = p
+
+    # ------------------------------------------------------------------ filters
+    def _facts(self, scope: _Scope, cond: exp.Expression | None) -> list[_Fact]:
+        out: list[_Fact] = []
+        for c in _conjuncts(cond):
+            c = _unwrap(c)
+            if isinstance(c, (exp.EQ, exp.NullSafeEQ)):
+                null_safe = isinstance(c, exp.NullSafeEQ)
+                a = self._einfo(scope, c.this, True)
+                b = self._einfo(scope, c.expression, True)
+                if a.const is not None and b.const is None:
+                    a, b = b, a
+                if b.const is not None and a.const is None:
+                    out.append(_Fact("is_null" if b.const == "NULL" and null_safe else "const", a, value=b.const))
+                elif a.const is None:
+                    if not b.deps and b.det and not b.window:
+                        out.append(_Fact("const", a, value=None))
+                    elif not a.deps and a.det and not a.window:
+                        out.append(_Fact("const", b, value=None))
+                    else:
+                        out.append(_Fact("eq", a, b, null_safe=null_safe))
+            elif isinstance(c, exp.Func) and _func_name(c) == "EQUAL_NULL" and len(c.expressions) == 2:
+                a = self._einfo(scope, c.expressions[0], True)
+                b = self._einfo(scope, c.expressions[1], True)
+                out.append(_Fact("eq", a, b, null_safe=True))
+            elif isinstance(c, exp.Is):
+                a = self._einfo(scope, c.this, True)
+                rhs = _literal(c.expression)
+                if rhs == "NULL":
+                    out.append(_Fact("is_null", a))
+                elif rhs in ("TRUE", "FALSE"):
+                    out.append(_Fact("const", a, value=rhs))
+                else:
+                    out.append(_Fact("other", deps=a.deps))
+            elif isinstance(c, exp.Not) and isinstance(_unwrap(c.this), exp.Is) and _literal(_unwrap(c.this).expression) == "NULL":
+                out.append(_Fact("not_null", self._einfo(scope, _unwrap(c.this).this, True)))
+            elif isinstance(c, exp.In) and c.args.get("query") is None and len(c.expressions) == 1 and _literal(c.expressions[0]):
+                out.append(_Fact("const", self._einfo(scope, c.this, True), value=_literal(c.expressions[0])))
+            elif isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)) and self._row_number_bound(scope, c) is not None:
+                out.append(_Fact("const", self._row_number_bound(scope, c), value="1"))
+            elif isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE, exp.NEQ, exp.Like, exp.ILike, exp.In, exp.Between)):
+                operands = [c.this] + [x for x in (c.args.get("expression"), c.args.get("low"), c.args.get("high")) if x is not None]
+                infos = [self._einfo(scope, o, True) for o in operands]
+                for i in infos:
+                    if i.term is not None and i.const is None and (i.is_col or i.strict_null):
+                        out.append(_Fact("not_null", i))
+                deps = frozenset().union(*[i.deps for i in infos])
+                rt = None
+                if isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)) and len(infos) == 2:
+                    rt = (infos[0].deps, infos[1].deps)
+                elif isinstance(c, exp.Between) and len(infos) == 3:
+                    rt = (infos[0].deps, infos[1].deps | infos[2].deps)
+                out.append(_Fact("other", deps=deps, range_terms=rt))
+                if isinstance(c, exp.In) and c.args.get("query") is not None:
+                    self._einfo(scope, c)
+            elif isinstance(c, exp.Column) or (isinstance(c, exp.Not) and isinstance(_unwrap(c.this), exp.Column)):
+                neg = isinstance(c, exp.Not)
+                out.append(_Fact("const", self._einfo(scope, _unwrap(c.this) if neg else c, True), value="FALSE" if neg else "TRUE"))
+            else:
+                info = self._einfo(scope, c)
+                out.append(_Fact("other", deps=info.deps))
+        return out
+
+    def _row_number_bound(self, scope: _Scope, c: exp.Expression) -> _EInfo | None:
+        """``rn <= 1`` / ``rn < 2`` / ``1 >= rn`` on a ROW_NUMBER term mean ``rn = 1``."""
+        a, b = c.this, c.expression
+        la, lb = _literal(a), _literal(b)
+        if lb is not None and la is None:
+            var, lit, op = a, lb, type(c)
+        elif la is not None and lb is None:
+            flip = {exp.LT: exp.GT, exp.GT: exp.LT, exp.LTE: exp.GTE, exp.GTE: exp.LTE}
+            var, lit, op = b, la, flip[type(c)]
+        else:
+            return None
+        if not ((op is exp.LTE and lit == "1") or (op is exp.LT and lit == "2")):
+            return None
+        info = self._einfo(scope, var, True)
+        if info.term is None:
+            return None
+        if _is_row_number(info.node) or any(
+            k.cols and info.term in k.cols and "ROW_NUMBER" in k.basis for k in scope.props.keys
+        ):
+            return info
+        return None
+
+    def _apply(self, props: Props, facts: Sequence[_Fact]) -> Props:
+        for f in facts:
+            if f.kind == "eq":
+                a, b = f.a.term, f.b.term
+                if a is None or b is None or a == b:
+                    continue
+                props = props.with_fds([FD(frozenset([a]), frozenset([b])), FD(frozenset([b]), frozenset([a]))])
+                if not f.null_safe:
+                    nn = {a, b}
+                    for i in (f.a, f.b):
+                        if i.strict_null:
+                            nn |= i.deps
+                    props = props.with_notnull(nn)
+                va, vb = props.consts.get(a), props.consts.get(b)
+                if (va is None) != (vb is None):
+                    consts = dict(props.consts)
+                    consts[a if va is None else b] = va if va is not None else vb
+                    props = replace(props, consts=consts)
+            elif f.kind == "const":
+                t = f.a.term
+                if t is None:
+                    continue
+                props = props.with_const(t, f.value)
+                nn = {t} | (f.a.deps if f.a.strict_null else frozenset())
+                if f.value != "NULL":
+                    props = props.with_notnull(nn)
+                if f.value is not None:
+                    props = props.activate(t, "=", f.value)
+            elif f.kind == "is_null":
+                t = f.a.term
+                if t is None:
+                    continue
+                props = props.with_fds([FD(frozenset(), frozenset([t]))])
+                props = props.activate(t, "is_null", None)
+            elif f.kind == "not_null":
+                t = f.a.term
+                if t is None:
+                    continue
+                props = props.with_notnull({t} | (f.a.deps if f.a.strict_null else frozenset()))
+        return props
+
+    def _filter(self, scope: _Scope, cond: exp.Expression) -> None:
+        facts = self._facts(scope, cond)
+        scope.props = _reduce(self._apply(scope.props, facts))
+
+    # -------------------------------------------------------------------- joins
+    def _join(self, scope: _Scope, j: exp.Join, sel: exp.Select, sinfo: SelectInfo) -> None:
+        side = (j.side or "").upper()
+        kind = (j.kind or "").upper()
+        method = (j.method or "").upper()
+        left_aliases = list(scope.sources)
+        using = [norm(i.name) for i in (j.args.get("using") or [])]
+        right = self._source(j.this, scope)
+        natural = method == "NATURAL"
+        if natural:
+            lcols = {c for a in left_aliases for c in scope.sources[a].cols}
+            if not right.open and all(not scope.sources[a].open for a in left_aliases):
+                using = [c for c in right.rel.columns if c in lcols]
+            else:
+                using = []
+        using_left: dict[str, str] = {}
+        for name in using:
+            info = self._column(scope, exp.column(name))
+            using_left[name] = info.term or f"?.{name}"
+        lp = scope.props
+        self._add_source(scope, right)
+        rp = _prefixed(right)
+
+        if kind in ("SEMI", "ANTI"):
+            on = j.args.get("on")
+            if on is not None:
+                self._facts(scope, on)
+            del scope.sources[right.alias]
+            scope.props = lp
+            sinfo.joins.append(self._join_info(scope, j, sinfo, "semi", "semi", left_aliases, right, [], None, None, lp, rp))
+            return
+
+        on_expr = j.args.get("on")
+        mc = j.args.get("match_condition")
+        facts = self._facts(scope, on_expr) + (self._facts(scope, mc) if mc is not None else [])
+        for name in using:
+            a = self._col_info(scope, using_left[name])
+            right.cols.setdefault(name)
+            b = self._col_info(scope, f"{right.alias}.{name}")
+            facts.append(_Fact("eq", a, b))
+        has_condition = bool(facts)
+        explicit_inner = has_condition or natural
+        where_facts: list[_Fact] = []
+        jtype = "inner"
+        if right.kind in ("lateral", "unnest", "function"):
+            jtype = "explode"
+        elif method == "ASOF":
+            jtype = "asof"
+        elif side in ("LEFT", "RIGHT", "FULL"):
+            jtype = side.lower()
+        elif not explicit_inner:
+            jtype = "cross"
+            where = sel.args.get("where")
+            if where is not None:
+                # comma / CROSS joins: the join predicate usually lives in WHERE
+                saved = scope.props
+                for c in _conjuncts(where.this):
+                    refs = {norm(col.table) for col in _columns(c) if col.table}
+                    if right.alias in refs and refs <= set(scope.sources):
+                        where_facts += self._facts(scope, c)
+                scope.props = saved
+
+        R = right.alias
+        l_eq: list[tuple[str, bool]] = []
+        r_eq: list[tuple[str, bool]] = []
+        pairs: list[tuple[str, str]] = []
+        l_facts: list[_Fact] = []
+        r_facts: list[_Fact] = []
+        mixed = False
+        range_on_right: set[str] = set()
+        for f in facts + where_facts:
+            if f.kind == "eq":
+                sa, sb = self._side(scope, f.a, R), self._side(scope, f.b, R)
+                if {sa, sb} == {"L", "R"}:
+                    lt, rt = (f.a, f.b) if sa == "L" else (f.b, f.a)
+                    l_eq.append((lt.term, f.null_safe))
+                    r_eq.append((rt.term, f.null_safe))
+                    pairs.append((lt.term, rt.term))
+                elif sa == sb == "R":
+                    r_facts.append(f)
+                elif sa == sb == "L":
+                    l_facts.append(f)
+                else:
+                    mixed = True
+            elif f.kind in ("const", "is_null", "not_null"):
+                s = self._side(scope, f.a, R)
+                (r_facts if s == "R" else l_facts if s == "L" else []).append(f)
+                if s == "M":
+                    mixed = True
+            else:
+                als = scope.aliases_of(f.deps)
+                if R in als and len(als) > 1:
+                    mixed = True
+                    if f.range_terms:
+                        for part in f.range_terms:
+                            pa = scope.aliases_of(part)
+                            if pa == {R}:
+                                range_on_right |= set(part)
+                elif als and R not in als:
+                    l_facts.append(f)  # an L-only residual predicate
+
+        r_term_fds = [fd for t in scope.term_fds for fd in scope.term_fds[t] if scope.aliases_of(scope.term_deps.get(t, ())) == {R}]
+        rp_t = self._apply(rp.with_fds(r_term_fds), r_facts)
+        lp_t = self._apply(scope.props, l_facts)
+        ru = _side_unique(rp_t, r_eq)
+        lu = _side_unique(lp_t, l_eq)
+        on_facts = facts
+
+        l_wild = [f"{a}.*" for a in left_aliases]
+        r_wild = [f"{R}.*"]
+        strict_l_terms = {t for t, ns in l_eq if not ns}
+        strict_r_terms = {t for t, ns in r_eq if not ns}
+        base = scope.props  # lp plus term FDs registered while reading the ON clause
+
+        if jtype in ("inner", "cross"):
+            p = _product(base, rp, l_wild, r_wild)
+            p = self._apply(p, on_facts)
+            p = _reduce(p)
+        elif jtype == "explode":
+            p = _product(base, rp, l_wild, r_wild)
+            if side == "LEFT":
+                p = replace(p, notnull=p.notnull - _cols_of(rp, R), consts={k: v for k, v in p.consts.items() if not k.startswith(R + ".")})
+            else:
+                p = self._apply(p, on_facts)
+            ru = True if rp.single_row else (False if rp.keys else None)
+            lu = None
+        elif jtype == "asof":
+            p = _outer(base, rp, l_wild, r_wild, True, None, strict_l_terms, strict_r_terms, pairs, pure=False)
+            ru = True
+        elif jtype == "left":
+            pure = not l_facts and not mixed
+            p = _outer(base, rp, l_wild, r_wild, ru, lu, strict_l_terms, strict_r_terms, pairs, pure)
+        elif jtype == "right":
+            pure = not r_facts and not mixed
+            swapped = [(b, a) for a, b in pairs]
+            p = _outer(rp, base, r_wild, l_wild, lu, ru, strict_r_terms, strict_l_terms, swapped, pure)
+        else:  # full
+            # the merged key needs each *whole* side unique on the join terms, not just its matching rows
+            both = _side_unique(rp.with_fds(r_term_fds), r_eq) is True and _side_unique(scope.props, l_eq) is True
+            p = _full(base, rp, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope, both and not mixed)
+
+        for name in using:
+            lt, rt = using_left[name], f"{R}.{name}"
+            if jtype == "full":
+                scope.merged[name] = f"(COALESCE({lt}, {rt}))"
+            elif jtype == "right":
+                scope.merged[name] = rt
+            else:
+                scope.merged[name] = lt
+            scope.hidden.add(rt if jtype != "right" else lt)
+
+        # a RIGHT JOIN is read from its preserved (right) side
+        card = _cardinality(jtype, lu, ru, bool(pairs)) if jtype == "right" else _cardinality(jtype, ru, lu, bool(pairs))
+        if card in ("one_to_many", "many_to_many", "unknown") and mixed and range_on_right and pairs:
+            # equi-join plus a range predicate on the right side: an as-of / SCD2 lookup.
+            if any(k.cols <= ({t for t, _ in r_eq} | range_on_right) for k in rp_t.keys if k.cols):
+                card = "range"
+        scope.props = p
+        sinfo.joins.append(self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t))
+
+    def _lateral_view(self, scope: _Scope, lat: exp.Expression, sinfo: SelectInfo) -> None:
+        left_aliases = list(scope.sources)
+        right = self._source(lat, scope) if isinstance(lat, exp.Lateral) else None
+        if right is None:
+            return
+        lp = scope.props
+        self._add_source(scope, right)
+        rp = _prefixed(right)
+        scope.props = _product(lp, rp, [f"{a}.*" for a in left_aliases], [f"{right.alias}.*"])
+        ru = True if rp.single_row else (False if rp.keys else None)
+        j = exp.Join(this=lat)
+        sinfo.joins.append(self._join_info(scope, j, sinfo, "explode", "explode", left_aliases, right, [], None, ru, lp, rp))
+
+    def _side(self, scope: _Scope, info: _EInfo, right: str) -> str:
+        als = scope.aliases_of(info.deps)
+        if not als:
+            return "N"
+        if als == {right}:
+            return "R"
+        if right not in als:
+            return "L"
+        return "M"
+
+    def _join_info(self, scope: _Scope, j: exp.Join, sinfo: SelectInfo, jtype: str, card: str, left_aliases: list[str],
+                   right: _Source, pairs: list[tuple[str, str]], lu: bool | None, ru: bool | None,
+                   lp: Props, rp: Props) -> JoinInfo:  # fmt: skip
+        left = ", ".join(left_aliases) if left_aliases else "(none)"
+        lg = format_keys(_display_keys(lp.keys))
+        rg = format_keys(_display_keys(rp.keys))
+        on_txt = " AND ".join(f"{_show(a)} = {_show(b)}" for a, b in pairs)
+        r_on = ", ".join(_show(b) for _, b in pairs) or "(no equality)"
+        rn = right.alias if right.alias == right.name or right.kind != "table" else f"{right.alias} ({right.name})"
+        sev = "info"
+        if card == "one_to_one":
+            msg = f"one-to-one join: both sides are unique on the join key ({on_txt})"
+        elif card == "many_to_one":
+            msg = f"many-to-one join: {rn} is unique on ({r_on}); the left grain is preserved"
+        elif card == "one_to_many":
+            sev = "warning"
+            why = f"its grain is {rg}" if rp.keys else "its grain is unknown"
+            msg = f"fan-out join: {rn} is not unique on ({r_on}) ({why}); each left row can match several {right.alias} rows"
+        elif card == "many_to_many":
+            sev = "warning"
+            msg = (
+                f"many-to-many fan-out join: neither side is unique on the join key ({on_txt}); "
+                f"left grain {lg}, {right.alias} grain {rg}"
+            )
+        elif card == "cross":
+            sev = "warning"
+            msg = f"cross join with {rn}: every left row is paired with every {right.alias} row"
+            if rp.single_row or lp.single_row:
+                sev = "info"
+                msg = f"cross join with a single-row relation ({rn if rp.single_row else left}); grain is preserved"
+                card = "many_to_one" if rp.single_row else "one_to_many"
+        elif card == "explode":
+            msg = f"row-expanding join: {right.name} produces several rows per left row"
+        elif card == "range":
+            msg = f"range join on {rn}: unique only if its validity ranges do not overlap; not proven"
+        elif card == "semi":
+            msg = f"semi/anti join against {rn}: filters the left side without multiplying rows"
+        else:
+            sev = "warning"
+            missing = []
+            if ru is None:
+                missing.append(right.alias)
+            if lu is None and ru is not True:
+                missing.append("the left side")
+            who = " and ".join(missing) or right.alias
+            msg = (
+                f"unknown-granularity join: no known unique key for {who}, so the cardinality of joining on "
+                f"({on_txt or 'no equality'}) cannot be determined"
+            )
+        pos = position(j) if "start" in j.meta else position(j.this)
+        end = position(j.this)
+        ltables = sorted(set().union(*[scope.tables.get(a, frozenset()) for a in left_aliases])) if left_aliases else []
+        return JoinInfo(
+            kind=jtype, cardinality=card, left=left, right=right.alias, right_name=right.name,
+            on=[(_show(a), _show(b)) for a, b in pairs], left_unique=lu, right_unique=ru, left_grain=lg, right_grain=rg,
+            message=msg, severity=sev, scope=sinfo.name, start=pos[0] if pos else None,
+            end=(end[1] if end else (pos[1] if pos else None)), left_tables=ltables, right_tables=sorted(right.tables),
+        )  # fmt: skip
+
+    # ----------------------------------------------------------------- grouping
+    def _group(self, scope: _Scope, sel: exp.Select) -> None:
+        group = sel.args.get("group")
+        has_agg = any(_has_aggregate(e) for e in sel.expressions)
+        for clause in ("having", "qualify"):
+            c = sel.args.get(clause)
+            if c is not None and clause == "having" and _has_aggregate(c):
+                has_agg = True
+        if group is None and not has_agg:
+            return
+        terms: list[str] = []
+        keyed = True
+        if group is not None:
+            if group.args.get("rollup") or group.args.get("cube") or group.args.get("grouping_sets") or group.args.get("totals"):
+                keyed = False
+            if group.args.get("all"):
+                exprs = [e for e in sel.expressions if not _has_aggregate(e) and not isinstance(_unwrap(e), exp.Star)]
+                exprs = [e for e in exprs if not _unwrap(e).find(exp.Window)]
+            else:
+                exprs = list(group.expressions)
+            scope.prefer_alias = True
+            for g in exprs:
+                g = _unwrap(g)
+                if isinstance(g, (exp.Rollup, exp.Cube, exp.GroupingSets)):
+                    keyed = False
+                    continue
+                if isinstance(g, exp.Literal) and not g.is_string:
+                    idx = int(g.this) - 1
+                    if 0 <= idx < len(sel.expressions):
+                        g = _unwrap(sel.expressions[idx])
+                    else:
+                        continue
+                elif _literal(g) is not None:
+                    continue
+                info = self._einfo(scope, g, True)
+                if info.term is not None:
+                    terms.append(info.term)
+            scope.prefer_alias = False
+        gset = frozenset(terms)
+        old = scope.props
+        wild = [f"{a}.*" for a in scope.sources]
+        fds = old.fds + tuple(old.keys_as_fds(wild))
+        keys = (Key(gset, True, frozenset(["GROUP BY" if gset else "aggregate"])),) if keyed else ()
+        scope.props = Props(keys, fds, old.notnull, old.consts, ())
+        scope.grouped = True
+        scope.group_terms = gset
+        scope.props = _reduce(scope.props)
+
+    # --------------------------------------------------------------- projection
+    def _project(self, scope: _Scope, sel: exp.Select, distinct: bool) -> RelType:
+        outs: list[tuple[str, str]] = []  # (output name, term)
+        open_ = False
+        seen: set[str] = set()
+
+        def emit(name: str, term: str) -> None:
+            if name in seen:
+                return
+            seen.add(name)
+            outs.append((name, term))
+
+        for i, e in enumerate(sel.expressions):
+            inner = _unwrap(e)
+            star = inner if isinstance(inner, exp.Star) else None
+            qual = None
+            if isinstance(inner, exp.Column) and isinstance(inner.this, exp.Star):
+                star, qual = inner.this, norm(inner.table)
+            if star is not None:
+                if scope.grouped:
+                    self._issue("star-in-aggregate", "SELECT * in an aggregate query", e)
+                excl = {norm(x.name) for x in (star.args.get("except") or star.args.get("except_") or [])}
+                repl = {norm(x.alias): x.this for x in (star.args.get("replace") or [])}
+                ren = {}
+                for x in star.args.get("rename") or []:
+                    ren[norm(x.this.name)] = norm(x.alias)
+                srcs = [scope.sources[qual]] if qual in scope.sources else ([] if qual else list(scope.sources.values()))
+                if qual and qual not in scope.sources:
+                    open_ = True
+                if not qual:
+                    for name, term in scope.merged.items():
+                        if name not in excl and term.startswith("("):
+                            emit(ren.get(name, name), term)
+                for s in srcs:
+                    if s.open:
+                        open_ = True
+                    for c in list(dict.fromkeys(list(s.rel.columns) + s.rel.all_columns() + list(s.cols))):
+                        term = f"{s.alias}.{c}"
+                        if c in excl or (not qual and term in scope.hidden):
+                            continue
+                        if c in repl:
+                            emit(c, self._term(scope, repl[c]))
+                        else:
+                            emit(ren.get(c, c), term)
+                continue
+            if isinstance(e, exp.Alias):
+                name = norm(e.alias)
+            elif isinstance(inner, exp.Column):
+                name = norm(inner.name)
+            else:
+                name = norm(e.output_name) if e.output_name else f"_col_{i}"
+            emit(name, self._term(scope, e))
+
+        # the same term under several names: later names become aliases of the first
+        first: dict[str, str] = {}
+        extra: list[FD] = []
+        visible: list[str] = []
+        final: list[tuple[str, str]] = []
+        props = scope.props
+        for name, term in outs:
+            if term in first:
+                dup = f"(={name})"
+                extra += [FD(frozenset([term]), frozenset([dup])), FD(frozenset([dup]), frozenset([term]))]
+                if term in props.notnull:
+                    props = props.with_notnull([dup])
+                if term in props.consts:
+                    props = replace(props, consts={**props.consts, dup: props.consts[term]})
+                term = dup
+            else:
+                first[term] = name
+            visible.append(term)
+            final.append((name, term))
+        props = props.with_fds(extra)
+        p = props.project(visible)
+        mapping = {term: name for name, term in final}
+        p = p.rename(mapping)
+        cols = tuple(name for name, _ in final)
+        if distinct:
+            if open_:
+                p = p.with_keys([Key(frozenset([ALL]), True, frozenset(["DISTINCT"]))])
+            else:
+                allk = Key(frozenset(cols), True, frozenset(["DISTINCT"]))
+                tmp = replace(p, keys=p.keys + (allk,))
+                p = replace(p, keys=tuple(_prune(list(p.keys) + tmp.candidate_keys(list(cols)))))
+        return RelType(cols, open_, p)
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _show(term: str) -> str:
+    if term.startswith("(") and term.endswith(")"):
+        return term[1:-1]
+    return term
+
+
+def _display_keys(keys: Iterable[Key]) -> list[Key]:
+    return [Key(frozenset(_show(c) for c in k.cols), k.strict, k.basis) for k in keys]
+
+
+def _columns(e: exp.Expression) -> list[exp.Column]:
+    """Column references of ``e`` that belong to its own scope (not nested queries)."""
+    if isinstance(e, exp.Column):
+        return [e]
+    return [c for c in e.find_all(exp.Column) if not _inside_query(c, e)]
+
+
+def _inside_query(node: exp.Expression, root: exp.Expression) -> bool:
+    p = node.parent
+    while p is not None and p is not root:
+        if isinstance(p, (exp.Select, exp.SetOperation)):
+            return True
+        p = p.parent
+    return False
+
+
+def _shadowed(col: exp.Column, root: exp.Expression, alias: str) -> bool:
+    """Is ``alias`` redefined by a FROM/JOIN between ``col`` and ``root``?"""
+    p = col.parent
+    while p is not None:
+        if isinstance(p, exp.Select):
+            for t in [(_arg(p, "from") or exp.From()).args.get("this")] + [j.this for j in p.args.get("joins") or []]:
+                if t is not None and norm(t.alias_or_name) == alias:
+                    return True
+        if p is root:
+            break
+        p = p.parent
+    return False
+
+
+def _references(node: exp.Expression, name: str) -> bool:
+    return any(norm(t.name) == name and not t.args.get("db") for t in node.find_all(exp.Table))
+
+
+def _has_aggregate(e: exp.Expression) -> bool:
+    for n in e.walk(prune=lambda n: isinstance(n, (exp.Select, exp.SetOperation, exp.Window)) and n is not e):
+        if isinstance(n, exp.AggFunc):
+            return True
+    return False
+
+
+def _is_row_number(node: exp.Expression | None) -> bool:
+    return isinstance(node, exp.Window) and isinstance(node.this, exp.RowNumber)
+
+
+def _limit_one(limit: exp.Expression) -> bool:
+    v = limit.args.get("expression") if isinstance(limit, exp.Limit) else limit.args.get("count")
+    if v is None:
+        v = getattr(limit, "expression", None)
+    lit = _literal(v) if isinstance(v, exp.Expression) else None
+    return lit in ("1", "0")
+
+
+def _concat_parts(e: exp.Expression) -> list[exp.Expression]:
+    if isinstance(e, exp.DPipe):
+        return _concat_parts(e.this) + _concat_parts(e.expression)
+    if isinstance(e, exp.Concat):
+        out: list[exp.Expression] = []
+        for x in e.expressions:
+            out += _concat_parts(x)
+        return out
+    if isinstance(e, exp.Paren):
+        return _concat_parts(e.this)
+    return [e]
+
+
+def _separated(kids: Sequence[_EInfo]) -> bool:
+    """Every pair of adjacent non-literal parts has a non-empty literal between them."""
+    prev_real = False
+    for k in kids:
+        if k.const is None:
+            if prev_real:
+                return False
+            prev_real = True
+        elif k.const not in ("''", "NULL"):
+            prev_real = False
+    return True
+
+
+def _case_null_free(e: exp.Expression, nf) -> bool:
+    if isinstance(e, exp.Case):
+        default = e.args.get("default")
+        if default is None or not nf(default):
+            return False
+        return all(nf(i.args["true"]) for i in e.args.get("ifs") or [])
+    if isinstance(e, exp.If):
+        f = e.args.get("false")
+        return f is not None and nf(f) and nf(e.args["true"])
+    return False
+
+
+def _mk_source(alias: str, rel: RelType, name: str, kind: str, tables: frozenset) -> _Source:
+    return _Source(alias, rel, dict.fromkeys(rel.all_columns()), name, kind, tables)
+
+
+def _prefixed(src: _Source) -> Props:
+    cols = src.rel.all_columns()
+    m = {c: f"{src.alias}.{c}" for c in cols}
+    return src.rel.props.rename(m)
+
+
+def _cols_of(p: Props, alias: str) -> frozenset:
+    pre = alias + "."
+    out: set[str] = set(c for c in p.notnull if c.startswith(pre))
+    return frozenset(out)
+
+
+def _rename_cols(rel: RelType, names: Sequence[str]) -> RelType:
+    m = dict(zip(rel.columns, names))
+    return RelType(tuple(names), rel.open, rel.props.rename(m))
+
+
+def _dedupe_fds(fds: Iterable[FD]) -> tuple[FD, ...]:
+    seen: dict[tuple, FD] = {}
+    for fd in fds:
+        seen.setdefault((fd.lhs, fd.rhs, fd.lax, fd.nn_rhs), fd)
+    return tuple(seen.values())
+
+
+def _reduce(p: Props) -> Props:
+    """Shrink each key to a minimal subset of its own columns."""
+    if not p.keys:
+        return p
+    out: list[Key] = []
+    for k in p.keys:
+        if ALL in k.cols or len(k.cols) <= 0:
+            out.append(k)
+            continue
+        cols = sorted(k.cols)
+        got = p._minimize(cols, k, not k.strict, cols[::-1])
+        if got is None or got == k.cols:
+            out.append(k)
+        else:
+            cl = p.closure(got, assume_nn=() if k.strict else got)
+            out.append(Key(got, k.strict, k.basis | cl.explain(k.cols)))
+    return replace(p, keys=tuple(_upgrade_keys(_prune(out), p.notnull)))
+
+
+def _upgrade_keys(keys: Iterable[Key], notnull: frozenset) -> list[Key]:
+    return _prune(Key(k.cols, k.strict or (k.cols <= notnull and ALL not in k.cols), k.basis) for k in keys)
+
+
+def _conds_as_fd(p: Props, wild: Sequence[str]) -> tuple[Cond, ...]:
+    out = []
+    rhs = frozenset(wild)
+    for c in p.conds:
+        fd = c.fd
+        if c.key is not None:
+            fd = FD(c.key.cols, rhs, lax=not c.key.strict, basis=c.key.basis)
+        out.append(Cond(c.term, c.op, c.value, None, fd))
+    return tuple(out)
+
+
+def _product(lp: Props, rp: Props, l_wild: Sequence[str], r_wild: Sequence[str]) -> Props:
+    lk = [k for k in lp.keys if ALL not in k.cols]
+    rk = [k for k in rp.keys if ALL not in k.cols]
+    keys = [composite(a, b) for a in lk[:4] for b in rk[:4]]
+    fds = _dedupe_fds(lp.fds + rp.fds + tuple(lp.keys_as_fds(l_wild)) + tuple(rp.keys_as_fds(r_wild)))
+    consts = {**lp.consts, **rp.consts}
+    conds = _conds_as_fd(lp, l_wild) + _conds_as_fd(rp, r_wild)
+    return Props(tuple(_prune(keys)), fds, lp.notnull | rp.notnull, consts, conds)
+
+
+def _side_unique(p: Props, eq: Sequence[tuple[str, bool]]) -> bool | None:
+    """Can at most one row of this side match a given row of the other side?"""
+    keys = [k for k in p.keys if ALL not in k.cols]
+    if not keys:
+        return None
+    terms = [t for t, _ in eq]
+    cl = p.closure(terms, assume_nn=[t for t, null_safe in eq if not null_safe])
+    for k in keys:
+        if cl.has_all(k.cols) and (k.strict or all(c in cl.nn for c in k.cols)):
+            return True
+    return False
+
+
+def _anchored(fds: Iterable[FD], anchors: frozenset) -> list[FD]:
+    """FDs of the NULL-extended side of an outer join.
+
+    A strict FD survives only if its determinant contains a column that is
+    never NULL on a matched row; otherwise it holds only where the determinant
+    is non-NULL (lax).  Constants are lost.
+    """
+    out = []
+    for fd in fds:
+        if not fd.lhs:
+            continue
+        if fd.lax or fd.lhs & anchors:
+            out.append(fd)
+        else:
+            out.append(FD(fd.lhs, fd.rhs, True, fd.nn_rhs, fd.basis))
+    return out
+
+
+def _outer(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_terms: set, r_terms: set, pairs, pure: bool) -> Props:
+    """LEFT JOIN: ``lp`` is preserved, ``rp`` is NULL-extended."""
+    lk = [k for k in lp.keys if ALL not in k.cols]
+    rk = [k for k in rp.keys if ALL not in k.cols]
+    keys: list[Key] = []
+    if ru is True:
+        keys += lk
+    else:
+        keys += [composite(a, b) for a in lk[:4] for b in rk[:4]]
+    if lu is True:
+        keys += [Key(k.cols, False, k.basis) for k in rk]
+    anchors = rp.notnull | frozenset(r_terms)
+    fds = list(lp.fds) + lp.keys_as_fds(l_wild)
+    fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), anchors)
+    lset = frozenset(a for a, _ in pairs)
+    if pairs:
+        if pure:
+            rhs = frozenset(r_wild) if ru is True else frozenset(b for _, b in pairs)
+            fds.append(FD(lset, rhs))
+        for a, b in pairs:
+            if b in r_terms:
+                fds.append(FD(frozenset([b]), frozenset([a]), lax=True, nn_rhs=True))
+    conds = _conds_as_fd(lp, l_wild)
+    return Props(tuple(_prune(keys)), _dedupe_fds(fds), lp.notnull, dict(lp.consts), conds)
+
+
+def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope: _Scope, both_unique: bool) -> Props:
+    lk = [k for k in lp.keys if ALL not in k.cols]
+    rk = [k for k in rp.keys if ALL not in k.cols]
+    keys: list[Key] = []
+    for a in lk[:4]:
+        for b in rk[:4]:
+            anchored = bool(a.cols & lp.notnull) or bool(b.cols & rp.notnull)
+            keys.append(composite(a, b, strict_ok=anchored))
+    if ru is True:
+        keys += [Key(k.cols, False, k.basis) for k in lk]
+    if lu is True:
+        keys += [Key(k.cols, False, k.basis) for k in rk]
+    l_anch = lp.notnull | frozenset(t for t, ns in l_eq if not ns)
+    r_anch = rp.notnull | frozenset(t for t, ns in r_eq if not ns)
+    fds = _anchored(list(lp.fds) + lp.keys_as_fds(l_wild), l_anch)
+    fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), r_anch)
+    notnull: set[str] = set()
+    if pairs and both_unique:
+        merged = []
+        for a, b in pairs:
+            m = f"(COALESCE({a}, {b}))"
+            merged.append(m)
+            scope.registered.add(m)
+            scope.term_deps[m] = frozenset([a, b])
+            fds.append(FD(frozenset([a, b]), frozenset([m])))
+            if a in lp.notnull and b in rp.notnull:
+                notnull.add(m)
+        strict = all(m in notnull for m in merged)
+        basis = frozenset().union(*[k.basis for k in lk[:1] + rk[:1]])
+        keys.append(Key(frozenset(merged), strict, basis | frozenset(["FULL JOIN on both keys"])))
+    return Props(tuple(_prune(keys)), _dedupe_fds(fds), frozenset(notnull), {}, ())
+
+
+def _cardinality(jtype: str, ru: bool | None, lu: bool | None, has_eq: bool) -> str:
+    if jtype == "explode":
+        return "explode"
+    if jtype == "asof":
+        return "many_to_one" if lu is not True else "one_to_one"
+    if jtype == "cross" and not has_eq:
+        return "cross"
+    if ru is True and lu is True:
+        return "one_to_one"
+    if ru is True:
+        return "many_to_one"
+    if ru is False and lu is True:
+        return "one_to_many"
+    if ru is False and lu is False:
+        return "many_to_many"
+    if ru is False:  # left grain unknown: rows are multiplied either way
+        return "one_to_many"
+    if not has_eq and jtype != "cross":
+        return "unknown"
+    return "unknown"
+
+
+# ---- relations built without a scope ---------------------------------------
+
+
+def _values_rel(node: exp.Values, names: Sequence[str] = ()) -> RelType:
+    rows = [r.expressions if isinstance(r, exp.Tuple) else [r] for r in node.expressions]
+    width = len(rows[0]) if rows else 0
+    alias = node.args.get("alias")
+    if not names and isinstance(alias, exp.TableAlias):
+        names = [norm(c.name) for c in alias.columns]
+    cols = list(names) if len(names) == width else [f"column{i + 1}" for i in range(width)]
+    keys: list[Key] = []
+    nn: set[str] = set()
+    basis = frozenset(["VALUES"])
+    if len(rows) <= 1:
+        keys.append(Key(frozenset(), True, basis))
+    for i, c in enumerate(cols):
+        lits = [_literal(r[i]) if i < len(r) else None for r in rows]
+        if all(v is not None and v != "NULL" for v in lits):
+            nn.add(c)
+            if len(set(lits)) == len(lits) and len(rows) > 1:
+                keys.append(Key(frozenset([c]), True, basis))
+    return RelType(tuple(cols), False, Props(tuple(_prune(keys)), (), frozenset(nn)))
+
+
+def _explode_rel(node: exp.Expression, names: Sequence[str]) -> RelType:
+    """Rows produced *per input row* by a table function."""
+    fname = _func_name(node)
+    if isinstance(node, exp.Explode) or fname in ("FLATTEN", "EXPLODE"):
+        cols = list(names) or ["seq", "key", "path", "index", "value", "this"]
+        if {"path", "index", "key"} <= set(cols):
+            b = frozenset(["FLATTEN"])
+            keys = [Key(frozenset(["path"]), True, b), Key(frozenset(["index"]), False, b), Key(frozenset(["key"]), False, b)]
+            return RelType(tuple(cols), False, Props(tuple(keys)))
+        return RelType(tuple(cols), False, Props())
+    if isinstance(node, exp.Posexplode) or fname == "POSEXPLODE":
+        cols = list(names) or ["pos", "col"]
+        return RelType(tuple(cols), False, Props((Key(frozenset([cols[0]]), True, frozenset(["POSEXPLODE"])),), (), frozenset([cols[0]])))
+    return RelType(tuple(names), not names, Props())
+
+
+def _positional(rel: RelType, cols: Sequence[str]) -> Props:
+    """Re-express ``rel``'s facts under the column names ``cols`` (by position)."""
+    return rel.props.rename(dict(zip(rel.columns, cols)))
+
+
+def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
+    first = rels[0]
+    width = len(first.columns)
+    aligned = all(not r.open and len(r.columns) == width for r in rels)
+    if not aligned:
+        keys = (Key(frozenset([ALL]), True, frozenset(["UNION"])),) if distinct else ()
+        return RelType(first.columns, True, Props(keys))
+    cols = first.columns
+    ps = [_positional(r, cols) for r in rels]
+    notnull = frozenset.intersection(*[p.notnull for p in ps])
+    consts = {c: v for c, v in ps[0].consts.items() if all(p.consts.get(c) == v for p in ps)}
+    keys: list[Key] = []
+    if len(rels) == 1:
+        keys += list(ps[0].keys)
+    else:
+        discs = [
+            c for c in cols
+            if all(c in p.consts and c in p.notnull for p in ps) and len({p.consts[c] for p in ps}) == len(ps)
+        ]  # fmt: skip
+        if discs:
+            d = discs[0]
+            b = frozenset(["UNION ALL of disjoint branches"])
+            for k in ps[0].keys:
+                if ALL in k.cols:
+                    continue
+                sts = [p.key_status(k.cols) for p in ps]
+                if all(sts):
+                    strict = all(s[0] == "strict" for s in sts)
+                    basis = frozenset().union(*[s[1] for s in sts]) | b
+                    keys.append(Key(k.cols | {d}, strict, basis))
+            smallest = [min((k for k in p.keys if ALL not in k.cols), key=lambda k: len(k.cols), default=None) for p in ps]
+            if all(smallest):
+                allc = frozenset().union(*[k.cols for k in smallest]) | {d}
+                keys.append(Key(allc, all(k.strict for k in smallest), frozenset().union(*[k.basis for k in smallest]) | b))
+    if distinct:
+        keys.append(Key(frozenset(cols), True, frozenset(["UNION"])))
+    fds = tuple(FD(frozenset(), frozenset([c])) for c in consts)
+    return RelType(cols, False, Props(tuple(_prune(keys)), fds, notnull, consts))
+
+
+def _except_intersect_rel(left: RelType, right: RelType, intersect: bool, distinct: bool) -> RelType:
+    keys = list(left.props.keys)
+    aligned = not left.open and not right.open and len(left.columns) == len(right.columns)
+    if intersect and aligned:
+        keys += list(_positional(right, left.columns).keys)
+    if distinct:
+        keys.append(Key(frozenset(left.columns) if not left.open else frozenset([ALL]), True, frozenset(["set operation"])))
+    p = replace(left.props, keys=tuple(_prune(keys)))
+    return RelType(left.columns, left.open, p)
+
+
+def _ddl_rel(schema: exp.Schema, name: str) -> RelType:
+    cols: list[str] = []
+    keys: list[Key] = []
+    lax: list[frozenset] = []
+    nn: set[str] = set()
+    basis = frozenset([f"declared:{norm(name.split('.')[-1])}"])
+    for item in schema.expressions:
+        if isinstance(item, exp.ColumnDef):
+            cname = norm(item.name)
+            cols.append(cname)
+            for c in item.args.get("constraints") or []:
+                k = c.args.get("kind")
+                if isinstance(k, exp.PrimaryKeyColumnConstraint):
+                    keys.append(Key(frozenset([cname]), True, basis))
+                    nn.add(cname)
+                elif isinstance(k, exp.UniqueColumnConstraint):
+                    lax.append(frozenset([cname]))
+                elif isinstance(k, exp.NotNullColumnConstraint) and not k.args.get("allow_null"):
+                    nn.add(cname)
+        elif isinstance(item, exp.PrimaryKey):
+            kc = frozenset(norm(x.name if not isinstance(x, exp.Ordered) else x.this.name) for x in item.expressions)
+            keys.append(Key(kc, True, basis))
+            nn |= kc
+        elif isinstance(item, exp.UniqueColumnConstraint):
+            inner = item.this
+            names = inner.expressions if isinstance(inner, exp.Schema) else [inner]
+            lax.append(frozenset(norm(x.name) for x in names if x is not None))
+        elif isinstance(item, exp.Constraint):
+            for sub in item.expressions:
+                if isinstance(sub, exp.PrimaryKey):
+                    kc = frozenset(norm(x.name) for x in sub.expressions)
+                    keys.append(Key(kc, True, basis))
+                    nn |= kc
+                elif isinstance(sub, exp.UniqueColumnConstraint):
+                    inner = sub.this
+                    names = inner.expressions if isinstance(inner, exp.Schema) else [inner]
+                    lax.append(frozenset(norm(x.name) for x in names if x is not None))
+    for kc in lax:
+        if kc:
+            keys.append(Key(kc, kc <= nn, basis))
+    return RelType(tuple(cols), False, Props(tuple(_prune(keys)), (), frozenset(nn)))
