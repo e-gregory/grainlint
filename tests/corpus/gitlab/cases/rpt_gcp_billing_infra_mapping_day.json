@@ -1,0 +1,135 @@
+{
+ "catalog": {
+  "\"PROD\".legacy.gcp_billing_export_credits": {
+   "columns": [
+    "source_primary_key",
+    "credit_description",
+    "credit_amount",
+    "uploaded_at",
+    "credit_pk"
+   ],
+   "keys": [
+    [
+     "credit_pk"
+    ]
+   ],
+   "not_null": [
+    "credit_pk",
+    "source_primary_key"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.gcp_billing_export_project_ancestry": {
+   "columns": [
+    "source_primary_key",
+    "folder_name",
+    "folder_id",
+    "hierarchy_level",
+    "uploaded_at",
+    "project_folder_label_pk"
+   ],
+   "keys": [
+    [
+     "project_folder_label_pk"
+    ]
+   ],
+   "not_null": [
+    "hierarchy_level",
+    "project_folder_label_pk",
+    "source_primary_key"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.gcp_billing_export_resource_labels": {
+   "columns": [
+    "source_primary_key",
+    "resource_label_key",
+    "resource_label_value",
+    "uploaded_at",
+    "resource_label_pk"
+   ],
+   "keys": [
+    [
+     "resource_label_pk"
+    ]
+   ],
+   "not_null": [
+    "resource_label_pk",
+    "source_primary_key"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.gcp_billing_export_xf": {
+   "columns": [
+    "source_primary_key",
+    "billing_account_id",
+    "service_id",
+    "service_description",
+    "sku_id",
+    "sku_description",
+    "invoice_month",
+    "usage_start_time",
+    "usage_end_time",
+    "project_id",
+    "project_name",
+    "project_labels",
+    "folder_id",
+    "resource_location",
+    "resource_zone",
+    "resource_region",
+    "resource_country",
+    "resource_labels",
+    "system_labels",
+    "cost_before_credits",
+    "total_credits",
+    "total_cost",
+    "usage_amount",
+    "usage_unit",
+    "usage_amount_in_pricing_units",
+    "pricing_unit",
+    "currency",
+    "currency_conversion_rate",
+    "cost_type",
+    "credits",
+    "export_time",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "source_primary_key"
+    ]
+   ],
+   "not_null": [
+    "billing_account_id",
+    "source_primary_key"
+   ],
+   "open": false
+  },
+  "\"PROD\".workspace_engineering.project_full_path": {
+   "columns": [
+    "gcp_project_id",
+    "full_path",
+    "first_created_at",
+    "last_updated_at",
+    "most_recent"
+   ],
+   "keys": [
+    [
+     "full_path",
+     "gcp_project_id"
+    ]
+   ],
+   "not_null": [
+    "most_recent"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "rpt_gcp_billing_infra_mapping_day",
+ "path": "models/workspaces/workspace_engineering/finops/labels/rpt_gcp_billing_infra_mapping_day.sql",
+ "sql": "\n\n\n\n\nWITH credits AS ( --excluding migration credit between march 7th and March 27th: https://gitlab.com/gitlab-org/quality/engineering-analytics/finops/finops-analysis/-/issues/142\n\n  SELECT\n    cr.source_primary_key,\n    SUM(coalesce(cr.credit_amount, 0)) AS total_credit\n  FROM \"PROD\".legacy.gcp_billing_export_credits AS cr\n  WHERE LOWER(cr.credit_description) != 'migration-credit-1-1709765302259'\n  GROUP BY cr.source_primary_key\n\n),\n\nexport AS (\n\n  SELECT xf.*, cr.total_credit FROM \"PROD\".legacy.gcp_billing_export_xf xf\n  LEFT JOIN credits cr ON cr.source_primary_key = xf.source_primary_key\n  WHERE invoice_month >= '2023-01-01'\n\n),\n\ninfra_labels AS (\n\n  SELECT * FROM \"PROD\".legacy.gcp_billing_export_resource_labels\n  WHERE resource_label_key = 'gl_product_category'\n\n),\n\nenv_labels AS (\n\n  SELECT * FROM \"PROD\".legacy.gcp_billing_export_resource_labels\n  WHERE resource_label_key = 'env'\n\n),\n\nrunner_labels AS (\n\n  SELECT\n    source_primary_key,\n    CASE\n      WHEN resource_label_value LIKE '%gpu%' THEN\n        CASE WHEN resource_label_value LIKE '%runners-manager-saas-linux-medium-%' THEN '8 - shared saas runners gpu - medium'\n          WHEN resource_label_value LIKE '%runners-manager-saas-linux-large-%' THEN '9 - shared saas runners gpu - large'\n          ELSE resource_label_value\n        END\n      WHEN resource_label_value LIKE '%runners-manager-shared-blue-%' THEN '2 - shared saas runners - small' --ok\n      WHEN resource_label_value LIKE '%runners-manager-shared-green-%' THEN '2 - shared saas runners - small' --ok\n      WHEN resource_label_value LIKE '%gitlab-shared-runners-manager-%' THEN '1 - shared gitlab org runners' --ok\n      WHEN resource_label_value LIKE '%shared-runners-manager-%' THEN '2 - shared saas runners - small' --ok\n      WHEN resource_label_value LIKE '%runners-manager-saas-linux-small-amd64-%' THEN '2 - shared saas runners - small'\n      WHEN resource_label_value LIKE '%runners-manager-saas-linux-medium-amd64-%' THEN '3 - shared saas runners - medium' --ok\n      WHEN resource_label_value LIKE '%runners-manager-saas-linux-large-amd64-%' THEN '4 - shared saas runners - large' --ok\n      WHEN resource_label_value LIKE '%runners-manager-saas-linux-xlarge-amd64-%' THEN '10 - shared saas runners - xlarge'\n      WHEN resource_label_value LIKE '%runners-manager-saas-linux-2xlarge-amd64-%' THEN '11 - shared saas runners - 2xlarge'\n      WHEN resource_label_value LIKE '%runners-manager-saas-macos-staging-%' THEN 'runners-manager-saas-macos-staging-'\n      WHEN resource_label_value LIKE '%runners-manager-saas-macos%-m1-%' THEN '5 - shared saas macos runners'\n      WHEN resource_label_value LIKE '%runners-manager-shared-gitlab-org-%' THEN '1 - shared gitlab org runners' --'1 - shared gitlab org runners' --ok\n      WHEN resource_label_value LIKE '%runners-manager-private-%' THEN '6 - private internal runners' --ok, project_pl internal\n      WHEN resource_label_value LIKE '%private-runners-manager-%' THEN '6 - private internal runners' --ok, project_pl internal\n      WHEN (resource_label_value LIKE '%instances/runner-%' AND resource_label_value LIKE '%shared-gitlab-org-%') THEN '1 - shared gitlab org runners' --ok\n      WHEN (resource_label_value LIKE '%instances/runner-%' AND resource_label_value LIKE '%amd64%') THEN 'runners-saas'\n      WHEN (resource_label_value LIKE '%instances/runner-%' AND resource_label_value LIKE '%s-shared-%') THEN '2 - shared saas runners - small' --ok\n      WHEN (resource_label_value LIKE '%instances/runner-%' AND resource_label_value LIKE '%-shared-%' AND resource_label_value NOT LIKE '%gitlab%') THEN '2 - shared saas runners - small' --ok\n      WHEN (resource_label_value LIKE '%instances/runner-%' AND resource_label_value LIKE '%-private-%') THEN '6 - private internal runners' --ok, project_pl internal\n\n      WHEN resource_label_value LIKE '%gke-runners-gke-default-pool-%' THEN 'gke-runners-gke-default-pool-'\n      WHEN resource_label_value LIKE '%test-machine-%' THEN 'test-machine-'\n      WHEN resource_label_value LIKE '%tm-runner-%' THEN 'tm-runner-'\n      WHEN resource_label_value LIKE '%tm-test-instance%' THEN 'tm-test-instance'\n      WHEN resource_label_value LIKE '%gitlab-temporary-gcp-image-%' THEN 'gitlab-temporary-gcp-image-'\n      WHEN resource_label_value LIKE '%sd-exporter%' THEN 'sd-exporter'\n      WHEN resource_label_value LIKE '%/bastion-%' THEN 'bastion'\n      WHEN resource_label_value LIKE '%/gitlab-qa-tunnel%' THEN 'gitlab-qa-tunnel'\n      ELSE resource_label_value\n    END AS resource_label_value\n  FROM \"PROD\".legacy.gcp_billing_export_resource_labels\n  WHERE resource_label_key = 'runner_manager_name'\n\n),\n\n\n\nproject_ancestory AS (\n\n  SELECT\n    *,\n    MAX(IFF(folder_id = 805818759045, 1, 0)) OVER (PARTITION BY source_primary_key) AS has_project_to_exclude --gitlab-production to be excluded\n  FROM \"PROD\".legacy.gcp_billing_export_project_ancestry\n\n),\n\nfull_path AS (\n\n  SELECT *\n  FROM \"PROD\".workspace_engineering.project_full_path\n\n),\n\n\nbilling_base AS (\n\n  SELECT\n    DATE(export.usage_start_time)                              AS day,\n    export.project_id                                          AS project_id,\n    export.service_description                                 AS service,\n    export.sku_description                                     AS sku_description,\n    infra_labels.resource_label_value                          AS infra_label,\n    env_labels.resource_label_value                            AS env_label,\n    runner_labels.resource_label_value                         AS runner_label,\n    export.usage_unit                                          AS usage_unit,\n    export.pricing_unit                                        AS pricing_unit,\n    full_path.full_path                                        AS full_path,\n    SUM(export.usage_amount)                                   AS usage_amount,\n    SUM(export.usage_amount_in_pricing_units)                  AS usage_amount_in_pricing_units,\n    SUM(export.cost_before_credits)                            AS cost_before_credits,\n    SUM(export.cost_before_credits + coalesce(export.total_credit, 0))      AS net_cost\n  FROM\n    export\n  LEFT JOIN\n    infra_labels\n    ON\n      export.source_primary_key = infra_labels.source_primary_key\n  LEFT JOIN\n    env_labels\n    ON\n      export.source_primary_key = env_labels.source_primary_key\n  LEFT JOIN\n    runner_labels\n    ON\n      export.source_primary_key = runner_labels.source_primary_key\n  LEFT JOIN\n        full_path ON (export.project_id = full_path.gcp_project_id \n        AND DATE_TRUNC('day', export.usage_start_time) >= DATE_TRUNC('day', full_path.first_created_at) \n        AND DATE_TRUNC('day', export.usage_start_time) <= DATEADD('day', -1, DATE_TRUNC('day', full_path.last_updated_at)))\n  group by 1,2,3,4,5,6,7,8,9,10\n\n)\n\nSELECT\n  bill.day                           AS day,\n  COALESCE(bill.project_id, 'no_id') AS gcp_project_id,\n  bill.service                       AS gcp_service_description,\n  bill.sku_description               AS gcp_sku_description,\n  bill.infra_label                   AS infra_label,\n  bill.env_label                     AS env_label,\n  bill.runner_label                  AS runner_label,\n  bill.usage_unit,\n  bill.pricing_unit,\n  full_path                AS full_path,\n  bill.usage_amount                  AS usage_amount,\n  bill.usage_amount_in_pricing_units AS usage_amount_in_pricing_units,\n  bill.cost_before_credits           AS cost_before_credits,\n  bill.net_cost                      AS net_cost,\n  bill.usage_amount                  AS usage_amount_in_standard_unit\nFROM billing_base AS bill",
+ "why": [
+  "double-counting"
+ ]
+}

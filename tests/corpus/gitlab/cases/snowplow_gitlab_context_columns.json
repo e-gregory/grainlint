@@ -1,0 +1,40 @@
+{
+ "catalog": {
+  "\"PREP\".seed_data.snowplow_gitlab_context_columns_baseline": {
+   "columns": [
+    "discovery_event_id",
+    "discovery_at",
+    "schema_name",
+    "discovery_schema_version",
+    "discovery_schema_url",
+    "column_name",
+    "column_data_type",
+    "cleaned_column_path",
+    "field_name"
+   ],
+   "open": true
+  },
+  "\"PREP\".seed_data.snowplow_gitlab_context_field_exclusions": {
+   "columns": [
+    "schema_name",
+    "column_name",
+    "reason"
+   ],
+   "open": true
+  },
+  "\"PREP\".snowplow.snowplow_gitlab_good_events_source": {
+   "columns": [
+    "uploaded_at",
+    "env_source"
+   ],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "snowplow_gitlab_context_columns",
+ "path": "models/sources/snowplow/snowplow_gitlab_context_columns.sql",
+ "sql": "\n\nWITH event_source AS (\n  SELECT\n    event_id,\n    contexts,\n    uploaded_at\n  FROM \"PREP\".snowplow.snowplow_gitlab_good_events_source  -- Sample to maintain performance.\n  \n  LIMIT 0\n  \n),\n\nbaseline AS (\n  SELECT *\n  FROM \"PREP\".seed_data.snowplow_gitlab_context_columns_baseline\n  \n),\n\nexclusions AS (\n  SELECT *\n  FROM \"PREP\".seed_data.snowplow_gitlab_context_field_exclusions\n),\n\nfiltered_source AS (\n\n  SELECT\n    event_id,\n    uploaded_at                                   AS discovery_at,\n    -- Parse JSON once and filter contexts early\n    FILTER(\n      TRY_PARSE_JSON(contexts)['data'],\n      val -> val['schema']::VARCHAR LIKE 'iglu:com.gitlab/%'\n      OR val['schema']::VARCHAR LIKE 'iglu:org.w3/%'\n      OR val['schema']::VARCHAR LIKE 'iglu:com.snowplowanalytics.snowplow/%'\n    )                                             AS filtered_contexts,\n    REDUCE(\n      ARRAY_SORT(filtered_contexts), [], (acc, val) ->\n      ARRAY_APPEND(\n        acc,\n        OBJECT_CONSTRUCT(\n          val['schema']::VARCHAR,\n          ARRAY_SORT(\n            ARRAY_CAT(\n              OBJECT_KEYS(val['data']),\n              COALESCE(OBJECT_KEYS(val['data']['extra']), [])\n            )\n          )\n        )\n      )\n    )                                             AS context_field_list,\n    MD5(ARRAY_TO_STRING(context_field_list, ',')) AS fields_key\n\n  FROM event_source\n  WHERE contexts IS NOT NULL\n    -- Pre-filter to reduce data volume\n    AND ARRAY_SIZE(filtered_contexts) > 0\n    \n  QUALIFY ROW_NUMBER() OVER (PARTITION BY fields_key ORDER BY uploaded_at DESC) = 1\n\n),\n\nbase_flatten AS (\n\n  SELECT\n    filtered_source.event_id,\n    filtered_source.discovery_at,\n    contexts.seq                                                 AS json_sequence,\n    contexts.key                                                 AS json_key,\n    contexts.path                                                AS json_path,\n    contexts.value                                               AS json_value,\n    -- Extract array index for contexts\n    REGEXP_SUBSTR(contexts.path, '\\\\[([0-9]+)\\\\]', 1, 1, 'e', 1) AS context_index\n  FROM filtered_source\n  INNER JOIN LATERAL FLATTEN(input => filtered_source.filtered_contexts, recursive => TRUE) AS contexts\n  WHERE contexts.key IS NOT NULL\n),\n\nschema_mapping AS (\n  SELECT\n    json_sequence,\n    context_index,\n    CASE\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/gitlab_standard/%' THEN 'gitlab_standard'\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/gitlab_service_ping/%' THEN 'gitlab_service_ping'\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/gitlab_experiment/%' THEN 'gitlab_experiment'\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/code_suggestions_context/%' THEN 'code_suggestions'\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/ide_extension_version/%' THEN 'ide_extension_version'\n      WHEN json_value::VARCHAR LIKE '%org.w3/PerformanceTiming/%' THEN 'performance_timing'\n      WHEN json_value::VARCHAR LIKE '%com.snowplowanalytics.snowplow/web_page/%' THEN 'web_page'\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/ai_context/%' THEN 'ai_context'\n      WHEN json_value::VARCHAR LIKE '%com.gitlab/billable_usage/%' THEN 'billable_usage'\n    END                                                                                   AS context_name,\n    -- Add schema version extraction\n    REGEXP_SUBSTR(json_value::VARCHAR, 'jsonschema/([0-9]+-[0-9]+-[0-9]+)', 1, 1, 'e', 1) AS schema_version,\n    json_value::VARCHAR                                                                   AS full_schema_url\n  FROM base_flatten\n  WHERE json_key = 'schema' -- Take the base & flatenned schema records\n    AND context_index IS NOT NULL -- Ignore the base schema record\n    AND context_name IS NOT NULL  -- Filter out non-matching schemas immediately\n),\n\nfield_data AS (\n  SELECT\n    event_id,\n    discovery_at,\n    json_sequence,\n    context_index,\n    json_key,\n    json_path,\n    json_value\n  FROM base_flatten\n  WHERE json_key != 'schema'\n    AND json_key IS NOT NULL\n    -- Exclude purely numeric keys (like '1', '10', '11', '12')\n    AND NOT REGEXP_LIKE(json_key, '^[0-9]+$')\n    AND NOT CONTAINS(json_value, '{') -- Exclude objects\n    AND NOT CONTAINS(json_value, '[')  -- Exclude arrays\n),\n\njoined AS (\n  SELECT\n  -- the event that first discovered this field\n    field_data.event_id            AS discovery_event_id,\n    -- when this field was first seen\n    -- For incremental logic\n    field_data.discovery_at,\n    schema_mapping.context_name    AS schema_name,\n    schema_mapping.schema_version  AS discovery_schema_version,\n    schema_mapping.full_schema_url AS discovery_schema_url,\n    field_data.json_key            AS column_name,\n    CASE\n      WHEN schema_name = 'performance_timing' THEN 'TIMESTAMP' -- All fields in performance_timing are unix timestamps\n      WHEN REGEXP_LIKE(field_data.json_value, '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}.*') THEN 'TIMESTAMP'\n      ELSE TYPEOF(field_data.json_value)\n    END                            AS column_data_type,\n    REGEXP_REPLACE(\n      REGEXP_REPLACE(\n        REGEXP_REPLACE(field_data.json_path, '^\\\\[[0-9]+\\\\]\\\\.data\\\\.', ''),  -- Remove [0].data.\n        '\\\\[[0-9]+\\\\]', ''                                         -- Remove all [0], [1], etc.\n      ),\n      '\\\\.', '_'                                                   -- Replace dots with underscores\n    )                              AS cleaned_column_path,\n    -- Convert camelCase to snake_case\n    schema_mapping.context_name || '_' || \n    LOWER(\n      REGEXP_REPLACE(cleaned_column_path, '([A-Z])', '_\\\\1', 2)\n    )                              AS field_name\n  FROM field_data\n  INNER JOIN schema_mapping\n    ON field_data.json_sequence = schema_mapping.json_sequence\n      AND field_data.context_index = schema_mapping.context_index\n  WHERE schema_mapping.context_name IS NOT NULL\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY field_name ORDER BY field_data.discovery_at DESC) = 1\n),\n\n-- Exclude unwanted fields\nfinal AS (\n  SELECT joined.*\n  FROM joined\n  LEFT JOIN exclusions\n    ON joined.schema_name = exclusions.schema_name\n      AND joined.column_name = exclusions.column_name\n  WHERE exclusions.schema_name IS NULL\n    AND exclusions.column_name IS NULL\n),\n\nunion_baseline AS (\n  SELECT * FROM final\n  UNION ALL\n  SELECT * FROM baseline\n)\n\nSELECT *\nFROM union_baseline",
+ "why": [
+  "join-anti"
+ ]
+}

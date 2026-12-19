@@ -1,0 +1,52 @@
+{
+ "catalog": {
+  "\"PROD\".workspace_data.dbt_source_freshness": {
+   "columns": [
+    "source_unique_id",
+    "schema_table_name",
+    "schema_name",
+    "table_name",
+    "latest_load_at",
+    "time_since_loaded_seconds",
+    "source_freshness_state",
+    "freshness_observed_at",
+    "freshness_unique_key",
+    "dbt_version",
+    "schema_version",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "dbt_version",
+     "freshness_observed_at",
+     "freshness_unique_key",
+     "latest_load_at",
+     "schema_name",
+     "schema_table_name",
+     "schema_version",
+     "source_freshness_state",
+     "source_unique_id",
+     "table_name",
+     "time_since_loaded_seconds",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "freshness_observed_at",
+    "freshness_unique_key",
+    "latest_load_at",
+    "source_freshness_state",
+    "table_name",
+    "time_since_loaded_seconds"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "dbt_snapshot_successful_load_days",
+ "path": "models/workspaces/workspace_data/dbt/dbt_snapshot_successful_load_days.sql",
+ "sql": "WITH source_status AS (\n    \n    SELECT *\n    FROM \"PROD\".workspace_data.dbt_source_freshness\n\n), filtered_to_snapshots AS (\n\n    SELECT DISTINCT\n      table_name, \n      DATE_TRUNC('d', latest_load_at) AS successful_load_at \n    FROM source_status\n    WHERE LOWER(table_name) LIKE '%snapshot%'\n    ORDER BY 2 DESC\n\n)\n\nSELECT *\nFROM filtered_to_snapshots",
+ "why": [
+  "distinct"
+ ]
+}

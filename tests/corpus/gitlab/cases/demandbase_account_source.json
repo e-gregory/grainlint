@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".demandbase.account": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "demandbase_account_source",
+ "path": "models/sources/demandbase/demandbase_account_source.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"RAW\".demandbase.account\n\n), renamed AS (\n\n    SELECT DISTINCT\n      jsontext['account_domain']::VARCHAR AS account_domain,\n      jsontext['account_id']::NUMBER      AS account_id,\n      jsontext['account_name']::VARCHAR   AS account_name,\n      jsontext['partition_date']::DATE    AS partition_date\n    FROM source\n    WHERE partition_date = (\n        SELECT MAX(jsontext['partition_date']::DATE) \n        FROM source\n    )\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "distinct"
+ ]
+}

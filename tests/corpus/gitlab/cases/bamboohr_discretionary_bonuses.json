@@ -1,0 +1,70 @@
+{
+ "catalog": {
+  "\"PREP\".workday.blended_bonus_source": {
+   "columns": [
+    "employee_id",
+    "bonus_date",
+    "bonus_type",
+    "uploaded_at",
+    "bonus_sequence",
+    "source_system",
+    "unique_filter_key",
+    "sort_order"
+   ],
+   "keys": [
+    [
+     "unique_filter_key"
+    ],
+    [
+     "bonus_date",
+     "bonus_sequence",
+     "bonus_type",
+     "employee_id"
+    ],
+    [
+     "bonus_date",
+     "bonus_sequence",
+     "employee_id",
+     "source_system"
+    ]
+   ],
+   "not_null": [
+    "bonus_sequence",
+    "bonus_type",
+    "sort_order",
+    "source_system",
+    "unique_filter_key"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.bamboohr_job_info_current_division_base": {
+   "columns": [
+    "job_sequence",
+    "employee_id",
+    "job_title",
+    "reports_to_id",
+    "effective_date",
+    "effective_end_date",
+    "department",
+    "division",
+    "entity",
+    "reports_to",
+    "job_role",
+    "division_mapped_current",
+    "division_grouping",
+    "department_modified",
+    "department_grouping",
+    "termination_date",
+    "first_inactive_date"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "bamboohr_discretionary_bonuses",
+ "path": "models/legacy/bamboohr/xf/bamboohr_discretionary_bonuses.sql",
+ "sql": "\n\nWITH source AS (\n\n  SELECT *\n  FROM \"PREP\".workday.blended_bonus_source\n\n), current_division_department_mapping AS (\n\n    SELECT * \n    FROM \"PROD\".legacy.bamboohr_job_info_current_division_base\n\n), filtered AS (\n\n    SELECT\n      source.*,\n      department,\n      division_mapped_current AS division\n    FROM source\n    LEFT JOIN current_division_department_mapping\n      ON source.employee_id = current_division_department_mapping.employee_id\n      AND source.bonus_date BETWEEN current_division_department_mapping.effective_date \n                            AND COALESCE(current_division_department_mapping.effective_end_date::DATE, date_trunc('week', dateadd(week, 3, CURRENT_DATE)))\n    WHERE source.bonus_type = 'Discretionary Bonus'\n\n)\n\nSELECT *\nFROM filtered",
+ "why": [
+  "join-unknown"
+ ]
+}

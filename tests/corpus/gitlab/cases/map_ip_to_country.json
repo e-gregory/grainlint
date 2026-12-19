@@ -1,0 +1,101 @@
+{
+ "catalog": {
+  "\"PREP\".sheetload.sheetload_maxmind_ip_ranges_source": {
+   "columns": [
+    "ip_range_first_ip",
+    "ip_range_last_ip",
+    "ip_range_first_ip_numeric",
+    "ip_range_last_ip_numeric",
+    "geoname_id",
+    "registered_country_geoname_id",
+    "represented_country_geoname_id",
+    "is_anonymous_proxy",
+    "is_satellite_provider"
+   ],
+   "open": false
+  },
+  "\"PREP\".version_db.version_usage_data_source": {
+   "columns": [
+    "id",
+    "source_ip",
+    "version",
+    "instance_user_count",
+    "license_md5",
+    "license_sha256",
+    "historical_max_users",
+    "license_user_count",
+    "license_starts_at",
+    "license_expires_at",
+    "license_add_ons",
+    "recorded_at",
+    "created_at",
+    "updated_at",
+    "mattermost_enabled",
+    "uuid",
+    "edition",
+    "hostname",
+    "host_id",
+    "license_trial",
+    "source_license_id",
+    "installation_type",
+    "license_plan",
+    "database_adapter",
+    "database_version",
+    "git_version",
+    "gitlab_pages_enabled",
+    "gitlab_pages_version",
+    "container_registry_enabled",
+    "elasticsearch_enabled",
+    "geo_enabled",
+    "gitlab_shared_runners_enabled",
+    "gravatar_enabled",
+    "ldap_enabled",
+    "omniauth_enabled",
+    "reply_by_email_enabled",
+    "signup_enabled",
+    "prometheus_metrics_enabled",
+    "usage_activity_by_stage",
+    "usage_activity_by_stage_monthly",
+    "gitaly_clusters",
+    "gitaly_version",
+    "gitaly_servers",
+    "gitaly_filesystems",
+    "gitpod_enabled",
+    "object_store",
+    "is_dependency_proxy_enabled",
+    "recording_ce_finished_at",
+    "recording_ee_finished_at",
+    "stats_used",
+    "counts",
+    "is_ingress_modsecurity_enabled",
+    "topology",
+    "is_grafana_link_enabled",
+    "analytics_unique_visits",
+    "raw_usage_data_id",
+    "container_registry_vendor",
+    "container_registry_version",
+    "raw_usage_data_payload_reconstructed",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "id"
+    ]
+   ],
+   "not_null": [
+    "created_at",
+    "id",
+    "updated_at",
+    "uploaded_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "map_ip_to_country",
+ "path": "models/common_mapping/map_ip_to_country.sql",
+ "sql": "\n\nWITH all_hashed_ips_version_usage AS (\n\n    SELECT\n      \n\n    \n\n    sha2(\n        TRIM(\n            LOWER(\n                source_ip || \n                ENCRYPT_RAW(\n                  to_binary('x', 'utf-8'), \n                  to_binary('x', 'HEX'), \n                  to_binary('416C736F4E637265FFFFFFAB', 'HEX')\n                )['ciphertext']::VARCHAR \n            )\n        )\n    ) AS source_ip_hash,\n\n\n\n        \n    \n    \n    \n    source_ip  \n    \n    \n\n\n    FROM \"PREP\".version_db.version_usage_data_source\n\n),  all_distinct_ips AS (\n\n    SELECT DISTINCT\n      source_ip_hash,\n      PARSE_IP(source_ip, 'inet')['ip_fields'][0]::NUMBER AS source_ip_numeric\n    FROM all_hashed_ips_version_usage\n    \n\n), maxmind_ip_ranges AS (\n\n   SELECT *\n   FROM \"PREP\".sheetload.sheetload_maxmind_ip_ranges_source\n\n), newly_mapped_ips AS (\n\n    SELECT\n      source_ip_hash    AS ip_address_hash,\n      geoname_id        AS dim_location_country_id\n    FROM all_distinct_ips\n    JOIN maxmind_ip_ranges\n    WHERE all_distinct_ips.source_ip_numeric BETWEEN maxmind_ip_ranges.ip_range_first_ip_numeric AND maxmind_ip_ranges.ip_range_last_ip_numeric\n\n)\n\nSELECT\n      *,\n      '@m_walker'::VARCHAR       AS created_by,\n      '@mcooperDD'::VARCHAR       AS updated_by,\n      '2020-08-25'::DATE        AS model_created_date,\n      '2020-03-05'::DATE        AS model_updated_date,\n      CURRENT_TIMESTAMP()               AS dbt_updated_at,\n\n    \n\n        \n\n            CURRENT_TIMESTAMP()               AS dbt_created_at\n\n        \n    \n\n    FROM newly_mapped_ips",
+ "why": [
+  "join-cross"
+ ]
+}

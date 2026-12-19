@@ -1,0 +1,263 @@
+{
+ "catalog": {
+  "\"PROD\".common.dim_team_member": {
+   "columns": [
+    "dim_team_member_sk",
+    "employee_id",
+    "nationality",
+    "ethnicity",
+    "first_name",
+    "last_name",
+    "full_name",
+    "gender",
+    "work_email",
+    "date_of_birth",
+    "key_talent_status",
+    "age_calculated",
+    "age_cohort",
+    "region_modified",
+    "gender_region",
+    "ethnicity_region",
+    "urg_group",
+    "urg_region",
+    "gitlab_username",
+    "growth_potential_rating",
+    "performance_rating",
+    "country",
+    "region",
+    "team_id",
+    "employee_type",
+    "hire_date",
+    "termination_date",
+    "is_current_team_member",
+    "is_rehire",
+    "valid_from",
+    "valid_to",
+    "is_current",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "employee_id",
+     "valid_from"
+    ]
+   ],
+   "not_null": [
+    "country",
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_team_member_sk",
+    "employee_id",
+    "employee_type",
+    "ethnicity",
+    "ethnicity_region",
+    "first_name",
+    "full_name",
+    "gender",
+    "gender_region",
+    "gitlab_username",
+    "growth_potential_rating",
+    "key_talent_status",
+    "last_name",
+    "model_created_date",
+    "model_updated_date",
+    "nationality",
+    "performance_rating",
+    "region",
+    "team_id",
+    "updated_by",
+    "urg_region",
+    "valid_from",
+    "work_email"
+   ],
+   "open": false
+  },
+  "\"PROD\".common.fct_team_member_history": {
+   "columns": [
+    "dim_team_member_sk",
+    "employee_id",
+    "hire_rank_asc",
+    "hire_date",
+    "term_date",
+    "term_rank_asc",
+    "last_date",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "dim_team_member_sk",
+     "hire_date"
+    ],
+    [
+     "dim_team_member_sk",
+     "hire_rank_asc"
+    ],
+    [
+     "employee_id",
+     "hire_rank_asc"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_team_member_sk",
+    "hire_date",
+    "hire_rank_asc",
+    "last_date",
+    "model_created_date",
+    "model_updated_date",
+    "updated_by"
+   ],
+   "open": false,
+   "unique": [
+    [
+     "dim_team_member_sk",
+     "term_rank_asc"
+    ],
+    [
+     "employee_id",
+     "term_rank_asc"
+    ]
+   ]
+  },
+  "\"PROD\".common.fct_team_member_job_history": {
+   "columns": [
+    "team_member_job_pk",
+    "dim_team_member_sk",
+    "employee_id",
+    "job_profile_workday_id",
+    "hire_rank",
+    "job_combination_id",
+    "job_code",
+    "job_family",
+    "job_title",
+    "business_title",
+    "job_role",
+    "job_grade",
+    "job_specialty_single",
+    "job_specialty_multi",
+    "is_last_record",
+    "is_last_employment_record",
+    "is_active_team_member",
+    "job_start_date",
+    "job_end_date",
+    "valid_from",
+    "valid_to"
+   ],
+   "not_null": [
+    "dim_team_member_sk",
+    "hire_rank",
+    "is_active_team_member",
+    "is_last_employment_record",
+    "is_last_record",
+    "job_combination_id",
+    "team_member_job_pk",
+    "valid_from",
+    "valid_to"
+   ],
+   "open": false
+  },
+  "\"PROD\".common.fct_team_member_org_history": {
+   "columns": [
+    "team_member_org_pk",
+    "dim_team_member_sk",
+    "employee_id",
+    "hire_rank",
+    "valid_from",
+    "valid_to",
+    "org_combination_id",
+    "department_id",
+    "department_id_type",
+    "department",
+    "division",
+    "cost_center",
+    "entity",
+    "employee_type"
+   ],
+   "not_null": [
+    "department_id_type",
+    "dim_team_member_sk",
+    "hire_rank",
+    "org_combination_id",
+    "team_member_org_pk",
+    "valid_from"
+   ],
+   "open": false
+  },
+  "\"PROD\".common.fct_team_member_position": {
+   "columns": [
+    "team_member_position_pk",
+    "dim_team_member_sk",
+    "dim_team_sk",
+    "employee_id",
+    "team_id",
+    "manager",
+    "suporg",
+    "job_code",
+    "position",
+    "job_family",
+    "job_specialty_single",
+    "job_specialty_multi",
+    "management_level",
+    "job_grade",
+    "department",
+    "division",
+    "entity",
+    "is_position_active",
+    "valid_from",
+    "valid_to",
+    "is_current",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "team_member_position_pk"
+    ],
+    [
+     "employee_id",
+     "valid_from"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_team_member_sk",
+    "dim_team_sk",
+    "employee_id",
+    "is_current",
+    "model_created_date",
+    "model_updated_date",
+    "team_member_position_pk",
+    "updated_by",
+    "valid_from",
+    "valid_to"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "mart_team_member_directory",
+ "path": "models/common_mart_people/mart_team_member_directory.sql",
+ "sql": "WITH org_history AS (\n\n  SELECT *\n  FROM \"PROD\".common.fct_team_member_org_history\n\n),\n\njob_history AS (\n\n  SELECT *\n  FROM \"PROD\".common.fct_team_member_job_history\n\n),\n\nteam_member_history AS (\n\n  SELECT *\n  FROM \"PROD\".common.fct_team_member_history\n\n),\n\nteam_member AS (\n\n  SELECT\n    dim_team_member_sk,\n    employee_id,\n    nationality,\n    ethnicity,\n    first_name,\n    last_name,\n    first_name || ' ' || last_name AS full_name,\n    gender,\n    work_email,\n    date_of_birth,\n    age_calculated,\n    age_cohort,\n    gitlab_username,\n    team_id,\n    country,\n    region,\n    region_modified,\n    gender_region,\n    ethnicity_region,\n    urg_group,\n    urg_region,\n    hire_date,\n    employee_type,\n    termination_date,\n    is_current_team_member,\n    is_rehire,\n    valid_from,\n    valid_to\n  FROM \"PROD\".common.dim_team_member\n\n),\n\nteam_member_position AS (\n\n  SELECT\n    dim_team_member_sk                                     AS dim_team_member_sk,\n    dim_team_sk                                            AS dim_team_sk,\n    employee_id                                            AS employee_id,\n    COALESCE(team_id, 'Unknown Team ID')                   AS team_id,\n    manager                                                AS manager,\n    COALESCE(suporg, 'Unknown Supervisory Organization')   AS suporg,\n    COALESCE(job_code, 'Unknown Job Code')                 AS job_code,\n    position                                               AS position,\n    COALESCE(job_family, 'Unknown Job Family')             AS job_family,\n    job_specialty_single                                   AS job_specialty_single,\n    job_specialty_multi                                    AS job_specialty_multi,\n    COALESCE(management_level, 'Unknown Management Level') AS management_level,\n    COALESCE(job_grade, 'Unknown Job Grade')               AS job_grade,\n    department                                             AS department,\n    division                                               AS division,\n    entity                                                 AS entity,\n    valid_from                                             AS valid_from,\n    valid_to                                               AS valid_to\n  FROM \"PROD\".common.fct_team_member_position\n\n\n),\n\nunioned_dates AS (\n\n  SELECT\n    employee_id,\n    valid_from\n  FROM org_history  \n\n  UNION\n\n  SELECT\n    employee_id,\n    valid_from\n  FROM job_history  \n    \n  UNION\n\n  SELECT\n    employee_id,\n    valid_from\n  FROM team_member\n\n  UNION\n\n  SELECT\n    employee_id,\n    valid_from\n  FROM team_member_position\n\n  UNION\n\n  SELECT DISTINCT\n    employee_id,\n    term_date\n  FROM team_member_history  \n  WHERE term_date IS NOT NULL\n\n),\n\ndate_range AS (\n\n  SELECT\n    employee_id,\n    valid_from,\n    LEAD(valid_from, 1, DATEADD('day',1,CURRENT_DATE())) OVER (PARTITION BY employee_id ORDER BY valid_from)  AS valid_to,\n    IFF(valid_to = DATEADD('day',1,CURRENT_DATE()), TRUE, FALSE)                                              AS is_current\n  FROM unioned_dates\n\n),\n\nfinal AS (\n\n  SELECT\n\n    -- Surrogate keys\n    team_member_history.dim_team_member_sk,\n    md5(cast(coalesce(cast(team_member.team_id as string), '_dbt_utils_surrogate_key_null_') as string))                                 AS dim_team_sk,\n\n    --Natural keys\n    team_member_history.employee_id,\n\n    --Team member info\n    team_member.nationality,\n    team_member.ethnicity,\n    team_member.first_name,\n    team_member.last_name,\n    team_member.full_name,\n    team_member.gender,\n    team_member.work_email,\n    team_member.date_of_birth,\n    team_member.age_calculated                                                                      AS age,\n    team_member.age_cohort,\n    org_history.cost_center,\n    team_member.gitlab_username,\n    team_member.country,\n    team_member.region,\n    team_member.region_modified,\n    team_member.gender_region,\n    team_member.ethnicity_region,\n    team_member.urg_group,\n    team_member.urg_region,\n    team_member_history.hire_date,\n    org_history.employee_type,\n    IFF(team_member_history.term_date = date_range.valid_from,team_member_history.term_date, NULL)  AS termination_date,\n    IFF(team_member_history.term_date = date_range.valid_from,FALSE, TRUE)                          AS is_current_team_member,\n    IFF(team_member_history.hire_rank_asc = 1,FALSE,TRUE)                                           AS is_rehire,\n    team_member.team_id,\n    team_member_position.manager                                                                    AS team_manager_name,\n    org_history.department_id,\n    org_history.department,\n    org_history.division,\n    team_member_position.suporg,\n    job_history.job_code,\n    job_history.business_title                                                                      AS position,\n    job_history.job_family,\n    job_history.job_specialty_single,\n    job_history.job_specialty_multi,\n    job_history.job_role                                                                            AS management_level,\n    job_history.job_grade,\n    org_history.entity,\n    date_range.valid_from,\n    date_range.valid_to,\n    date_range.is_current\n  FROM date_range\n  INNER JOIN team_member_history\n    ON date_range.employee_id = team_member_history.employee_id\n      AND date_range.valid_from >= team_member_history.hire_date\n      AND date_range.valid_from <= team_member_history.last_date\n  LEFT JOIN team_member\n    ON date_range.employee_id = team_member.employee_id\n        AND NOT (\n            team_member.valid_to <= date_range.valid_from\n              OR team_member.valid_from >= date_range.valid_to\n              )\n  LEFT JOIN org_history\n    ON date_range.employee_id = org_history.employee_id\n    AND NOT(\n        date_range.valid_from >= DATEADD('day', 1, org_history.valid_to)\n        OR date_range.valid_to <= org_history.valid_from\n        )        \n  LEFT JOIN job_history\n    ON date_range.employee_id = job_history.employee_id\n    AND NOT(\n        date_range.valid_from >= DATEADD('day', 1, job_history.valid_to)\n        OR date_range.valid_to <= job_history.valid_from\n        )      \n  LEFT JOIN team_member_position\n    ON date_range.employee_id = team_member_position.employee_id\n      AND NOT (\n        date_range.valid_from >= team_member_position.valid_to\n        OR date_range.valid_to <= team_member_position.valid_from\n        )\n\n)\n\nSELECT\n      *,\n      '@lisvinueza'::VARCHAR       AS created_by,\n      '@rakhireddy'::VARCHAR       AS updated_by,\n      '2023-07-06'::DATE        AS model_created_date,\n      '2024-07-03'::DATE        AS model_updated_date,\n      CURRENT_TIMESTAMP()               AS dbt_updated_at,\n\n    \n\n        \n\n            CURRENT_TIMESTAMP()               AS dbt_created_at\n\n        \n    \n\n    FROM final",
+ "why": [
+  "join-range"
+ ]
+}

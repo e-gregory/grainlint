@@ -1,0 +1,48 @@
+{
+ "catalog": {
+  "\"PROD\".restricted_safe_common.fct_invoice_item_adjustment": {
+   "columns": [
+    "invoice_item_adjustment_pk",
+    "invoice_item_adjustment_id",
+    "invoice_item_adjustment_number",
+    "dim_billing_account_id",
+    "dim_invoice_id",
+    "accounting_period_id",
+    "invoice_item_adjustment_date",
+    "invoice_item_adjustment_date_id",
+    "invoice_item_adjustment_status",
+    "invoice_item_adjustment_type",
+    "invoice_item_adjustment_amount",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "invoice_item_adjustment_pk"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_billing_account_id",
+    "invoice_item_adjustment_pk",
+    "model_created_date",
+    "model_updated_date",
+    "updated_by"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "mart_processed_iia_monthly",
+ "path": "models/common_mart_finance/restricted_safe/mart_processed_iia_monthly.sql",
+ "sql": "\n\nWITH iia_credit AS (\n\n  /* invoice item adjustment credit */\n\n  SELECT\n    DATE(DATE_TRUNC('month', invoice_item_adjustment_date)) AS iia_credit_date,\n    SUM(invoice_item_adjustment_amount) * -1                AS amount_credit\n  FROM \"PROD\".restricted_safe_common.fct_invoice_item_adjustment\n  WHERE invoice_item_adjustment_status = 'Processed'\n    AND invoice_item_adjustment_type = 'Credit'\n  GROUP BY iia_credit_date\n  ORDER BY iia_credit_date\n\n),\n\niia_charge AS (\n\n  /* invoice item adjustment charge */\n\n  SELECT\n    DATE(DATE_TRUNC('month', invoice_item_adjustment_date)) AS iia_charge_date,\n    SUM(invoice_item_adjustment_amount)                     AS amount_charge\n  FROM \"PROD\".restricted_safe_common.fct_invoice_item_adjustment\n  WHERE invoice_item_adjustment_status = 'Processed'\n    AND invoice_item_adjustment_type = 'Charge'\n  GROUP BY iia_charge_date\n  ORDER BY iia_charge_date\n\n),\n\nfinal AS (\n\n/* invoice item adjustment credit and charge monthly */\n\n  SELECT\n    --Primary key\n    COALESCE(iia_credit.iia_credit_date, iia_charge.iia_charge_date) AS period,\n\n    --Aggregated amounts\n    COALESCE(iia_credit.amount_credit, 0)                            AS iia_credit_amount,\n    COALESCE(iia_charge.amount_charge, 0)                            AS iia_charge_amount\n    \n  FROM iia_credit\n  FULL OUTER JOIN iia_charge ON iia_credit.iia_credit_date = iia_charge.iia_charge_date\n  ORDER BY period\n\n)\n\n\nSELECT\n      *,\n      '@apiaseczna'::VARCHAR       AS created_by,\n      '@apiaseczna'::VARCHAR       AS updated_by,\n      '2024-05-06'::DATE        AS model_created_date,\n      '2024-05-06'::DATE        AS model_updated_date,\n      CURRENT_TIMESTAMP()               AS dbt_updated_at,\n\n    \n\n        \n\n            CURRENT_TIMESTAMP()               AS dbt_created_at\n\n        \n    \n\n    FROM final",
+ "why": [
+  "included"
+ ]
+}

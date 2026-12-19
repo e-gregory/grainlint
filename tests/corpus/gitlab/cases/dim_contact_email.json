@@ -1,0 +1,92 @@
+{
+ "catalog": {
+  "\"PROD\".common_prep.prep_contact_email": {
+   "columns": [
+    "email",
+    "domain_name",
+    "job_title",
+    "first_name",
+    "last_name",
+    "full_name_prep",
+    "created_date",
+    "street",
+    "city",
+    "state",
+    "country",
+    "postal_code",
+    "account_name",
+    "phone",
+    "is_opted_out",
+    "is_sfdc_opted_out",
+    "is_marketo_opted_out",
+    "is_gainsight_opted_out",
+    "is_rally_opted_out",
+    "is_gldc_opted_in",
+    "iterable_user_fivetran_id",
+    "commonroom_id",
+    "dim_user_id",
+    "zuora_account_id",
+    "customer_dot_person_id",
+    "zendesk_person_id",
+    "zendesk_company_id",
+    "qualtrics_person_id",
+    "levelup_person_id",
+    "is_zoominfo_enriched_sfdc",
+    "is_cognism_enriched_sfdc",
+    "zoominfo_contact_id_sfdc",
+    "zoominfo_contact_city_sfdc",
+    "zoominfo_contact_country_sfdc",
+    "zoominfo_contact_state_sfdc",
+    "zoominfo_mobile_phone_number_sfdc",
+    "zoominfo_phone_number_sfdc",
+    "cognism_city_sfdc",
+    "cognism_country_sfdc",
+    "cognism_state_sfdc",
+    "is_in_marketo",
+    "is_in_iterable",
+    "is_in_sfdc",
+    "is_in_commonroom",
+    "is_in_gitlabdotcom",
+    "is_in_zuora",
+    "is_in_customerdot",
+    "is_in_zendesk",
+    "is_in_qualtrics",
+    "is_in_gainsight",
+    "is_in_levelup",
+    "is_in_rally",
+    "is_in_mailgun",
+    "source_system_array",
+    "full_name"
+   ],
+   "keys": [
+    [
+     "email"
+    ]
+   ],
+   "not_null": [
+    "email",
+    "is_in_commonroom",
+    "is_in_customerdot",
+    "is_in_gainsight",
+    "is_in_gitlabdotcom",
+    "is_in_iterable",
+    "is_in_levelup",
+    "is_in_mailgun",
+    "is_in_marketo",
+    "is_in_qualtrics",
+    "is_in_rally",
+    "is_in_sfdc",
+    "is_in_zendesk",
+    "is_in_zuora"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "dim_contact_email",
+ "path": "models/common/dimensions_shared/dim_contact_email.sql",
+ "sql": "\n\n\n\nWITH prep_contact_email AS (\n\n    SELECT * \n    FROM \"PROD\".common_prep.prep_contact_email\n\n),\n\ndim_contact_email_prep AS (\n\n  SELECT\n    -- Surrogate Key \n    md5(cast(coalesce(cast(email as string), '_dbt_utils_surrogate_key_null_') as string)) AS dim_contact_email_id,\n\n    -- Natural key\n    email,\n\n    -- Descriptive attributes and Contact information\n    domain_name,\n    first_name,\n    last_name,\n    full_name,\n    job_title,\n    phone,\n    account_name,\n\n    -- Address attributes\n    street,\n    city,\n    state,\n    country,\n    postal_code,\n\n    -- Opt-out and preferences\n    is_opted_out,\n    is_marketo_opted_out,\n    is_sfdc_opted_out,\n    is_gainsight_opted_out,\n    is_rally_opted_out,\n    is_gldc_opted_in,\n\n    -- Flags and indicators\n    is_zoominfo_enriched_sfdc,\n    is_cognism_enriched_sfdc,\n\n    -- Enrichment data\n    zoominfo_contact_id_sfdc,\n    zoominfo_contact_city_sfdc,\n    zoominfo_contact_country_sfdc,\n    zoominfo_contact_state_sfdc,\n    zoominfo_mobile_phone_number_sfdc,\n    zoominfo_phone_number_sfdc,\n    cognism_city_sfdc,\n    cognism_country_sfdc,\n    cognism_state_sfdc,\n\n    -- Source system presence flags \n    is_in_marketo,\n    is_in_iterable,\n    is_in_sfdc,\n    is_in_commonroom,\n    is_in_gitlabdotcom,\n    is_in_zuora,\n    is_in_customerdot,\n    is_in_zendesk,\n    is_in_qualtrics,\n    is_in_gainsight,\n    is_in_levelup,\n    is_in_rally,\n    is_in_mailgun,\n\n    -- Source system metadata\n    source_system_array,\n\n    -- Foreign Keys to join to source models for additional attributes\n    iterable_user_fivetran_id,\n    commonroom_id,\n    dim_user_id,\n    zuora_account_id,\n    customer_dot_person_id,\n    zendesk_person_id,\n    zendesk_company_id,\n    qualtrics_person_id,\n    levelup_person_id,\n\n    -- Audit fields\n    created_date\n\n  FROM prep_contact_email\n\n),\n\nfinal AS (\n\n  SELECT\n    dim_contact_email_id,\n    email,\n    domain_name,\n    first_name,\n    last_name,\n    full_name,\n    job_title,\n    phone,\n    street,\n    city,\n    state,\n    country,\n    postal_code,\n    account_name,\n    is_opted_out,\n    is_marketo_opted_out,\n    is_sfdc_opted_out,\n    is_gainsight_opted_out,\n    is_rally_opted_out,\n    is_gldc_opted_in,\n    is_zoominfo_enriched_sfdc,\n    is_cognism_enriched_sfdc,\n    zoominfo_contact_id_sfdc,\n    zoominfo_contact_city_sfdc,\n    zoominfo_contact_country_sfdc,\n    zoominfo_contact_state_sfdc,\n    zoominfo_mobile_phone_number_sfdc,\n    zoominfo_phone_number_sfdc,\n    cognism_city_sfdc,\n    cognism_country_sfdc,\n    cognism_state_sfdc,\n    is_in_marketo,\n    is_in_iterable,\n    is_in_sfdc,\n    is_in_commonroom,\n    is_in_gitlabdotcom,\n    is_in_zuora,\n    is_in_customerdot,\n    is_in_zendesk,\n    is_in_qualtrics,\n    is_in_gainsight,\n    is_in_levelup,\n    is_in_rally,\n    is_in_mailgun,\n    source_system_array,\n    iterable_user_fivetran_id,\n    commonroom_id,\n    dim_user_id,\n    zuora_account_id,\n    customer_dot_person_id,\n    zendesk_person_id,\n    zendesk_company_id,\n    qualtrics_person_id,\n    levelup_person_id,\n    created_date\n\n  FROM dim_contact_email_prep\n\n)\n\nSELECT * FROM final",
+ "why": [
+  "included"
+ ]
+}

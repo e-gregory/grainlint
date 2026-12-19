@@ -1,0 +1,48 @@
+{
+ "catalog": {
+  "\"PREP\".sensitive.gitlab_dotcom_notes": {
+   "columns": [
+    "note_id",
+    "note",
+    "noteable_type",
+    "note_author_id",
+    "created_at",
+    "updated_at",
+    "project_id",
+    "attachment",
+    "line_code",
+    "commit_id",
+    "noteable_id",
+    "system",
+    "note_updated_by_id",
+    "position",
+    "original_position",
+    "resolved_at",
+    "resolved_by_id",
+    "discussion_id",
+    "cached_markdown_version",
+    "resolved_by_push",
+    "review_id",
+    "note_html"
+   ],
+   "keys": [
+    [
+     "note_id"
+    ]
+   ],
+   "not_null": [
+    "created_at",
+    "note_id",
+    "updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "temp_gitlab_dotcom_notes_filtered",
+ "path": "models/legacy/gitlab_dotcom/xf/filtered/temp_gitlab_dotcom_notes_filtered.sql",
+ "sql": "\n\nSELECT\n  note_author_id,\n  project_id,\n  note_id,\n  created_at,\n  noteable_type\nFROM \"PREP\".sensitive.gitlab_dotcom_notes\nWHERE created_at IS NOT NULL\n  AND created_at >= DATEADD(MONTH, -25, CURRENT_DATE)\n  AND noteable_type IN (\n    'Issue',\n    'MergeRequest'\n  )\n\n  ",
+ "why": [
+  "assumption"
+ ]
+}

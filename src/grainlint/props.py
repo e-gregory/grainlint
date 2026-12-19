@@ -348,6 +348,7 @@ class Props:
             if prev is None or (strict and not prev.strict):
                 found[cols] = Key(cols, strict, basis)
 
+        any_lax_fd = any(fd.lax for fd in self.fds)
         for base in self.keys:
             if ALL in base.cols:
                 continue
@@ -367,11 +368,57 @@ class Props:
                     if lax and all(c in self.notnull for c in cols):
                         strict = self.key_status(cols)[0] == "strict"  # type: ignore[index]
                     add(cols, strict, base.basis | cl.explain(base.cols))
-                if got and not lax:
-                    break
+                if got and not lax and not any_lax_fd:
+                    break  # without lax dependencies the lax pass cannot find anything smaller
             if len(found) >= limit * 2:
                 break
-        keys = _prune(found.values())
+
+        def status_of(cols: Cols, at_least_strict: bool) -> tuple[bool, Cols] | None:
+            st = self.key_status(cols)
+            if st is None or (at_least_strict and st[0] != "strict"):
+                return None
+            return st[0] == "strict", st[1]
+
+        # A column of a key can often be swapped for another visible column that determines
+        # it (both sides of a join equality, a code next to its id): offer those keys too.
+        vis_set = frozenset(vis)
+        single: dict[str, list[str]] = {}
+        for fd in self.fds:
+            if len(fd.lhs) == 1 and not fd.lax:
+                (x,) = fd.lhs
+                if x in vis_set:
+                    for c in fd.rhs:
+                        single.setdefault(c, []).append(x)
+        budget = 32
+        for k in list(found.values()):
+            for c in sorted(k.cols):
+                for x in single.get(c, ()):
+                    if x in k.cols or budget <= 0:
+                        continue
+                    budget -= 1
+                    cand = (k.cols - {c}) | {x}
+                    st = status_of(cand, k.strict)
+                    if st is not None:
+                        add(cand, *st)
+
+        # Each key was minimised against the key it was derived from; make it minimal against
+        # all of them, so that no reported key has a column that could be dropped.
+        final: dict[Cols, Key] = {}
+        for k in found.values():
+            cols, strict, basis = k.cols, k.strict, k.basis
+            shrinking = True
+            while shrinking:
+                shrinking = False
+                for c in sorted(cols):
+                    st = status_of(cols - {c}, strict)
+                    if st is not None:
+                        cols, (strict, basis) = cols - {c}, st
+                        shrinking = True
+                        break
+            prev = final.get(cols)
+            if prev is None or (strict and not prev.strict):
+                final[cols] = Key(cols, strict, basis)
+        keys = _prune(final.values())
         return keys[:limit]
 
     # ---------------------------------------------------------------- builders

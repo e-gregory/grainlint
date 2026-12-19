@@ -1,0 +1,33 @@
+{
+ "catalog": {
+  "\"PROD\".workspace_engineering.ha_proxy_metrics": {
+   "columns": [
+    "backend",
+    "recorded_at",
+    "backend_category",
+    "egress_bytes",
+    "egress_gigabytes",
+    "egress_gibibytes"
+   ],
+   "keys": [
+    [
+     "backend",
+     "recorded_at"
+    ]
+   ],
+   "not_null": [
+    "backend",
+    "backend_category",
+    "egress_bytes"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "haproxy_backend_ratio_daily",
+ "path": "models/workspaces/workspace_engineering/finops/pl_mappings/haproxy_backend_ratio_daily.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"PROD\".workspace_engineering.ha_proxy_metrics\n\n)\n\nSELECT date_trunc('day', recorded_at) as date_day,\nbackend_category as backend_category,\nsum(egress_gibibytes) as usage_in_gib,\nRATIO_TO_REPORT(SUM(egress_gibibytes)) OVER (PARTITION BY date_day) AS percent_backend_ratio\nFROM source\nGROUP BY 1, 2",
+ "why": [
+  "group-by"
+ ]
+}

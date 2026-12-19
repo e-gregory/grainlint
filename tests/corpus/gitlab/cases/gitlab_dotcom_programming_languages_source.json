@@ -1,0 +1,23 @@
+{
+ "catalog": {
+  "\"PREP\".gitlab_dotcom.gitlab_dotcom_programming_languages_dedupe_source": {
+   "columns": [
+    "id",
+    "_uploaded_at"
+   ],
+   "open": true,
+   "unique": [
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gitlab_dotcom_programming_languages_source",
+ "path": "models/sources/gitlab_dotcom/renamed/gitlab_dotcom_programming_languages_source.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"PREP\".gitlab_dotcom.gitlab_dotcom_programming_languages_dedupe_source\n    \n), renamed AS (\n\n    SELECT\n      id::NUMBER                       AS programming_language_id,\n      name::VARCHAR                     AS programming_language_name\n    FROM source\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "redundant-unique-test"
+ ]
+}

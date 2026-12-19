@@ -1,0 +1,54 @@
+{
+ "catalog": {
+  "\"PREP\".dotcom_usage_events_2026_12.prep_event": {
+   "columns": [
+    "event_pk",
+    "event_id",
+    "event_name",
+    "event_created_at",
+    "created_date_id",
+    "dim_project_id",
+    "parent_type",
+    "parent_id",
+    "ultimate_parent_namespace_id",
+    "plan_id_at_event_timestamp",
+    "plan_name_at_event_timestamp",
+    "plan_was_paid_at_event_timestamp",
+    "dim_user_id",
+    "user_created_at",
+    "user_created_date",
+    "days_since_user_creation_at_event_date",
+    "namespace_created_at",
+    "namespace_created_date",
+    "is_blocked_namespace_creator",
+    "namespace_is_internal",
+    "days_since_namespace_creation_at_event_date",
+    "days_since_project_creation_at_event_date",
+    "project_is_imported",
+    "project_is_learn_gitlab"
+   ],
+   "keys": [
+    [
+     "event_pk"
+    ]
+   ],
+   "not_null": [
+    "created_date_id",
+    "event_created_at",
+    "event_name",
+    "event_pk",
+    "plan_id_at_event_timestamp",
+    "plan_name_at_event_timestamp",
+    "plan_was_paid_at_event_timestamp"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "prep_event_all",
+ "path": "models/common_prep/prep_event_all.sql",
+ "sql": "\n\n-- depends_on: \"PREP\".dotcom_usage_events_2026_12.prep_event\n\n\n\nWITH unioned_table AS (\n\nSELECT *\n        FROM \"PREP\".dotcom_usage_events_2026_12.prep_event\n        /* No models found to union in schema_union_all */\n\n)\n\nSELECT *\nFROM unioned_table\nWHERE event_created_at <= DATEADD(day, 1, CURRENT_DATE())\n-- Some past events may change in the source system and they need to be filtered out of\n-- the static month partitions\nQUALIFY ROW_NUMBER() OVER (PARTITION BY event_pk ORDER BY event_created_at DESC) = 1\n\n",
+ "why": [
+  "union-keyed"
+ ]
+}

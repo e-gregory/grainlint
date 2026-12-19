@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".engineering_extracts.red_master_stats": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "engineering_red_master_stats",
+ "path": "models/sources/engineering/engineering_red_master_stats.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"RAW\".engineering_extracts.red_master_stats\n    ORDER BY uploaded_at DESC\n    LIMIT 1\n\n), intermediate AS (\n\n    SELECT d.value as data_by_row\n    FROM source,\n    LATERAL FLATTEN(INPUT => parse_json(jsontext), outer => true) d\n\n), renamed AS (\n\n    SELECT\n      data_by_row['date']::date       AS commit_date,\n      data_by_row['id']::varchar      AS commit_id\n    FROM intermediate\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "join-explode"
+ ]
+}

@@ -1,0 +1,235 @@
+{
+ "catalog": {
+  "\"PREP\".sfdc.sfdc_product2_source": {
+   "columns": [
+    "product2_id",
+    "created_by_id",
+    "created_date",
+    "product2_name",
+    "product2_description",
+    "product2_product_code",
+    "is_active",
+    "is_archived",
+    "is_deleted",
+    "last_modified_by_id",
+    "last_modified_date",
+    "sdc_batched_at_date",
+    "sdc_extracted_at_date",
+    "sdc_received_at_date",
+    "sdc_sequence",
+    "sdc_table_version",
+    "system_mod_stamp"
+   ],
+   "keys": [
+    [
+     "product2_id"
+    ]
+   ],
+   "not_null": [
+    "product2_id"
+   ],
+   "open": false
+  },
+  "\"PROD\".common_prep.prep_product_detail": {
+   "columns": [
+    "dim_product_detail_id",
+    "product_id",
+    "dim_product_tier_id",
+    "product_rate_plan_id",
+    "product_rate_plan_charge_id",
+    "product_rate_plan_name",
+    "product_rate_plan_charge_name",
+    "product_name",
+    "product_sku",
+    "product_tier_historical",
+    "product_tier_historical_short",
+    "product_tier_name",
+    "product_tier_name_short",
+    "product_delivery_type",
+    "product_deployment_type",
+    "product_category",
+    "product_ranking",
+    "product_rate_plan_category",
+    "charge_type",
+    "service_type",
+    "is_reporter_license",
+    "effective_start_date",
+    "effective_end_date",
+    "is_oss_or_edu_rate_plan",
+    "is_licensed_user",
+    "is_licensed_user_base_product",
+    "is_licensed_user_add_on",
+    "is_arpu",
+    "is_seat",
+    "billing_list_price",
+    "product_rate_plan_charge_delivery",
+    "product_rate_plan_charge_deployment",
+    "product_rate_plan_charge_tier",
+    "annual_billing_list_price",
+    "assignable_feature_set",
+    "product_name_mapped"
+   ],
+   "keys": [
+    [
+     "charge_type",
+     "dim_product_detail_id",
+     "effective_end_date",
+     "effective_start_date",
+     "is_seat",
+     "product_id",
+     "product_name",
+     "product_rate_plan_category",
+     "product_rate_plan_charge_delivery",
+     "product_rate_plan_charge_deployment",
+     "product_rate_plan_charge_name",
+     "product_rate_plan_charge_tier",
+     "product_rate_plan_id",
+     "product_rate_plan_name",
+     "product_sku"
+    ],
+    [
+     "charge_type",
+     "effective_end_date",
+     "effective_start_date",
+     "is_seat",
+     "product_id",
+     "product_name",
+     "product_rate_plan_category",
+     "product_rate_plan_charge_delivery",
+     "product_rate_plan_charge_deployment",
+     "product_rate_plan_charge_id",
+     "product_rate_plan_charge_name",
+     "product_rate_plan_charge_tier",
+     "product_rate_plan_id",
+     "product_rate_plan_name",
+     "product_sku"
+    ]
+   ],
+   "not_null": [
+    "dim_product_detail_id",
+    "is_arpu",
+    "is_licensed_user",
+    "is_licensed_user_add_on",
+    "is_licensed_user_base_product",
+    "is_oss_or_edu_rate_plan",
+    "product_id",
+    "product_name",
+    "product_rate_plan_charge_id",
+    "product_rate_plan_id",
+    "product_sku",
+    "service_type"
+   ],
+   "open": false
+  },
+  "\"PROD\".restricted_safe_legacy.sfdc_opportunity_product_snapshots_source": {
+   "columns": [
+    "opportunity_product_id",
+    "opportunity_id",
+    "created_by_id",
+    "quote_id",
+    "product2_id",
+    "product_rate_plan_charge_id",
+    "price_book_entry_id",
+    "quote_charge_summary_id",
+    "created_date",
+    "service_date",
+    "opportunity_product_name",
+    "opportunity_product_description",
+    "product_code",
+    "product_code_from_products",
+    "product_name_from_products",
+    "amendment_type",
+    "unit_of_measure",
+    "charge_type",
+    "cea_product_type",
+    "quantity",
+    "net_quantity",
+    "net_arr_product",
+    "is_ramp",
+    "ramp_interval_start_date",
+    "ramp_interval_end_date",
+    "next_interval",
+    "quote_ramp_interval_name",
+    "quote_model",
+    "quote_rate_plan_name",
+    "quote_rate_plan_charge",
+    "quote_subscription_type",
+    "is_deleted",
+    "last_modified_by_id",
+    "last_modified_date",
+    "last_referenced_date",
+    "last_viewed_date",
+    "system_mod_stamp",
+    "dbt_scd_id",
+    "dbt_updated_at",
+    "dbt_valid_from",
+    "dbt_valid_to"
+   ],
+   "keys": [
+    [
+     "dbt_scd_id"
+    ],
+    [
+     "dbt_valid_from",
+     "opportunity_product_id"
+    ]
+   ],
+   "not_null": [
+    "dbt_scd_id",
+    "dbt_valid_from",
+    "opportunity_id",
+    "opportunity_product_id"
+   ],
+   "open": false
+  },
+  "\"PROD\".restricted_safe_legacy.sfdc_zqu_product_rate_plan_charge_snapshots_source": {
+   "columns": [
+    "zqu_product_rate_plan_charge_id",
+    "zqu_product_rate_plan_id",
+    "product_detail_id",
+    "product_rate_plan_id",
+    "zqu_product_rate_plan_charge_name",
+    "zqu_product_rate_plan_charge_description",
+    "zqu_charge_type",
+    "zqu_specific_billing_period",
+    "zqu_drawdown_rate",
+    "charge_delivery",
+    "charge_tier",
+    "charge_deployment",
+    "created_by_id",
+    "created_at",
+    "is_deleted",
+    "last_modified_by_id",
+    "last_modified_at",
+    "system_mod_stamp",
+    "dbt_scd_id",
+    "dbt_updated_at",
+    "dbt_valid_from",
+    "dbt_valid_to"
+   ],
+   "keys": [
+    [
+     "dbt_scd_id"
+    ],
+    [
+     "dbt_valid_from",
+     "zqu_product_rate_plan_charge_id"
+    ]
+   ],
+   "not_null": [
+    "dbt_scd_id",
+    "dbt_valid_from",
+    "zqu_product_rate_plan_charge_id",
+    "zqu_product_rate_plan_id"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "prep_crm_opportunity_product_enriched",
+ "path": "models/common_prep/restricted_safe/prep_crm_opportunity_product_enriched.sql",
+ "sql": "\n\n\n\nWITH opportunity_product AS (\n\n    SELECT * \n    FROM \"PROD\".restricted_safe_legacy.sfdc_opportunity_product_snapshots_source\n\n), product_rate_plan_charge AS (\n\n    SELECT * \n    FROM \"PROD\".restricted_safe_legacy.sfdc_zqu_product_rate_plan_charge_snapshots_source\n\n), sfdc_product2_source AS (\n\n    SELECT * \n    FROM \"PREP\".sfdc.sfdc_product2_source\n\n), prep_product_detail AS (\n\n    SELECT * \n    FROM \"PROD\".common_prep.prep_product_detail\n\n),\n\n\nproduct_detail_id_enrichment AS (\n\n  SELECT\n    opportunity_product.opportunity_product_id                  AS dim_crm_opportunity_product_id,\n    opportunity_product.opportunity_id                          AS dim_crm_opportunity_id,\n    opportunity_product.product2_id,\n    opportunity_product.product_rate_plan_charge_id,\n    product_rate_plan_charge.product_detail_id                  AS dim_product_detail_id,\n    opportunity_product.quote_id                                AS dim_quote_id,\n    opportunity_product.created_by_id                           AS opportunity_product_created_by_id,\n    opportunity_product.price_book_entry_id,\n    opportunity_product.quote_charge_summary_id,\n    \n    opportunity_product.created_date                            AS opportunity_product_created_date,\n    opportunity_product.opportunity_product_name,\n    opportunity_product.opportunity_product_description,\n\n    opportunity_product.amendment_type,\n    opportunity_product.unit_of_measure,\n    opportunity_product.charge_type,\n    opportunity_product.cea_product_type,\n\n    opportunity_product.quantity,\n    opportunity_product.net_quantity,\n    opportunity_product.net_arr_product,\n\n    opportunity_product.is_ramp,\n    opportunity_product.ramp_interval_start_date,\n    opportunity_product.ramp_interval_end_date,\n    opportunity_product.next_interval,\n    opportunity_product.quote_ramp_interval_name,\n    opportunity_product.quote_model,\n    opportunity_product.quote_rate_plan_name,\n    opportunity_product.quote_subscription_type,\n\n\n    opportunity_product.is_deleted,\n    opportunity_product.last_modified_date,\n\n    -- Fall back to left table's validity if no match\n    GREATEST(\n      opportunity_product.dbt_valid_from,\n      COALESCE(product_rate_plan_charge.dbt_valid_from, opportunity_product.dbt_valid_from)\n    )                                                            AS dbt_valid_from,\n    LEAST(\n      COALESCE( opportunity_product.dbt_valid_to, '9999-12-31'::TIMESTAMP),\n      COALESCE( product_rate_plan_charge.dbt_valid_to, '9999-12-31'::TIMESTAMP)\n    )                                                            AS dbt_valid_to\n\n  FROM opportunity_product\n  LEFT JOIN product_rate_plan_charge\n    ON opportunity_product.product_rate_plan_charge_id = product_rate_plan_charge.zqu_product_rate_plan_charge_id\n    AND opportunity_product.dbt_valid_from < COALESCE( product_rate_plan_charge.dbt_valid_to, '9999-12-31'::TIMESTAMP)\n    AND product_rate_plan_charge.dbt_valid_from < COALESCE( opportunity_product.dbt_valid_to, '9999-12-31'::TIMESTAMP)\n    AND product_rate_plan_charge.is_deleted = FALSE\n    \n),\n\nadditional_enrichment AS (\n\n  SELECT\n    product_detail_id_enrichment.*,\n\n    sfdc_product2_source.product2_name,\n    sfdc_product2_source.product2_description,\n    sfdc_product2_source.product2_product_code,\n    \n    prep_product_detail.product_rate_plan_name,\n    prep_product_detail.product_rate_plan_charge_name,\n    prep_product_detail.product_sku,\n    prep_product_detail.product_tier_name,\n    prep_product_detail.product_delivery_type,\n    prep_product_detail.product_deployment_type,\n    prep_product_detail.product_category,\n    prep_product_detail.product_rate_plan_charge_tier,\n    prep_product_detail.product_name_mapped\n\n  FROM product_detail_id_enrichment\n  LEFT JOIN sfdc_product2_source\n    ON product_detail_id_enrichment.product2_id = sfdc_product2_source.product2_id\n  LEFT JOIN prep_product_detail\n    ON product_detail_id_enrichment.dim_product_detail_id = prep_product_detail.dim_product_detail_id\n\n)\n\n\nselect\n  * EXCLUDE (dbt_valid_from, dbt_valid_to),\n  dbt_valid_from,\n  dbt_valid_to \nfrom additional_enrichment",
+ "why": [
+  "join-range"
+ ]
+}

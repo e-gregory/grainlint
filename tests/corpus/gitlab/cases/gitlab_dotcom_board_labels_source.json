@@ -1,0 +1,24 @@
+{
+ "catalog": {
+  "\"PREP\".gitlab_dotcom.gitlab_dotcom_board_labels_dedupe_source": {
+   "columns": [
+    "id",
+    "_uploaded_at"
+   ],
+   "open": true,
+   "unique": [
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gitlab_dotcom_board_labels_source",
+ "path": "models/sources/gitlab_dotcom/renamed/gitlab_dotcom_board_labels_source.sql",
+ "sql": "WITH source AS (\n\n  SELECT *\n  FROM \"PREP\".gitlab_dotcom.gitlab_dotcom_board_labels_dedupe_source\n  \n), renamed AS (\n\n  SELECT\n    id::NUMBER        AS board_label_relation_id,\n    board_id::NUMBER  AS board_id,\n    label_id::NUMBER  AS label_id\n\n  FROM source\n\n)\n\n\nSELECT *\nFROM renamed",
+ "why": [
+  "assumption",
+  "redundant-unique-test"
+ ]
+}

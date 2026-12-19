@@ -213,15 +213,31 @@ class QueryGen:
         refs = [f"{alias}.{c}" for c in cols]
         sql_from = f"from {from_sql}"
         single = True
+        commas = False
         for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
+            single = False
+            if rng.random() < 0.05:
+                # a table function in FROM repeats each row
+                ualias, ucol = self.fresh("s"), self.fresh("x")
+                arr = rng.choice(["[1, 2, 2]", "[1]", f"[{rng.choice(refs)}, {rng.choice(refs)}]"])
+                sql_from += f" cross join unnest({arr}) as {ualias}({ucol})"
+                refs.append(f"{ualias}.{ucol}")
+                continue
             jsql, jalias, jcols = self.source(depth)
             jrefs = [f"{jalias}.{c}" for c in jcols]
             kind = rng.choice(["join", "join", "left join", "left join", "right join", "full join", "cross join", ","])
-            single = False
             if kind in ("cross join", ","):
+                commas = commas or kind == ","
                 sql_from += f" {kind} {jsql}" if kind != "," else f", {jsql}"
                 refs += jrefs
                 continue
+            if rng.random() < 0.07:
+                # the right side is itself a parenthesised join
+                nsql, nalias, ncols = self.source(depth)
+                nrefs = [f"{nalias}.{c}" for c in ncols]
+                nkind = rng.choice(["join", "left join", "full join"])
+                jsql = f"({jsql} {nkind} {nsql} on {rng.choice(jrefs)} = {rng.choice(nrefs)})"
+                jrefs += nrefs
             conds = []
             for _ in range(rng.choice([1, 1, 1, 2])):
                 op = "=" if rng.random() < 0.9 else "is not distinct from"
@@ -234,6 +250,8 @@ class QueryGen:
                 conds.append(f"{rng.choice(refs)} > {rng.choice(jrefs)}")
             sql_from += f" {kind} {jsql} on " + " and ".join(conds)
             refs += jrefs
+        if not single and not commas and rng.random() < 0.08:
+            sql_from = f"from ({sql_from[5:]})"
         where = ""
         if rng.random() < 0.45:
             where = " where " + " and ".join(self.predicate(refs) for _ in range(rng.choice([1, 1, 2])))
@@ -275,6 +293,12 @@ class QueryGen:
             style = rng.random()
             if style < 0.15 and shown == gexprs and items[: len(shown)] == shown:
                 gby = ", ".join(str(i + 1) for i in range(len(shown)))
+            elif any(" is " in g for g in gexprs):
+                gby = ", ".join(gexprs)  # sqlglot cannot parse IS [NOT] NULL inside ROLLUP (...)
+            elif style < 0.25:
+                gby = rng.choice(["rollup", "cube"]) + " (" + ", ".join(gexprs) + ")"
+            elif style < 0.3:
+                gby = "grouping sets (" + ", ".join(f"({g})" for g in gexprs) + rng.choice(["", ", ()"]) + ")"
             else:
                 gby = ", ".join(gexprs)
             sql = f"select {', '.join(f'{e} as {x}' for e, x in zip(items, o))} {sql_from}{where} group by {gby}{having}"
@@ -303,8 +327,20 @@ class QueryGen:
         # plain / distinct
         n = width or rng.randint(1, 5)
         items = [rng.choice(refs) if rng.random() < 0.7 else self.expr(refs) for _ in range(n)]
+        if rng.random() < 0.12:
+            # an aggregate over a window does not collapse the rows
+            part = f"partition by {rng.choice(refs)}" if rng.random() < 0.6 else ""
+            fn = rng.choice(["count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})", "row_number()"])
+            if fn == "row_number()":
+                part = (part + " " if part else "") + f"order by {rng.choice(refs)}"
+            items[rng.randrange(n)] = f"{fn} over ({part})"
+        if rng.random() < 0.06:
+            # a set-returning function in the SELECT list repeats the row
+            items[rng.randrange(n)] = rng.choice(["unnest([1, 2, 2])", f"unnest([{rng.choice(refs)}, {rng.choice(refs)}])"])
         o = outs(n)
         proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o))
+        if mode == "plain" and rng.random() < 0.05:
+            return f"{sql_from} select {proj}{where}", o  # DuckDB's FROM-first form
         sql = f"select {'distinct ' if mode == 'distinct' else ''}{proj} {sql_from}{where}"
         return self._tail(sql), o
 

@@ -65,6 +65,18 @@ CARD_LABEL = {
 
 @dataclass
 class JoinInfo:
+    """One join and what is known about it.
+
+    ``left_unique`` / ``right_unique`` say whether that side is unique on the
+    join key (``True``: proven, so no row of the *other* side can match two of
+    its rows; ``False``: not unique as far as the declared keys tell;
+    ``None``: nothing is known about the side).
+
+    ``cardinality`` is read from the side whose rows the join keeps: left to
+    right, except for a RIGHT JOIN, which is read right to left.  So
+    ``many_to_one`` always means "the kept side's rows are not repeated".
+    """
+
     kind: str
     cardinality: str
     left: str
@@ -233,6 +245,8 @@ class _Scope:
         self.merged: dict[str, str] = {}
         self.hidden: set[str] = set()  # right-hand USING columns omitted from *
         self.grouped = False
+        self.subtotals = False  # GROUP BY ROLLUP / CUBE / GROUPING SETS
+        self.exploded = False  # a set-returning function in the SELECT list
         self.group_terms: frozenset = frozenset()
         self.registered: set[str] = set()
         self.term_fds: dict[str, list[FD]] = {}
@@ -274,8 +288,21 @@ _HASH_FUNCS = {
 _NONDET_FUNCS = {
     "RAND", "RANDOM", "UUID", "UUID_STRING", "GEN_RANDOM_UUID", "NEWID", "GENERATE_UUID", "RANDSTR",
     "UNIFORM", "NORMAL", "SEQ1", "SEQ2", "SEQ4", "SEQ8", "NEXTVAL", "RANDN", "UUID4", "UUID7",
+    # not functions of the grouping columns' values: they tell subtotal rows apart
+    "GROUPING", "GROUPING_ID",
 }  # fmt: skip
 _SET_RETURNING = (exp.Unnest, exp.Explode, exp.Posexplode, exp.GenerateSeries, exp.ExplodingGenerateSeries, exp.Anonymous)
+#: functions that return several rows when written in a SELECT list (PostgreSQL, Spark, DuckDB's UNNEST)
+_SRF_TYPES = tuple(
+    t for t in (getattr(exp, n, None) for n in ("Unnest", "Explode", "Posexplode", "ExplodingGenerateSeries", "Inline"))
+    if t is not None
+)  # fmt: skip
+_SRF_NAMES = {
+    "UNNEST", "EXPLODE", "EXPLODE_OUTER", "POSEXPLODE", "POSEXPLODE_OUTER", "INLINE", "INLINE_OUTER", "STACK",
+    "JSON_ARRAY_ELEMENTS", "JSON_ARRAY_ELEMENTS_TEXT", "JSONB_ARRAY_ELEMENTS", "JSONB_ARRAY_ELEMENTS_TEXT",
+    "JSON_EACH", "JSON_EACH_TEXT", "JSONB_EACH", "JSONB_EACH_TEXT", "JSON_OBJECT_KEYS", "JSONB_OBJECT_KEYS",
+    "REGEXP_SPLIT_TO_TABLE", "STRING_TO_TABLE", "GENERATE_SUBSCRIPTS", "REGEXP_MATCHES", "JSONB_PATH_QUERY",
+}  # fmt: skip
 _LOSSY_TYPES = {"DATE", "TIME", "BOOLEAN", "TIMETZ", "DATE32"}
 _RANKS = (exp.Rank, exp.DenseRank)
 
@@ -569,14 +596,18 @@ class Analyzer:
             scope = _Scope(parent)
             self._prescan(sel, scope)
             from_ = _arg(sel, "from")
+            joins = list(sel.args.get("joins") or [])
             if from_ is not None:
-                src = self._source(from_.this, scope)
+                # ``FROM (a JOIN b ON ...) JOIN c`` and DuckDB's FROM-first form keep joins on the FROM item
+                head, nested = _flatten_from(from_.this)
+                src = self._source(head, scope)
                 self._add_source(scope, src)
                 scope.props = _prefixed(src)
+                joins = nested + joins
             elif not any(n for e in sel.expressions for n in e.find_all(*_SET_RETURNING)):
                 # no FROM clause: exactly one row
                 scope.props = Props((Key(frozenset(), True, frozenset(["no FROM"])),))
-            self._joins(scope, sel.args.get("joins") or [], sel, sinfo)
+            self._joins(scope, joins, sel, sinfo)
             for lat in sel.args.get("laterals") or []:
                 self._lateral_view(scope, lat, sinfo)
             where = sel.args.get("where")
@@ -620,8 +651,9 @@ class Analyzer:
     def _prescan(self, sel: exp.Select, scope: _Scope) -> None:
         for e in sel.expressions:
             for c in _columns(e):
-                if not c.table:
-                    scope.input_names.add(norm(c.name))
+                # ``t.x`` in the select list shows that a column named x exists, even when the
+                # columns of t are unknown; like a bare ``x`` it takes precedence over an alias x
+                scope.input_names.add(norm(c.name))
 
     # ----------------------------------------------------------------- sources
     def _add_source(self, scope: _Scope, src: _Source) -> None:
@@ -777,8 +809,9 @@ class Analyzer:
         if len(opens) == 1:
             opens[0].cols[name] = None
             return self._col_info(scope, f"{opens[0].alias}.{name}")
-        if alias_expr is not None and name not in scope.expanding:
-            return self._expand_alias(scope, name, alias_expr)
+        # With several relations whose columns are not all known, the name may be a column of
+        # any of them, and a real column takes precedence over a SELECT alias of the same
+        # name: the reference stays unresolved rather than being guessed to be the alias.
         p = scope.parent
         while p is not None:
             hits = [s for s in p.sources.values() if name in s.cols]
@@ -889,6 +922,13 @@ class Analyzer:
 
         def term() -> str | None:
             return self._canon(scope, e) if need_term else None
+
+        if isinstance(e, _SRF_TYPES) or (isinstance(e, exp.Func) and _func_name(e) in _SRF_NAMES):
+            # a set-returning function in an expression repeats the row once per element
+            kids = self._children(scope, e)
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            scope.exploded = True
+            return _EInfo(term(), deps, det=False)
 
         if isinstance(e, (exp.Cast, exp.TryCast)):
             inner = self._einfo(scope, e.this)
@@ -1077,6 +1117,14 @@ class Analyzer:
             return
         scope.registered.add(term)
         scope.term_deps[term] = info.deps - {term}
+        if scope.subtotals:
+            # Subtotal rows hold NULL in grouping columns *after* expressions over them were
+            # evaluated, so an expression is neither a function of the columns it reads nor
+            # NULL-free there.  Only "an aggregate that is never NULL" survives.
+            scope.term_fds[term] = []
+            if info.agg and info.null_free:
+                scope.props = scope.props.with_notnull([term])
+            return
         fds: list[FD] = []
         if info.agg:
             fds.append(FD(scope.group_terms, frozenset([term])))
@@ -1312,7 +1360,41 @@ class Analyzer:
             right_tables=sorted(set().union(*[s.tables for s in sub.sources.values()])),
         ))  # fmt: skip
 
+    def _nested_join(self, scope: _Scope, j: exp.Join, sinfo: SelectInfo) -> None:
+        """``a JOIN (b JOIN c ON ...) ON ...``: the right side is itself a join.
+
+        Its tables become visible, but nothing is claimed about the result:
+        re-associating the joins is only valid for inner joins, so the grain
+        is reported as unknown rather than guessed.
+        """
+        left_aliases = list(scope.sources)
+        lp = scope.props
+        head, nested = _flatten_from(j.this)
+        nodes = [head]
+        while nested:
+            n = nested.pop(0)
+            h, more = _flatten_from(n.this)
+            nodes.append(h)
+            nested = more + nested
+        srcs = [self._source(n, scope) for n in nodes]
+        for src in srcs:
+            self._add_source(scope, src)
+        scope.props = Props()
+        scope.epoch += 1
+        self._issue("nested-join", "a parenthesised join on the right side of a join: grain not inferred", j)
+        info = self._join_info(scope, j, sinfo, "inner", "unknown", left_aliases, srcs[0], [], None, None, lp, Props())
+        info.right = ", ".join(s.alias for s in srcs)
+        info.right_tables = sorted(set().union(*[s.tables for s in srcs]))
+        info.message = (
+            f"unknown-granularity join: the right side is a parenthesised join of ({info.right}); "
+            "its cardinality is not analysed"
+        )
+        sinfo.joins.append(info)
+
     def _join(self, scope: _Scope, j: exp.Join, sel: exp.Select, sinfo: SelectInfo) -> None:
+        if _flatten_from(j.this)[1]:
+            self._nested_join(scope, j, sinfo)
+            return
         side = (j.side or "").upper()
         kind = (j.kind or "").upper()
         method = (j.method or "").upper()
@@ -1501,17 +1583,28 @@ class Analyzer:
         lg = format_keys(_display_keys(lp.keys))
         rg = format_keys(_display_keys(rp.keys))
         on_txt = " AND ".join(f"{_show(a)} = {_show(b)}" for a, b in pairs)
-        r_on = ", ".join(_show(b) for _, b in pairs) or "(no equality)"
         rn = right.alias if right.alias == right.name or right.kind != "table" else f"{right.alias} ({right.name})"
+        # The label describes the join from the side whose rows are kept: the left side, except
+        # for a RIGHT JOIN.  "far" is the other side, the one that has to be unique for the
+        # join not to repeat rows.
+        if jtype == "right":
+            far, far_rows, far_on = f"the left side ({left})", "left", ", ".join(_show(a) for a, _ in pairs)
+            far_keys, far_grain, far_u, near_u = lp.keys, lg, lu, ru
+            near, near_row = f"the grain of {right.alias}", right.alias
+        else:
+            far, far_rows, far_on = rn, right.alias, ", ".join(_show(b) for _, b in pairs)
+            far_keys, far_grain, far_u, near_u = rp.keys, rg, ru, lu
+            near, near_row = "the left grain", "left"
+        far_on = far_on or "(no equality)"
         sev = "info"
         if card == "one_to_one":
             msg = f"one-to-one join: both sides are unique on the join key ({on_txt})"
         elif card == "many_to_one":
-            msg = f"many-to-one join: {rn} is unique on ({r_on}); the left grain is preserved"
+            msg = f"many-to-one join: {far} is unique on ({far_on}); {near} is preserved"
         elif card == "one_to_many":
             sev = "warning"
-            why = f"its grain is {rg}" if rp.keys else "its grain is unknown"
-            msg = f"fan-out join: {rn} is not unique on ({r_on}) ({why}); each left row can match several {right.alias} rows"
+            why = f"its grain is {far_grain}" if far_keys else "its grain is unknown"
+            msg = f"fan-out join: {far} is not unique on ({far_on}) ({why}); each {near_row} row can match several {far_rows} rows"
         elif card == "many_to_many":
             sev = "warning"
             msg = (
@@ -1534,10 +1627,10 @@ class Analyzer:
         else:
             sev = "warning"
             missing = []
-            if ru is None:
-                missing.append(right.alias)
-            if lu is None and ru is not True:
-                missing.append("the left side")
+            if far_u is None:
+                missing.append(right.alias if jtype != "right" else "the left side")
+            if near_u is None and far_u is not True:
+                missing.append("the left side" if jtype != "right" else right.alias)
             who = " and ".join(missing) or right.alias
             msg = (
                 f"unknown-granularity join: no known unique key for {who}, so the cardinality of joining on "
@@ -1603,6 +1696,16 @@ class Analyzer:
             scope.prefer_alias = False
         gset = frozenset(terms)
         self._double_counting(scope, sel, gset)
+        if not keyed:
+            # ROLLUP / CUBE / GROUPING SETS add subtotal rows in which grouping columns are NULL:
+            # no key, dependency, constant or NOT NULL fact of the input survives, and an
+            # aggregate is not determined by the grouping columns.
+            scope.props = Props()
+            scope.grouped = True
+            scope.subtotals = True
+            scope.epoch += 1
+            scope.group_terms = gset
+            return
         old = scope.props
         wild = [f"{a}.*" for a in scope.sources]
         fds = old.fds + tuple(old.keys_as_fds(wild))
@@ -1727,6 +1830,9 @@ class Analyzer:
             visible.append(term)
             final.append((name, term))
         props = props.with_fds(extra)
+        if scope.exploded:
+            # rows were repeated by a set-returning function: dependencies survive, keys do not
+            props = replace(props, keys=(), conds=())
         p = props.project(visible)
         mapping = {term: name for name, term in final}
         p = p.rename(mapping)
@@ -1742,6 +1848,27 @@ class Analyzer:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _flatten_from(node: exp.Expression) -> tuple[exp.Expression, list[exp.Join]]:
+    """Split a FROM item into its first relation and the joins nested on it.
+
+    sqlglot attaches the joins of ``(a JOIN b ON ...)`` and of DuckDB's
+    ``FROM a JOIN b SELECT ...`` to the table node instead of the SELECT.
+    """
+    joins: list[exp.Join] = []
+    while True:
+        joins = list(node.args.get("joins") or []) + joins
+        inner = node.this if isinstance(node, (exp.Subquery, exp.Paren)) else None
+        if (
+            inner is not None
+            and not node.alias
+            and isinstance(inner, (exp.Table, exp.Subquery, exp.Paren))
+            and not node.args.get("pivots")
+        ):
+            node = inner
+            continue
+        return node, joins
 
 
 def _is_comma(j: exp.Join) -> bool:
@@ -1793,9 +1920,31 @@ def _references(node: exp.Expression, name: str) -> bool:
 
 
 def _has_aggregate(e: exp.Expression) -> bool:
-    for n in e.walk(prune=lambda n: isinstance(n, (exp.Select, exp.SetOperation, exp.Window)) and n is not e):
+    """Does ``e`` aggregate the rows of its own query?
+
+    ``SUM(x) OVER (...)`` does not: the windowed function is not an
+    aggregation, though its arguments, partition and ordering may contain one
+    (``SUM(SUM(x)) OVER ()``).
+    """
+    stack = [e]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (exp.Select, exp.SetOperation)) and n is not e:
+            continue
+        if isinstance(n, exp.Window):
+            f = n.this
+            while isinstance(f, (exp.IgnoreNulls, exp.RespectNulls, exp.Filter, exp.WithinGroup)):
+                stack.extend(v for k, v in f.args.items() if k != "this" and isinstance(v, exp.Expression))
+                f = f.this
+            if isinstance(f, exp.Expression):
+                stack.extend(f.iter_expressions())
+            for k, v in n.args.items():
+                if k != "this":
+                    stack.extend(x for x in (v if isinstance(v, list) else [v]) if isinstance(x, exp.Expression))
+            continue
         if isinstance(n, exp.AggFunc):
             return True
+        stack.extend(n.iter_expressions())
     return False
 
 

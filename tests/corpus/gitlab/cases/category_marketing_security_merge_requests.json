@@ -1,0 +1,42 @@
+{
+ "catalog": {
+  "\"PROD\".legacy.category_marketing_site_merge_requests": {
+   "columns": [
+    "merge_request_state",
+    "merge_request_updated_at",
+    "merge_request_created_at",
+    "merge_request_last_edited_at",
+    "merge_request_merged_at",
+    "merge_request_iid",
+    "merge_request_path",
+    "merge_request_department_list"
+   ],
+   "keys": [
+    [
+     "merge_request_created_at",
+     "merge_request_iid",
+     "merge_request_last_edited_at",
+     "merge_request_merged_at",
+     "merge_request_path",
+     "merge_request_state",
+     "merge_request_updated_at"
+    ]
+   ],
+   "not_null": [
+    "merge_request_created_at",
+    "merge_request_department_list",
+    "merge_request_iid",
+    "merge_request_state",
+    "merge_request_updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "category_marketing_security_merge_requests",
+ "path": "models/legacy/marketing_site/xf/category_marketing_security_merge_requests.sql",
+ "sql": "\n\nWITH marketing_categories AS (\n\n    SELECT *\n    FROM \"PROD\".legacy.category_marketing_site_merge_requests\n\n), filtered_to_security AS (\n\n    SELECT *\n    FROM marketing_categories\n    WHERE ARRAY_CONTAINS('security'::VARIANT, merge_request_department_list)\n\n)\nSELECT *\nFROM filtered_to_security",
+ "why": [
+  "group-by"
+ ]
+}

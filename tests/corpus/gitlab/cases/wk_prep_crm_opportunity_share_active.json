@@ -1,0 +1,37 @@
+{
+ "catalog": {
+  "\"PREP\".sfdc.sfdc_opportunity_share_source": {
+   "columns": [
+    "opportunity_share_id",
+    "opportunity_id",
+    "user_or_group_id",
+    "opportunity_access_level",
+    "last_modified_by_id",
+    "last_modified_date",
+    "row_cause",
+    "is_deleted",
+    "sdc_batched_at",
+    "sdc_extracted_at",
+    "sdc_received_at",
+    "sdc_sequence",
+    "sdc_table_version"
+   ],
+   "keys": [
+    [
+     "opportunity_share_id"
+    ]
+   ],
+   "not_null": [
+    "opportunity_share_id"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "wk_prep_crm_opportunity_share_active",
+ "path": "models/workspaces/workspace_sales/restricted_safe/wk_prep_crm_opportunity_share_active.sql",
+ "sql": "\n\nWITH final AS (\n\nSELECT \n  opportunity_id,\n  user_or_group_id,\n  opportunity_access_level,\n  row_cause\n\nFROM \"PREP\".sfdc.sfdc_opportunity_share_source\nWHERE \n    is_deleted = false\n\n)\n\nSELECT * \nFROM final",
+ "why": [
+  "unknown-no-join"
+ ]
+}

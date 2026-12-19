@@ -1,0 +1,56 @@
+{
+ "catalog": {
+  "\"PREP\".greenhouse.greenhouse_opening_custom_fields_source": {
+   "columns": [
+    "opening_id",
+    "opening_custom_field",
+    "opening_custom_field_display_value",
+    "opening_custom_field_created_at",
+    "opening_custom_field_updated_at"
+   ],
+   "not_null": [
+    "opening_custom_field_created_at",
+    "opening_custom_field_updated_at",
+    "opening_id"
+   ],
+   "open": false
+  },
+  "\"PREP\".greenhouse.greenhouse_openings_source": {
+   "columns": [
+    "job_opening_id",
+    "job_id",
+    "opening_id",
+    "hired_application_id",
+    "opening_status",
+    "job_opened_at",
+    "job_closed_at",
+    "close_reason",
+    "job_opening_created_at",
+    "job_opening_updated_at",
+    "target_start_date"
+   ],
+   "not_null": [
+    "job_id",
+    "job_opened_at",
+    "job_opening_created_at",
+    "job_opening_updated_at"
+   ],
+   "open": false,
+   "unique": [
+    [
+     "hired_application_id"
+    ],
+    [
+     "job_opening_id"
+    ]
+   ]
+  }
+ },
+ "dialect": "snowflake",
+ "name": "greenhouse_opening_custom_fields",
+ "path": "models/legacy/greenhouse/xf/greenhouse_opening_custom_fields.sql",
+ "sql": "WITH greenhouse_openings AS (\n\n    SELECT *\n    FROM \"PREP\".greenhouse.greenhouse_openings_source\n\n), custom_fields AS (\n    \n    SELECT \n      opening_id, \n      \n  \n\n    FROM \"PREP\".greenhouse.greenhouse_opening_custom_fields_source\n    GROUP BY opening_id\n\n), final AS (\n\n    SELECT\n      custom_fields.opening_id              AS job_opening_id,\n      greenhouse_openings.job_id,\n      greenhouse_openings.opening_id,\n      custom_fields.type                    AS job_opening_type,\n      hiring_manager,\n      finance_id\n    FROM custom_fields\n    LEFT JOIN greenhouse_openings\n      ON custom_fields.opening_id = greenhouse_openings.job_opening_id\n\n)\n\nSELECT *\nFROM final",
+ "why": [
+  "join-one_to_one"
+ ]
+}

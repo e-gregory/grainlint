@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".sheetload.deleted_mrs": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "sheetload_deleted_mrs_source",
+ "path": "models/sources/sheetload/sheetload_deleted_mrs_source.sql",
+ "sql": "WITH source AS (\n\n\tSELECT *\n\tFROM \"RAW\".sheetload.deleted_mrs\n\n), renamed AS (\n\n    SELECT \n      deleted_merge_request_id::INTEGER AS deleted_merge_request_id\n    FROM source\n\n)\n\nSELECT * \nFROM renamed",
+ "why": [
+  "unknown-no-join"
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "catalog": {
+  "\"PREP\".gitlab_dotcom.gitlab_dotcom_ci_build_trace_chunks_dedupe_source": {
+   "columns": [
+    "build_id",
+    "_uploaded_at"
+   ],
+   "open": true,
+   "unique": [
+    [
+     "build_id"
+    ]
+   ]
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gitlab_dotcom_ci_build_trace_chunks_source",
+ "path": "models/sources/gitlab_dotcom/renamed/gitlab_dotcom_ci_build_trace_chunks_source.sql",
+ "sql": "WITH source AS (\n\n  SELECT *\n  FROM \"PREP\".gitlab_dotcom.gitlab_dotcom_ci_build_trace_chunks_dedupe_source\n\n), renamed AS (\n\n    SELECT\n      build_id::NUMBER     AS ci_build_id,\n      chunk_index::VARCHAR  AS chunk_index,\n      data_store::VARCHAR   AS data_store\n\n    FROM source\n\n)\n\n\nSELECT *\nFROM renamed",
+ "why": [
+  "assumption"
+ ]
+}

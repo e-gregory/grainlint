@@ -24,7 +24,8 @@ CASES = [
     (f"select c.customer_id, c.name, c.region, count(*) n {J} group by 1, 2, 3", "(customer_id)"),
     (f"select o.customer_id, c.name, count(*) n {J} group by 1, 2", "(customer_id)"),
     (f"select c.name, count(*) n {J} group by 1", "(name)"),
-    (f"select c.email, c.name, count(*) n {J} group by 1, 2", "(email, name)"),
+    # email is UNIQUE but nullable: it identifies the group wherever it is not NULL
+    (f"select c.email, c.name, count(*) n {J} group by 1, 2", "(email, name) | (email)?"),
     # GROUP BY ALL groups by every non-aggregate select item
     ("select customer_id, status, count(*) n from orders group by all", "(customer_id, status)"),
     # ROLLUP / CUBE / GROUPING SETS add subtotal rows: no key

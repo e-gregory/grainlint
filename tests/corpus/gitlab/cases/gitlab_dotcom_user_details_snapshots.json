@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".tap_postgres.gitlab_db_user_details": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gitlab_dotcom_user_details_snapshots",
+ "path": "snapshots/gitlab_dotcom/gitlab_dotcom_user_details_snapshots.sql",
+ "sql": "\n\n    \n\n    SELECT *, TO_TIMESTAMP_NTZ(CAST(_uploaded_at AS INT)) as uploaded_at\n    FROM \"RAW\".tap_postgres.gitlab_db_user_details\n    QUALIFY (ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY uploaded_at DESC) = 1)\n",
+ "why": [
+  "dedupe-row-number"
+ ]
+}

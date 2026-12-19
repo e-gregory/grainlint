@@ -1,0 +1,21 @@
+{
+ "catalog": {
+  "\"PREP\".netsuite.netsuite_departments_source": {
+   "columns": [
+    "department_id",
+    "parent_department_id",
+    "department_name",
+    "department_full_name",
+    "is_department_inactive"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "netsuite_departments_xf",
+ "path": "models/legacy/netsuite/xf/netsuite_departments_xf.sql",
+ "sql": "WITH base_departments AS (\n\n    SELECT *\n    FROM \"PREP\".netsuite.netsuite_departments_source\n\n), parent_department AS (\n\n    SELECT\n      a.department_id,\n      a.department_name,\n      a.department_full_name,\n      a.is_department_inactive,\n      CASE WHEN a.parent_department_id IS NOT NULL THEN a.parent_department_id\n           ELSE a.department_id\n      END                               AS parent_department_id,\n      CASE WHEN a.parent_department_id IS NOT NULL THEN b.department_name\n           ELSE a.department_name\n      END                               AS parent_department_name\n    FROM base_departments a\n    LEFT JOIN base_departments b\n      ON a.parent_department_id = b.department_id\n\n)\n\nSELECT *\nFROM parent_department",
+ "why": [
+  "join-unknown"
+ ]
+}

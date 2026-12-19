@@ -1,0 +1,154 @@
+{
+ "catalog": {
+  "\"PREP\".gitlab_dotcom.gitlab_dotcom_label_links_source": {
+   "columns": [
+    "label_link_id",
+    "label_id",
+    "target_id",
+    "target_type",
+    "label_link_created_at",
+    "label_link_updated_at",
+    "valid_from",
+    "valid_to",
+    "is_currently_valid"
+   ],
+   "keys": [
+    []
+   ],
+   "not_null": [
+    "is_currently_valid",
+    "label_link_id",
+    "valid_from"
+   ],
+   "open": false
+  },
+  "\"PROD\".common_prep.prep_labels": {
+   "columns": [
+    "dim_label_id",
+    "dim_project_id",
+    "ultimate_parent_namespace_id",
+    "dim_plan_id",
+    "dim_namespace_id",
+    "label_title",
+    "label_type",
+    "created_at",
+    "created_date_id",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "dim_label_id"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "created_date_id",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_label_id",
+    "dim_plan_id",
+    "model_created_date",
+    "model_updated_date",
+    "updated_by"
+   ],
+   "open": false
+  },
+  "\"PROD\".workspace_engineering.internal_issues_enhanced": {
+   "columns": [
+    "issue_id",
+    "issue_iid",
+    "author_id",
+    "is_created_by_bot",
+    "author_is_blocked_user",
+    "author_user_name",
+    "author_is_team_member",
+    "project_id",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "state",
+    "created_month",
+    "closed_month",
+    "days_to_close",
+    "issue_title",
+    "issue_description",
+    "milestone_id",
+    "milestone_title",
+    "milestone_description",
+    "milestone_start_date",
+    "milestone_due_date",
+    "weight",
+    "namespace_id",
+    "ultimate_parent_id",
+    "sprint_id",
+    "labels",
+    "masked_label_title",
+    "is_community_contribution",
+    "is_sus_impacting",
+    "is_corrective_action",
+    "priority_label",
+    "severity_label",
+    "group_label",
+    "section_label",
+    "stage_label",
+    "type_label",
+    "subtype_label",
+    "is_security",
+    "workflow_label",
+    "is_infradev",
+    "fedramp_vulnerability",
+    "visibility_level",
+    "project_path",
+    "full_group_path",
+    "url",
+    "is_part_of_product",
+    "milestone_recency",
+    "is_milestone_issue_reporting",
+    "issue_is_moved",
+    "issue_moved_at",
+    "epic_id",
+    "epic_title",
+    "epic_labels",
+    "epic_state",
+    "issue_assignee_user_name",
+    "is_customer_related",
+    "issue_type",
+    "due_date"
+   ],
+   "not_null": [
+    "author_is_blocked_user",
+    "author_is_team_member",
+    "created_at",
+    "fedramp_vulnerability",
+    "is_created_by_bot",
+    "is_infradev",
+    "is_milestone_issue_reporting",
+    "is_part_of_product",
+    "is_security",
+    "issue_id",
+    "issue_is_moved",
+    "priority_label",
+    "project_id",
+    "severity_label",
+    "state",
+    "subtype_label",
+    "ultimate_parent_id",
+    "updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "secops_label_history",
+ "path": "models/workspaces/workspace_engineering/secops_label_history.sql",
+ "sql": "WITH labels AS (\n\n    SELECT *\n    FROM \"PROD\".common_prep.prep_labels \n\n), label_links AS (\n\n    SELECT *\n    FROM \"PREP\".gitlab_dotcom.gitlab_dotcom_label_links_source \n\n), base_labels AS (\n\n    SELECT\n      label_links.target_id AS issue_id,\n      labels.label_title,\n      labels.label_type,\n      label_links.label_link_created_at AS label_added_at,\n      label_links.valid_to,\n      label_links.is_currently_valid\n    FROM labels\n    LEFT JOIN label_links\n      ON labels.dim_label_id = label_links.label_id\n      AND label_links.target_type = 'Issue'\n    JOIN \"PROD\".workspace_engineering.internal_issues_enhanced AS issue ON label_links.target_id = issue.issue_id AND issue.ultimate_parent_id = 52999839 -- SIRT namespace\n    WHERE label_links.target_id IS NOT NULL\n\n)\nSELECT *\nFROM base_labels",
+ "why": [
+  "join-one_to_one",
+  "join-unknown"
+ ]
+}

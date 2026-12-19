@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".gitlab_data_yaml.categories": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "categories_yaml_acquisitions_source",
+ "path": "models/sources/gitlab_data_yaml/categories_yaml_acquisitions_source.sql",
+ "sql": "WITH source AS (\n\n    SELECT *,\n      RANK() OVER (PARTITION BY DATE_TRUNC('day', uploaded_at) ORDER BY uploaded_at DESC) AS rank\n    FROM \"RAW\".gitlab_data_yaml.categories\n    ORDER BY uploaded_at DESC\n\n), split_acquisition_info AS (\n\n    SELECT \n      category.value['name']::VARCHAR  \t    AS category_name,\n\t  category.value['stage']::VARCHAR \t    AS category_stage,\n      acquisition.value::VARIANT            AS acquisition_object,\n\t  acquisition.key::VARCHAR         \t    AS acquisition_key,\n      acquisition_info.value                AS info_object,\n\t  acquisition_info.key                  AS info_key,\n\t  DATE_TRUNC('day', uploaded_at)::DATE  AS snapshot_date,\n\t  rank\n\tFROM source,\n\tLATERAL FLATTEN(INPUT => parse_json(jsontext), OUTER => TRUE) category,\n    LATERAL FLATTEN(INPUT => parse_json(category.value), OUTER => TRUE) acquisition,\n    TABLE(FLATTEN(input => acquisition.value, RECURSIVE => TRUE))  acquisition_info\n    WHERE acquisition.key ILIKE 'acquisition_%'\n      AND acquisition_info.key in ('name', 'start_date', 'end_date')\n\n), info_combined AS (\n\n  -- Combine back the list of objects about each acquisition into a single object\n  SELECT\n    category_name,\n    category_stage,\n    rank,\n    snapshot_date,\n    acquisition_key,\n    OBJECT_AGG(info_key, info_object) acquisition_info\n  FROM split_acquisition_info\n  group by 1,2,3,4,5\n  \n), info_parsed AS (\n\n  -- Parse the object about each acquisition\n  SELECT\n    category_name,\n    category_stage,\n    rank,\n    snapshot_date,\n    acquisition_key,\n    acquisition_info['name']::VARCHAR    AS acquisition_name,\n    acquisition_info['start_date']::DATE AS acquisition_start_date,\n    acquisition_info['end_date']::DATE   AS acquisition_end_date\n  FROM info_combined\n\n)\n\nSELECT *\nFROM info_parsed",
+ "why": [
+  "join-cross"
+ ]
+}

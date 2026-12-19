@@ -64,25 +64,25 @@
     "grain_known": 2369,
     "unique_tests": 1252,
     "unique_tests_proven": 517,
-    "unique_tests_proven_without_assumptions": 216,
+    "unique_tests_proven_without_assumptions": 215,
     "unique_tests_implied_by_sibling": 21,
     "unique_tests_restating_unique_key": 48,
     "unique_tests_wider_than_needed": 7,
     "joins": 5043,
     "join_cardinality": {
      "cross": 60,
-     "one_to_one": 448,
+     "one_to_one": 449,
      "unknown": 789,
      "one_to_many": 416,
      "many_to_one": 2416,
-     "many_to_many": 615,
+     "many_to_many": 613,
      "explode": 261,
      "anti": 29,
-     "range": 9
+     "range": 10
     },
     "declared_checked": 442,
     "declared_issues": 90,
-    "seconds": 49.34
+    "seconds": 51.92
    },
    "source": "GitLab Data Team dbt project (public fork gitlab.com/laplaudjose/analytics @ 0e2cd0fc)",
    "license": "MIT",

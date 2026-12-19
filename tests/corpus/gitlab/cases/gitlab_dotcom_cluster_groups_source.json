@@ -1,0 +1,23 @@
+{
+ "catalog": {
+  "\"PREP\".gitlab_dotcom.gitlab_dotcom_cluster_groups_dedupe_source": {
+   "columns": [
+    "id",
+    "_uploaded_at"
+   ],
+   "open": true,
+   "unique": [
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gitlab_dotcom_cluster_groups_source",
+ "path": "models/sources/gitlab_dotcom/renamed/gitlab_dotcom_cluster_groups_source.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"PREP\".gitlab_dotcom.gitlab_dotcom_cluster_groups_dedupe_source\n      \n)\n\n, renamed AS (\n  \n    SELECT\n    \n      id::NUMBER           AS cluster_group_id,\n      cluster_id::NUMBER   AS cluster_id,\n      group_id::NUMBER     AS group_id\n\n    FROM source\n  \n)\n\nSELECT * \nFROM renamed",
+ "why": [
+  "redundant-unique-test"
+ ]
+}

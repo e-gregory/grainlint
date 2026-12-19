@@ -30,6 +30,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# the long fuzz run and the dbt build are opt-in: pytest -m slow, or pytest -m "slow or not slow" for everything
+addopts = "-m 'not slow'"
 markers = [
   "slow: long-running fuzz / end-to-end tests",
   "dbt: needs dbt-core + dbt-duckdb installed",

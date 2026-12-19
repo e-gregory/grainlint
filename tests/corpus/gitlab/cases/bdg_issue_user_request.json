@@ -1,0 +1,96 @@
+{
+ "catalog": {
+  "\"PROD\".common_prep.prep_issue_user_request": {
+   "columns": [
+    "issue_id",
+    "dim_issue_sk",
+    "link_type",
+    "dim_crm_opportunity_id",
+    "dim_crm_account_id",
+    "dim_ticket_id",
+    "request_priority",
+    "is_request_priority_empty",
+    "link_last_updated_at",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "dim_crm_account_id",
+     "dim_crm_opportunity_id",
+     "dim_ticket_id",
+     "issue_id"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_crm_account_id",
+    "dim_crm_opportunity_id",
+    "dim_issue_sk",
+    "dim_ticket_id",
+    "is_request_priority_empty",
+    "issue_id",
+    "link_last_updated_at",
+    "model_created_date",
+    "model_updated_date",
+    "request_priority",
+    "updated_by"
+   ],
+   "open": false
+  },
+  "\"PROD\".common_prep.prep_issue_user_request_collaboration_project": {
+   "columns": [
+    "issue_id",
+    "dim_issue_sk",
+    "dim_crm_account_id",
+    "dim_collaboration_project_id",
+    "dim_original_issue_project_id",
+    "gitlab_customer_success_project",
+    "original_issue_internal_id",
+    "link_last_updated_at",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "dim_crm_account_id",
+     "dim_issue_sk"
+    ],
+    [
+     "dim_crm_account_id",
+     "issue_id"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_crm_account_id",
+    "dim_issue_sk",
+    "gitlab_customer_success_project",
+    "issue_id",
+    "model_created_date",
+    "model_updated_date",
+    "updated_by"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "bdg_issue_user_request",
+ "path": "models/common/bridge/bdg_issue_user_request.sql",
+ "sql": "\n\nWITH prep_issue_user_request AS (\n\n    SELECT *\n    FROM \"PROD\".common_prep.prep_issue_user_request\n\n), prep_issue_user_request_collaboration_project AS (\n\n    SELECT *\n    FROM \"PROD\".common_prep.prep_issue_user_request_collaboration_project\n\n), issue_request_collaboration_projects_filtered AS (\n\n    -- Issue request that are in the collaboration projects but are not in the Gitlab-org issue descriptions or notes\n\n    SELECT prep_issue_user_request_collaboration_project.*\n    FROM prep_issue_user_request_collaboration_project\n    LEFT JOIN prep_issue_user_request\n      ON prep_issue_user_request.issue_id = prep_issue_user_request_collaboration_project.issue_id\n      AND prep_issue_user_request.dim_crm_account_id = prep_issue_user_request_collaboration_project.dim_crm_account_id\n    WHERE prep_issue_user_request.issue_id IS NULL\n\n), unioned AS (\n\n    SELECT\n      issue_id,\n      dim_issue_sk,\n      link_type,\n      dim_crm_opportunity_id,\n      dim_crm_account_id,\n      dim_ticket_id,\n      request_priority,\n      is_request_priority_empty,\n      FALSE                 AS is_user_request_only_in_collaboration_project,\n      link_last_updated_at\n    FROM prep_issue_user_request\n\n    UNION\n\n    SELECT\n      issue_id,\n      dim_issue_sk,\n      'Account'             AS link_type,\n      MD5(-1)               AS dim_crm_opportunity_id,\n      dim_crm_account_id,\n      -1                    AS dim_ticket_id,\n      1::NUMBER             AS request_priority,\n      TRUE                  AS is_request_priority_empty,\n      TRUE                  AS is_user_request_only_in_collaboration_project,\n      link_last_updated_at\n    FROM issue_request_collaboration_projects_filtered\n\n)\n\nSELECT\n      *,\n      '@jpeguero'::VARCHAR       AS created_by,\n      '@michellecooper'::VARCHAR       AS updated_by,\n      '2021-10-12'::DATE        AS model_created_date,\n      '2023-09-29'::DATE        AS model_updated_date,\n      CURRENT_TIMESTAMP()               AS dbt_updated_at,\n\n    \n\n        \n\n            CURRENT_TIMESTAMP()               AS dbt_created_at\n\n        \n    \n\n    FROM unioned",
+ "why": [
+  "join-anti"
+ ]
+}

@@ -27,6 +27,9 @@ class SqlError(Exception):
         self.col = col
 
 
+_TOO_DEEP = "query is nested too deeply to analyse"
+
+
 def _stamp(node, tok) -> None:
     if node is None or tok is None:
         return
@@ -75,11 +78,13 @@ def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
             desc = e.errors[0].get("description")
             if desc:
                 msg = f"{_tidy(desc)} (line {line}, col {col})" if line else _tidy(desc)
+        if "recursion depth" in msg.lower():
+            msg = _TOO_DEEP
         raise SqlError(msg, line, col) from e
     except TokenError as e:
         raise SqlError(str(e).split("\n")[0]) from e
     except RecursionError as e:  # pathological nesting
-        raise SqlError("query is nested too deeply to analyse") from e
+        raise SqlError(_TOO_DEEP) from e
     out = [t for t in trees if t is not None]
     for t in out:
         _fill_positions(t)

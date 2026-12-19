@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"ZUORA_SNOW_USW2_PROD_001_ZUORA_INHEVIE\".zuora_inhevie.revenuecalendar": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "zuora_revenue_share_calendar_snapshots",
+ "path": "snapshots/zuora_revenue_share/zuora_revenue_share_calendar_snapshots.sql",
+ "sql": "\n\n    \n    \n    SELECT * \n    FROM \"ZUORA_SNOW_USW2_PROD_001_ZUORA_INHEVIE\".zuora_inhevie.revenuecalendar\n    QUALIFY ROW_NUMBER() OVER (PARTITION BY accountingperiodid ORDER BY incrementalrefreshdate DESC) = 1\n",
+ "why": [
+  "dedupe-row-number"
+ ]
+}

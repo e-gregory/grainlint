@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".qualtrics.nps_survey_responses": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "qualtrics_nps_survey_responses",
+ "path": "models/sources/qualtrics/qualtrics_nps_survey_responses.sql",
+ "sql": "\n\nWITH source AS (\n\n    SELECT *\n    FROM \"RAW\".qualtrics.nps_survey_responses\n\n), parsed AS (\n\n    SELECT \n      d.value as data_by_row,\n      uploaded_at\n    FROM source,\n    LATERAL FLATTEN(INPUT => parse_json(jsontext['responses']), outer => true) d\n\n), response_parsed AS (\n\n    SELECT \n      data_by_row['responseId']::VARCHAR  AS response_id,\n      data_by_row['values']::VARIANT      AS response_values\n    FROM parsed\n    QUALIFY ROW_NUMBER() OVER (PARTITION BY response_id ORDER BY uploaded_at DESC) = 1\n\n)\nSELECT * \nFROM response_parsed",
+ "why": [
+  "join-explode"
+ ]
+}
