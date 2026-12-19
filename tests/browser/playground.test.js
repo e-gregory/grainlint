@@ -271,6 +271,36 @@ test("a reload restores the query that was being edited", async () => {
   await context.close();
 });
 
+test("everything is loaded from the page's own origin, as plain web file types", async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const page = await context.newPage();
+  const requests = [];
+  page.on("request", (r) => requests.push(r.url()));
+  await page.goto(URL_);
+  await ready(page);
+  await settled(page);
+  const origin = new URL(URL_).origin;
+  const outside = requests.filter((u) => !u.startsWith(origin) && !u.startsWith("blob:") && !u.startsWith("data:") && !/^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(u));
+  assert.deepEqual(outside, []);
+  const served = /\.(html|css|js|json|wasm|ttf|gz)$/;
+  const odd = requests.filter((u) => u.startsWith(origin) && new URL(u).pathname !== "/" && !served.test(new URL(u).pathname));
+  assert.deepEqual(odd, []);
+  assert.ok(requests.some((u) => u.endsWith("vendor/pyodide/python_stdlib.json")));
+  await context.close();
+});
+
+test("a failed analyzer start is reported, and the lineage view still works", async () => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  await context.route("**/vendor/pyodide/**", (route) => route.abort());
+  const page = await context.newPage();
+  await page.goto(URL_);
+  await page.waitForSelector('#engine-status[data-state="error"]', { timeout: 60_000 });
+  assert.match(await page.textContent("#engine-text"), /Analyzer failed to start: could not load Pyodide/);
+  await page.click("#tab-lineage");
+  await page.waitForSelector("#graph .node");
+  await context.close();
+});
+
 test("no console errors or failed requests in any of the above", () => {
   assert.deepEqual(problems, []);
 });

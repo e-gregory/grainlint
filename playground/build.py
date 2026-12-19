@@ -1,24 +1,24 @@
 #!/usr/bin/env python
 """Build steps for the browser playground.
 
-    python playground/build.py vendor            # Monaco, Pyodide, dagre + the Python wheels -> playground/vendor/
-    python playground/build.py wheel             # after changing grainlint: refresh its wheel in vendor/
+    python playground/build.py vendor            # Monaco, Pyodide, dagre + the Python packages -> playground/vendor/
+    python playground/build.py python            # after changing grainlint: refresh its sources in vendor/
     python playground/build.py data --name shop --manifest path/to/manifest.json --title "Shop (demo)"
     python playground/build.py dist --out DIR    # a self-contained copy of the site (what gets published)
     python playground/build.py serve             # http://localhost:8765
 
 ``vendor`` needs ``npm install`` to have been run in this directory, and network
-access to PyPI for the pure-Python sqlglot wheel.  Nothing is bundled or
+access to PyPI for the pure-Python sqlglot wheel.  Everything the page loads is
+a plain web file type (js, css, json, wasm, ttf) served from its own origin, so
+the site also works on hosts with a strict content security policy.  Nothing is bundled or
 minified: the site is plain files served as they are.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import functools
 import gzip
-import hashlib
 import http.server
 import json
 import os
@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -34,7 +35,7 @@ ROOT = HERE.parent
 VENDOR = HERE / "vendor"
 DATA = HERE / "data"
 
-PYODIDE_FILES = ["pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"]
+PYODIDE_FILES = ["pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "pyodide-lock.json"]
 #: Monaco's min build, without the language services (TypeScript, JSON, CSS, HTML) the playground never loads
 MONACO_KEEP_LANGUAGES = {"sql", "mysql", "pgsql", "redshift"}
 
@@ -62,63 +63,67 @@ def cmd_vendor(args: argparse.Namespace) -> None:
         return []
 
     shutil.copytree(src, dst, ignore=ignore)
-    shutil.copy(nm / "monaco-editor" / "LICENSE", VENDOR / "monaco" / "LICENSE")
+    shutil.copy(nm / "monaco-editor" / "LICENSE", VENDOR / "monaco" / "LICENSE.txt")
     # --- Pyodide
     (VENDOR / "pyodide").mkdir(parents=True)
     for f in PYODIDE_FILES:
         shutil.copy(_need(nm / "pyodide" / f), VENDOR / "pyodide" / f)
+    # Python's standard library ships as a zip of source files. Hosts that serve only web file types
+    # cannot serve a zip, so it is stored as JSON ({path: source}) and zipped again in the worker.
+    with zipfile.ZipFile(_need(nm / "pyodide" / "python_stdlib.zip")) as z:
+        stdlib = {i.filename: z.read(i).decode("utf-8") for i in z.infolist() if not i.is_dir()}
+    (VENDOR / "pyodide" / "python_stdlib.json").write_text(json.dumps({"files": stdlib}, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
     # --- dagre
     (VENDOR / "dagre").mkdir()
     shutil.copy(_need(nm / "@dagrejs" / "dagre" / "dist" / "dagre.min.js"), VENDOR / "dagre" / "dagre.min.js")
-    shutil.copy(nm / "@dagrejs" / "dagre" / "LICENSE", VENDOR / "dagre" / "LICENSE")
-    # --- wheels: sqlglot (pure Python) and grainlint itself
-    wheels = VENDOR / "wheels"
-    wheels.mkdir()
-    pip = [sys.executable, "-m", "pip"]
+    shutil.copy(nm / "@dagrejs" / "dagre" / "LICENSE", VENDOR / "dagre" / "LICENSE.txt")
+    # --- Python: sqlglot (from its pure-Python wheel) and grainlint, as JSON bundles of source files
+    (VENDOR / "python").mkdir()
     import sqlglot
 
-    subprocess.run(
-        [*pip, "download", f"sqlglot=={sqlglot.__version__}", "--no-deps", "--only-binary=:all:", "--platform", "any",
-         "--implementation", "py", "--abi", "none", "--python-version", "313", "-d", str(wheels), "-q"],
-        check=True,
-    )  # fmt: skip
-    _grainlint_wheel()
-    names = json.loads((wheels / "wheels.json").read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "download", f"sqlglot=={sqlglot.__version__}", "--no-deps", "--only-binary=:all:",
+             "--platform", "any", "--implementation", "py", "--abi", "none", "--python-version", "313", "-d", tmp, "-q"],
+            check=True,
+        )  # fmt: skip
+        (whl,) = Path(tmp).glob("sqlglot-*.whl")
+        with zipfile.ZipFile(whl) as z:
+            files = {n: z.read(n).decode("utf-8") for n in sorted(z.namelist()) if n.endswith(".py")}
+            licence = next((z.read(n).decode("utf-8") for n in z.namelist() if n.endswith("LICENSE")), "")
+    _bundle("sqlglot", sqlglot.__version__, files)
+    (VENDOR / "python" / "sqlglot-LICENSE.txt").write_text(licence)
+    names = _grainlint_bundle()
     files = sum(1 for p in VENDOR.rglob("*") if p.is_file())
     size = sum(p.stat().st_size for p in VENDOR.rglob("*") if p.is_file())
-    print(f"vendor: {files} files, {size / 1e6:.1f} MB; wheels: {', '.join(names)}")
+    print(f"vendor: {files} files, {size / 1e6:.1f} MB; python: {', '.join(names)}")
 
 
-def _grainlint_wheel() -> list[str]:
-    """(Re)build the grainlint wheel from this checkout into vendor/wheels and rewrite wheels.json."""
-    wheels = VENDOR / "wheels"
-    for old in wheels.glob("grainlint-*.whl"):
-        old.unlink()
-    # A pure-Python wheel is a zip of the package plus three metadata files: write it directly,
-    # so this step needs no build backend and gives the same bytes for the same sources.
+def _bundle(name: str, version: str, files: dict[str, str]) -> None:
+    """One package as ``{name, version, files: {path: source}}``; the worker writes the files into site-packages.
+
+    (Wheels would be smaller, but static hosts that only serve web file types cannot serve them.)
+    """
+    out = VENDOR / "python"
+    (out / f"{name}.json").write_text(json.dumps({"name": name, "version": version, "files": files}, separators=(",", ":")))
+    present = [n for n in ("sqlglot", "grainlint") if (out / f"{n}.json").exists()]
+    (out / "index.json").write_text(json.dumps([f"{n}.json" for n in present]))
+
+
+def _grainlint_bundle() -> list[str]:
+    """(Re)write vendor/python/grainlint.json from this checkout."""
     pkg = ROOT / "src" / "grainlint"
     version = re.search(r'__version__ = "([^"]+)"', (pkg / "__init__.py").read_text()).group(1)
-    info = f"grainlint-{version}.dist-info"
-    files = {f"grainlint/{p.relative_to(pkg).as_posix()}": p.read_bytes()
-             for p in sorted(pkg.rglob("*")) if p.is_file() and p.suffix in (".py", ".cfg", ".typed")}  # fmt: skip
-    files[f"{info}/METADATA"] = f"Metadata-Version: 2.1\nName: grainlint\nVersion: {version}\nRequires-Dist: sqlglot>=26\n".encode()
-    files[f"{info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: grainlint-playground\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-    record = "".join(f"{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode()},{len(data)}\n"
-                     for name, data in files.items())  # fmt: skip
-    files[f"{info}/RECORD"] = (record + f"{info}/RECORD,,\n").encode()
-    with zipfile.ZipFile(wheels / f"grainlint-{version}-py3-none-any.whl", "w", zipfile.ZIP_DEFLATED) as z:
-        for name, data in files.items():
-            z.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
-    names = sorted(p.name for p in wheels.glob("*.whl"))
-    names.sort(key=lambda n: not n.startswith("sqlglot"))
-    (wheels / "wheels.json").write_text(json.dumps(names))
-    return names
+    files = {f"grainlint/{p.relative_to(pkg).as_posix()}": p.read_text(encoding="utf-8")
+             for p in sorted(pkg.rglob("*")) if p.is_file() and p.suffix in (".py", ".cfg")}  # fmt: skip
+    _bundle("grainlint", version, files)
+    return json.loads((VENDOR / "python" / "index.json").read_text())
 
 
-def cmd_wheel(args: argparse.Namespace) -> None:
-    if not (VENDOR / "wheels").exists():
+def cmd_python(args: argparse.Namespace) -> None:
+    if not (VENDOR / "python").exists():
         sys.exit("run `python playground/build.py vendor` first")
-    print("wheels:", ", ".join(_grainlint_wheel()))
+    print("python:", ", ".join(_grainlint_bundle()))
 
 
 def _index() -> dict:
@@ -147,7 +152,7 @@ def cmd_data(args: argparse.Namespace) -> None:
 def cmd_dist(args: argparse.Namespace) -> None:
     """Copy the site to ``--out``. With ``--inflate`` the data files are plain ``.json`` (for hosts that refuse ``.gz``)."""
     out = Path(args.out).resolve()
-    if not (VENDOR / "wheels" / "wheels.json").exists():
+    if not (VENDOR / "python" / "index.json").exists():
         sys.exit("run `python playground/build.py vendor` first")
     if out.exists():
         shutil.rmtree(out)
@@ -172,7 +177,7 @@ def cmd_dist(args: argparse.Namespace) -> None:
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm", ".js": "text/javascript",
-                      ".mjs": "text/javascript", ".gz": "application/gzip", ".whl": "application/zip"}  # fmt: skip
+                      ".mjs": "text/javascript", ".gz": "application/gzip"}  # fmt: skip
 
     def end_headers(self) -> None:
         self.send_header("Cache-Control", "no-cache")
@@ -200,7 +205,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("vendor").set_defaults(fn=cmd_vendor)
-    sub.add_parser("wheel", help="rebuild only the grainlint wheel in vendor/").set_defaults(fn=cmd_wheel)
+    sub.add_parser("python", help="refresh only grainlint's sources in vendor/").set_defaults(fn=cmd_python)
     d = sub.add_parser("data")
     d.add_argument("--name", required=True, help="directory name under playground/data")
     d.add_argument("--manifest", required=True)

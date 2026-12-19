@@ -31,7 +31,7 @@ def _build_module():
 
 @pytest.fixture(scope="module")
 def site():
-    if not (PLAYGROUND / "vendor" / "wheels" / "wheels.json").exists():
+    if not (PLAYGROUND / "vendor" / "python" / "index.json").exists():
         pytest.skip("playground/vendor is not built (python playground/build.py vendor)")
     node = shutil.which("node")
     if not node:
@@ -39,8 +39,8 @@ def site():
     if subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode != 0:
         pytest.skip("Playwright is not installed for node")
     build = _build_module()
-    # the wheel in vendor/ must be this checkout's code, or the browser would test something else
-    subprocess.run([os.sys.executable, str(PLAYGROUND / "build.py"), "wheel"], check=True, capture_output=True)
+    # vendor/ must hold this checkout's code, or the browser would test something else
+    subprocess.run([os.sys.executable, str(PLAYGROUND / "build.py"), "python"], check=True, capture_output=True)
     httpd = build.serve(PLAYGROUND, port=0)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
