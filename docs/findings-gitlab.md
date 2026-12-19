@@ -26,8 +26,8 @@ something the SQL does not show, that is said.
 | joins | 5,043 |
 | … many-to-one (grain preserved) | 2,416 |
 | … one-to-one | 449 |
-| … fan-out (one-to-many 416, many-to-many 613, cross 60) | 1,089 |
-| … unknown granularity | 789 |
+| … fan-out (one-to-many 417, many-to-many 613, cross 60) | 1,090 |
+| … unknown granularity | 788 |
 | … row-expanding (flatten/unnest) 261, anti 29, range 10 | 300 |
 | `unique` tests | 1,252 |
 | … proven by static analysis | 517 (41%) |
@@ -35,23 +35,23 @@ something the SQL does not show, that is said.
 | … restating an incremental `unique_key` | 48 |
 | … with a `where` filter, not evaluated | 46 |
 | … not provable: the test is doing real work | 620 |
-| declared `unique_key`s checked | 442: 315 proven, 90 with a finding, 37 unknown |
+| declared `unique_key`s checked | 442: 315 proven, 91 with a finding, 36 unknown |
 
 ## 1. Unique tests the SQL already proves
 
 517 of the 1,252 `unique` tests cannot fail as long as the tests upstream of them pass.
 Skipping them changes nothing about what the project verifies.
 
-| how the test is proven | tests |
+| what the proof rests on | tests |
 |---|---|
-| the model deduplicates with `ROW_NUMBER() … = 1` on the tested columns | 346 |
-| the key is carried through from a tested upstream key by grain-preserving joins and projections | 120 |
-| the model is a `GROUP BY` on the tested columns | 34 |
-| `DISTINCT`, `UNION`, or a `UNION ALL` of disjoint literal rows | 17 |
+| a `ROW_NUMBER() … = 1` dedup, in the model or in an untested model upstream of it | 367 |
+| nothing but tested upstream keys, carried through grain-preserving joins and projections | 93 |
+| a `GROUP BY` | 41 |
+| `DISTINCT`, `UNION`, or a `UNION ALL` of disjoint literal rows | 16 |
 
 Many of these proofs pass through a surrogate key, and so through one of the four
 injectivity assumptions (a hash does not collide, a cast keeps values distinct, …). With every
-assumption switched off (`--strict`) 280 of the 517 are still proven. Separately, 198 of the
+assumption switched off (`--strict`) 280 of the 517 are still proven. Separately, 204 of the
 517 proofs pass through an incremental model somewhere upstream, and so rely on dbt's merge
 keeping `unique_key` unique across runs.
 
@@ -114,12 +114,12 @@ test on the declared key, which is then the only thing checking it; 18 have none
 again and not replaced. The model's `unique(page_view_id)` test has a `where` filter, so it
 only covers part of the table.
 
-**Not provable (57).** 28 of them have no `unique` test at all: the key the merge relies on
+**Not provable (58).** 29 of them have no `unique` test at all: the key the merge relies on
 is not checked by anything.
 
 ## 4. Fan-out joins and double counting
 
-1,089 joins are labelled as fan-outs. A fan-out is not a bug in itself: most are deliberate
+1,090 joins are labelled as fan-outs. A fan-out is not a bug in itself: most are deliberate
 (a date spine, a flattening, a bridge table) and are followed by a `GROUP BY` or a dedup.
 The rule that looks for damage is GL05: a `SUM` or `AVG` over a table whose rows were
 repeated by a join, in a query whose grouping does not undo the repetition.
@@ -176,7 +176,7 @@ So GL05's precision here is low when counted by finding and reasonable when coun
 to do: one probable bug, eleven models that lean on an untested key, five that need a
 suppression or a calendar-aware rule.
 
-**Unknown-granularity joins (789).** These join a table with no known key at all, mostly raw
+**Unknown-granularity joins (788).** These join a table with no known key at all, mostly raw
 sources and seeds without tests. `grainlint dbt --show unknown-joins` lists them; the tables
 that appear most often there are the cheapest places to add a `unique` test.
 
@@ -200,6 +200,29 @@ survive. The test is the only thing guarding this, so it is correctly kept. This
 first reported wrongly by grainlint (it trusted the alias); a metamorphic test on this corpus
 caught that, and the resolution rule was fixed.
 
+## A second, smaller check: Meltano's dbt packages
+
+To see the tool on SQL written by other people in another style, it was also run on four
+public dbt packages from Meltano (MIT): `gitlab.com/meltano/dbt-tap-salesforce`,
+`dbt-tap-gitlab`, `dbt-tap-stripe` and `dbt-tap-zuora`, 68 models in all (Postgres dialect).
+A fifth, `dbt-tap-zendesk`, does not parse with current dbt (two tests share a name).
+
+* All 68 models were analysed without an error.
+* These are staging packages over raw tables with few tests, so most grains are unknown, as
+  they should be: 18 of 68 models have a known grain and 15 of 43 joins are unknown.
+* `dbt-tap-zuora` has 8 `unique` tests, 2 of them provable: `zuora_subscription_xf(subscription_id)`
+  is a plain select from a tested model, and `zuora_accounts_receivables(invoice_id)` joins
+  invoices to accounts and twice to contacts, each on that table's tested key.
+* `dbt-tap-gitlab`'s `gitlab_stats_per_project` joins issue statistics grouped by project
+  *and milestone* to projects on `project_id` alone, which grainlint flags as a fan-out. Read
+  by hand, the model named "per project" has a row per project and milestone. Whether that
+  is intended is for its authors to say.
+
+Running these found two things in grainlint itself, both fixed: the idiom
+`a = b OR (a IS NULL AND b IS NULL)` was not read as a null-safe equality, which turned a
+unique join into a reported fan-out; and the list of facts behind a key kept by an outer
+join left out the facts that make the other side unique.
+
 ## Limits of this run
 
 * Static only. "Cannot fail" means "follows from the SQL and the upstream tests", under
@@ -211,4 +234,4 @@ caught that, and the resolution rule was fixed.
   analysis weaker there, not wrong.
 * The project is a fork at one commit and may differ from GitLab's current code.
 * GitHub-hosted projects (for example Mattermost's data warehouse) could not be fetched from
-  the build environment, so this is the only real project in the report.
+  the build environment, so the report covers GitLab's project and Meltano's packages only.

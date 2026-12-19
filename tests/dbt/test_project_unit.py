@@ -311,3 +311,22 @@ def test_to_dict_and_summary_shape():
     assert node["grain"] == "(order_id)" and node["tests"][0]["verdict"] == "proven"
     assert node["depends_on"] == ["seed.p.raw_orders"] and node["sql"]
     assert d["summary"]["unique_tests_proven"] == 1
+
+
+def test_model_order_does_not_depend_on_the_order_of_the_manifest():
+    """dbt writes nodes in an order that differs between machines; reports must not."""
+    m = base()
+    m.model("orders", 'select id as order_id, customer_id from "db"."main"."raw_orders"', deps=["raw_orders"])
+    m.model("items", 'select order_id, line_no from "db"."main"."raw_items"', deps=["raw_items"])
+    m.model("order_items", 'select o.order_id, i.line_no from "db"."main"."orders" o join "db"."main"."items" i using (order_id)',
+            deps=["items", "orders"])  # fmt: skip
+    names = [r.name for r in analyze_manifest(m.data).results.values()]  # seeds included
+    shuffled = dict(m.data, nodes=dict(reversed(list(m.data["nodes"].items()))))
+    for node in shuffled["nodes"].values():
+        deps = node.get("depends_on", {}).get("nodes")
+        if deps:
+            deps.reverse()
+    again = analyze_manifest(shuffled)
+    assert [r.name for r in again.results.values()] == names
+    assert names.index("order_items") > max(names.index("orders"), names.index("items"))
+    assert again.by_name("order_items").grain == "(line_no, order_id)"

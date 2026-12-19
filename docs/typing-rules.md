@@ -81,6 +81,7 @@ relation) and adds facts from each top-level `AND` conjunct:
 |---|---|
 | `c = <literal>` | `c` is constant and non-NULL |
 | `a = b` | `a → b`, `b → a`, both non-NULL |
+| `a IS NOT DISTINCT FROM b`, `EQUAL_NULL(a, b)`, `a = b OR (a IS NULL AND b IS NULL)` | `a → b`, `b → a`; nothing about NULL |
 | `c IS NOT NULL`, or any comparison that rejects NULL | `c ∈ N` |
 | `ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) = 1` | `P` is a strict key |
 | `rn = 1` where `rn` is such a row number from an inner query | the conditional fact fires: `P` is a key |

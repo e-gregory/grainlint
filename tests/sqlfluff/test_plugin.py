@@ -193,7 +193,8 @@ def test_manifest_can_be_used_directly(tmp_path):
     path.write_text(json.dumps(m.data))
     sql = "select o.order_id, c.total\nfrom {{ ref('orders') }} as o\nleft join {{ ref('per_customer') }} as c on o.customer_id = c.customer_id\n"
     r = lint(sql, grainlint_manifest=str(path))
-    assert [v.desc() for v in viol(r)] == ["Grain: (order_id)  [test:raw_orders(id)]"]
+    # the key survives the left join because per_customer is unique on customer_id: both facts are listed
+    assert [v.desc() for v in viol(r)] == ["Grain: (order_id)  [GROUP BY, test:raw_orders(id)]"]
     # fully qualified names (what the dbt templater produces) resolve too
     sql2 = 'select o.order_id from db.main.orders as o inner join db.main.raw_orders as r on o.order_id = r.id\n'
     r2 = lint(sql2, grainlint_manifest=str(path))

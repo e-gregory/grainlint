@@ -252,13 +252,17 @@ class Manifest:
         return self._sources.get((source_name, table_name))
 
     def order(self) -> list[Node]:
-        """Models, seeds and snapshots in dependency order (cycles broken arbitrarily)."""
+        """Models, seeds and snapshots in dependency order (cycles broken arbitrarily).
+
+        The order depends only on the node ids, not on the order in which dbt happened to
+        write them, so reports and lineage exports are the same on every machine.
+        """
         out: list[Node] = []
         state: dict[str, int] = {}
-        for root in self.nodes:
+        for root in sorted(self.nodes):
             if root in state or self.nodes[root].resource_type == "source":
                 continue
-            stack: list[tuple[str, Iterable[str]]] = [(root, iter(self.nodes[root].depends_on))]
+            stack: list[tuple[str, Iterable[str]]] = [(root, iter(sorted(self.nodes[root].depends_on)))]
             state[root] = 1
             while stack:
                 uid, it = stack[-1]
@@ -268,7 +272,7 @@ class Manifest:
                     if d is None or d.resource_type == "source" or dep in state:
                         continue
                     state[dep] = 1
-                    stack.append((dep, iter(d.depends_on)))
+                    stack.append((dep, iter(sorted(d.depends_on))))
                     advanced = True
                     break
                 if not advanced:

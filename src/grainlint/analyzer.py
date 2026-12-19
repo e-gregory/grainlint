@@ -329,6 +329,21 @@ def _conjuncts(e: exp.Expression | None) -> list[exp.Expression]:
     return [e]
 
 
+def _null_safe_or(e: exp.Or) -> tuple[exp.Expression, exp.Expression] | None:
+    """``(a, b)`` when ``e`` is ``a = b OR (a IS NULL AND b IS NULL)``, in either order."""
+    left, right = _unwrap(e.this), _unwrap(e.expression)
+    for eq, nulls in ((left, right), (right, left)):
+        if not isinstance(eq, exp.EQ) or not isinstance(nulls, exp.And):
+            continue
+        tested = []
+        for part in (_unwrap(nulls.this), _unwrap(nulls.expression)):
+            if isinstance(part, exp.Is) and isinstance(part.expression, exp.Null):
+                tested.append(part.this.sql())
+        if sorted(tested) == sorted([eq.this.sql(), eq.expression.sql()]) and tested[0] != tested[1]:
+            return eq.this, eq.expression
+    return None
+
+
 def _literal(e: exp.Expression) -> str | None:
     """Canonical text of a literal-ish constant expression, else ``None``."""
     e = _unwrap(e)
@@ -1163,6 +1178,10 @@ class Analyzer:
                         out.append(_Fact("const", b, value=None))
                     else:
                         out.append(_Fact("eq", a, b, null_safe=null_safe))
+            elif isinstance(c, exp.Or) and _null_safe_or(c) is not None:
+                # a = b OR (a IS NULL AND b IS NULL): the long spelling of IS NOT DISTINCT FROM
+                x, y = _null_safe_or(c)
+                out.append(_Fact("eq", self._einfo(scope, x, True), self._einfo(scope, y, True), null_safe=True))
             elif isinstance(c, exp.Func) and _func_name(c) == "EQUAL_NULL" and len(c.expressions) == 2:
                 a = self._einfo(scope, c.expressions[0], True)
                 b = self._einfo(scope, c.expressions[1], True)
@@ -1499,6 +1518,10 @@ class Analyzer:
         lp_t = self._apply(scope.props, l_facts)
         ru = _side_unique(rp_t, r_eq)
         lu = _side_unique(lp_t, l_eq)
+        # what the uniqueness of each side rests on: a key that survives because the *other*
+        # side is unique depends on those facts too
+        rb = _side_basis(rp_t, r_eq) if ru is True else frozenset()
+        lb = _side_basis(lp_t, l_eq) if lu is True else frozenset()
         on_facts = facts
 
         l_wild = [f"{a}.*" for a in left_aliases]
@@ -1524,15 +1547,15 @@ class Analyzer:
             ru = True
         elif jtype == "left":
             pure = not l_facts and not mixed
-            p = _outer(base, rp, l_wild, r_wild, ru, lu, strict_l_terms, strict_r_terms, pairs, pure)
+            p = _outer(base, rp, l_wild, r_wild, ru, lu, strict_l_terms, strict_r_terms, pairs, pure, rb, lb)
         elif jtype == "right":
             pure = not r_facts and not mixed
             swapped = [(b, a) for a, b in pairs]
-            p = _outer(rp, base, r_wild, l_wild, lu, ru, strict_r_terms, strict_l_terms, swapped, pure)
+            p = _outer(rp, base, r_wild, l_wild, lu, ru, strict_r_terms, strict_l_terms, swapped, pure, lb, rb)
         else:  # full
             # the merged key needs each *whole* side unique on the join terms, not just its matching rows
             both = _side_unique(rp.with_fds(r_term_fds), r_eq) is True and _side_unique(scope.props, l_eq) is True
-            p = _full(base, rp, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope, both and not mixed)
+            p = _full(base, rp, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope, both and not mixed, rb, lb)
 
         for name in using:
             lt, rt = using_left[name], f"{R}.{name}"
@@ -1595,7 +1618,7 @@ class Analyzer:
             far, far_rows, far_on = rn, right.alias, ", ".join(_show(b) for _, b in pairs)
             far_keys, far_grain, far_u, near_u = rp.keys, rg, ru, lu
             near, near_row = "the left grain", "left"
-        far_on = far_on or "(no equality)"
+        no_eq = not far_on
         sev = "info"
         if card == "one_to_one":
             msg = f"one-to-one join: both sides are unique on the join key ({on_txt})"
@@ -1604,13 +1627,12 @@ class Analyzer:
         elif card == "one_to_many":
             sev = "warning"
             why = f"its grain is {far_grain}" if far_keys else "its grain is unknown"
-            msg = f"fan-out join: {far} is not unique on ({far_on}) ({why}); each {near_row} row can match several {far_rows} rows"
+            what = "is not restricted by any equality condition" if no_eq else f"is not unique on ({far_on})"
+            msg = f"fan-out join: {far} {what} ({why}); each {near_row} row can match several {far_rows} rows"
         elif card == "many_to_many":
             sev = "warning"
-            msg = (
-                f"many-to-many fan-out join: neither side is unique on the join key ({on_txt}); "
-                f"left grain {lg}, {right.alias} grain {rg}"
-            )
+            what = f"neither side is unique on the join key ({on_txt})" if on_txt else "the join has no equality condition"
+            msg = f"many-to-many fan-out join: {what}; left grain {lg}, {right.alias} grain {rg}"
         elif card == "cross":
             sev = "warning"
             msg = f"cross join with {rn}: every left row is paired with every {right.alias} row"
@@ -2083,6 +2105,16 @@ def _side_unique(p: Props, eq: Sequence[tuple[str, bool]]) -> bool | None:
     return False
 
 
+def _side_basis(p: Props, eq: Sequence[tuple[str, bool]]) -> frozenset:
+    """The facts behind ``_side_unique(p, eq) is True``."""
+    terms = [t for t, _ in eq]
+    cl = p.closure(terms, assume_nn=[t for t, null_safe in eq if not null_safe])
+    for k in p.keys:
+        if ALL not in k.cols and cl.has_all(k.cols) and (k.strict or all(c in cl.nn for c in k.cols)):
+            return frozenset(k.basis) | frozenset(cl.explain(k.cols))
+    return frozenset()
+
+
 def _anchored(fds: Iterable[FD], anchors: frozenset) -> list[FD]:
     """FDs of the NULL-extended side of an outer join.
 
@@ -2101,17 +2133,21 @@ def _anchored(fds: Iterable[FD], anchors: frozenset) -> list[FD]:
     return out
 
 
-def _outer(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_terms: set, r_terms: set, pairs, pure: bool) -> Props:
-    """LEFT JOIN: ``lp`` is preserved, ``rp`` is NULL-extended."""
+def _outer(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_terms: set, r_terms: set, pairs, pure: bool,
+           r_basis: frozenset = frozenset(), l_basis: frozenset = frozenset()) -> Props:  # fmt: skip
+    """LEFT JOIN: ``lp`` is preserved, ``rp`` is NULL-extended.
+
+    ``r_basis`` / ``l_basis``: what the uniqueness of that side on the join columns rests on.
+    """
     lk = [k for k in lp.keys if ALL not in k.cols]
     rk = [k for k in rp.keys if ALL not in k.cols]
     keys: list[Key] = []
     if ru is True:
-        keys += lk
+        keys += [Key(k.cols, k.strict, k.basis | r_basis) for k in lk]
     else:
         keys += [composite(a, b) for a in lk[:4] for b in rk[:4]]
     if lu is True:
-        keys += [Key(k.cols, False, k.basis) for k in rk]
+        keys += [Key(k.cols, False, k.basis | l_basis) for k in rk]
     anchors = rp.notnull | frozenset(r_terms)
     fds = list(lp.fds) + lp.keys_as_fds(l_wild)
     fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), anchors)
@@ -2127,7 +2163,8 @@ def _outer(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_terms: set, r_terms: 
     return Props(tuple(_prune(keys)), _dedupe_fds(fds), lp.notnull, dict(lp.consts), conds)
 
 
-def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope: _Scope, both_unique: bool) -> Props:
+def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope: _Scope, both_unique: bool,
+          r_basis: frozenset = frozenset(), l_basis: frozenset = frozenset()) -> Props:  # fmt: skip
     lk = [k for k in lp.keys if ALL not in k.cols]
     rk = [k for k in rp.keys if ALL not in k.cols]
     keys: list[Key] = []
@@ -2136,9 +2173,9 @@ def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope
             anchored = bool(a.cols & lp.notnull) or bool(b.cols & rp.notnull)
             keys.append(composite(a, b, strict_ok=anchored))
     if ru is True:
-        keys += [Key(k.cols, False, k.basis) for k in lk]
+        keys += [Key(k.cols, False, k.basis | r_basis) for k in lk]
     if lu is True:
-        keys += [Key(k.cols, False, k.basis) for k in rk]
+        keys += [Key(k.cols, False, k.basis | l_basis) for k in rk]
     # every row of either side can appear unmatched, so only NOT NULL columns anchor an FD
     fds = _anchored(list(lp.fds) + lp.keys_as_fds(l_wild), lp.notnull)
     fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), rp.notnull)

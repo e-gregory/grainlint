@@ -125,7 +125,21 @@ SPECIAL = [
 ]
 
 
-@pytest.mark.parametrize("sql,grain,cards", INNER + UNKNOWN + OUTER + SPECIAL)
+R = "select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and "
+
+NULL_SAFE = [
+    # a = b OR (a IS NULL AND b IS NULL) is the long spelling of IS NOT DISTINCT FROM: it pins the column
+    (R + "(r.currency = o.status or (r.currency is null and o.status is null))", "(order_id)", ["many_to_one"]),
+    (R + "((o.status is null and r.currency is null) or o.status = r.currency)", "(order_id)", ["many_to_one"]),
+    (R + "r.currency is not distinct from o.status", "(order_id)", ["many_to_one"]),
+    # ... but only when the IS NULL tests are on the two compared columns
+    (R + "(r.currency = o.status or (r.currency is null and o.amount is null))", "unknown", ["many_to_many"]),
+    (R + "(r.currency = o.status or (r.currency is null or o.status is null))", "unknown", ["many_to_many"]),
+    (R + "(r.currency = o.status or r.currency is null)", "unknown", ["many_to_many"]),
+]
+
+
+@pytest.mark.parametrize("sql,grain,cards", INNER + UNKNOWN + OUTER + SPECIAL + NULL_SAFE)
 def test_join(g, sql, grain, cards):
     a = g(sql, "snowflake")
     assert a.error is None, a.error
@@ -237,3 +251,36 @@ def test_comma_binds_looser_than_join(g):
     sql = "select c.customer_id, p.product_id, o.order_id from products p, orders o right join customers c on o.customer_id = c.customer_id"
     # (order_id, product_id) is unique wherever order_id is not NULL-extended
     assert g.grain(sql, "duckdb") == "(customer_id, order_id, product_id) | (order_id, product_id)?"
+
+
+def test_join_without_equality_says_so(g):
+    a = g("select o.order_id, r.day from orders o join daily_rates r on r.day < o.created_at")
+    assert "the join has no equality condition" in a.joins[0].message
+    assert "()" not in a.joins[0].message
+    b = g("select o.order_id, t.x from orders o join (select distinct amount as x from payments) t on t.x < o.amount")
+    assert "((" not in b.joins[0].message
+
+
+def _basis(a):
+    return set().union(*[k.basis for k in a.rel.props.keys])
+
+
+def test_a_key_kept_by_an_outer_join_records_what_made_the_other_side_unique(g):
+    """The left key survives only because the right side is unique, so that fact belongs to its basis."""
+    for kind in ("left", "inner", "full"):
+        a = g(f"select o.order_id from orders o {kind} join customers c on c.customer_id = o.customer_id")
+        assert any("customers" in b for b in _basis(a)), (kind, _basis(a))
+    a = g("select c.customer_id from orders o right join customers c on o.order_id = c.customer_id")
+    assert any("orders" in b for b in _basis(a)), _basis(a)
+
+
+def test_an_assumption_behind_the_other_sides_uniqueness_is_not_lost(g):
+    sql = ("select o.order_id from orders o left join "
+           "(select md5(cast(customer_id as varchar)) as k from customers) c on c.k = o.status")
+    a = g(sql)
+    assert a.grain == "(order_id)"
+    assert "assume:hash" in _basis(a)
+    from grainlint import Options, analyze
+
+    strict = analyze(sql, g.catalog, options=Options.strict())
+    assert strict.grain != "(order_id)" or "assume:hash" not in _basis(strict)

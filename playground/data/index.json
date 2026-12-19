@@ -27,9 +27,9 @@
     "unique_tests_wider_than_needed": 1,
     "joins": 12,
     "join_cardinality": {
-     "many_to_one": 4,
-     "one_to_many": 3,
      "one_to_one": 4,
+     "one_to_many": 3,
+     "many_to_one": 4,
      "many_to_many": 1
     },
     "declared_checked": 2,
@@ -55,8 +55,8 @@
      "parse-error": 4
     },
     "grain_origin": {
-     "tested": 525,
      "inferred": 1770,
+     "tested": 525,
      "unknown": 1151,
      "declared": 83
     },
@@ -64,25 +64,25 @@
     "grain_known": 2369,
     "unique_tests": 1252,
     "unique_tests_proven": 517,
-    "unique_tests_proven_without_assumptions": 215,
+    "unique_tests_proven_without_assumptions": 210,
     "unique_tests_implied_by_sibling": 21,
     "unique_tests_restating_unique_key": 48,
     "unique_tests_wider_than_needed": 7,
     "joins": 5043,
     "join_cardinality": {
-     "cross": 60,
+     "explode": 261,
      "one_to_one": 449,
-     "unknown": 789,
-     "one_to_many": 416,
+     "unknown": 788,
+     "one_to_many": 417,
      "many_to_one": 2416,
      "many_to_many": 613,
-     "explode": 261,
+     "cross": 60,
      "anti": 29,
      "range": 10
     },
     "declared_checked": 442,
-    "declared_issues": 90,
-    "seconds": 51.92
+    "declared_issues": 91,
+    "seconds": 51.97
    },
    "source": "GitLab Data Team dbt project (public fork gitlab.com/laplaudjose/analytics @ 0e2cd0fc)",
    "license": "MIT",
