@@ -1,1 +1,242 @@
 # grainlint
+
+Static grain inference for SQL and dbt.
+
+The *grain* of a dataset is its unique key: what one row stands for. grainlint reads a SQL
+query, or all the queries of a dbt project, and works out the grain of each one from the
+syntax tree and the grains of the tables it reads. Nothing is executed and no warehouse is
+needed.
+
+It tells you:
+
+* the grain of every query, CTE and model, with several candidate keys where they exist;
+* which joins **fan out** (one-to-many, many-to-many), which are **one-to-one**, and which
+  have **unknown granularity** because a table has no known key;
+* where a `SUM` or `AVG` **double counts** rows a fan-out join repeated;
+* which dbt `unique` tests the SQL already proves, so they can be skipped;
+* where a declared key (`unique_key`, a wider-than-needed test) does not match the query.
+
+```sql
+with orders as (
+  select * from raw.orders
+  qualify row_number() over (partition by order_id order by updated_at desc) = 1
+),
+items as (
+  select order_id, sku, sum(quantity) as quantity
+  from raw.order_items
+  group by order_id, sku
+)
+select o.customer_id, sum(o.amount) as revenue, sum(i.quantity) as units
+from orders o
+join items i on i.order_id = o.order_id
+group by o.customer_id
+```
+
+```
+$ grainlint sql revenue.sql --dialect snowflake
+revenue.sql:1:6:   GL01 grain of orders: (order_id)  [ROW_NUMBER]
+revenue.sql:5:1:   GL01 grain of items: (order_id, sku)  [GROUP BY]
+revenue.sql:10:1:  GL01 grain: (customer_id)  [GROUP BY]
+revenue.sql:10:23: GL05 SUM(o.amount) double counts: rows of o are repeated by the one-to-many (fan-out) join with i (line 12), so values of o can be aggregated several times within one group
+revenue.sql:12:1:  GL02 fan-out join: i is not unique on (i.order_id) (its grain is (i.order_id, i.sku)); each left row can match several i rows
+```
+
+## Install
+
+```
+pip install -e .                 # the analyzer and CLI (needs only sqlglot)
+pip install -e ".[dbt]"          # + dbt manifest support (jinja2)
+pip install -e ".[sqlfluff]"     # + the SQLFluff plugin
+pip install -e ".[dev]"          # + everything the tests need
+```
+
+Python 3.10 or newer.
+
+## Command line
+
+```
+grainlint sql [files…]           # analyse SQL files, or stdin
+grainlint dbt                    # analyse a dbt project from target/manifest.json
+grainlint catalog -o grains.json # export every model's grain for editors and the SQLFluff plugin
+```
+
+Useful options for `sql`:
+
+| option | |
+|---|---|
+| `--dialect snowflake` | any sqlglot dialect |
+| `--catalog grains.json` | known tables and their keys (JSON or YAML) |
+| `--manifest target/manifest.json` | take table grains from a dbt project |
+| `--format text\|json\|annotate` | `annotate` prints the SQL back with the grain as comments |
+| `--strict` | use no injectivity assumptions (see below) |
+| `--fail-on fanout` | exit 1 on a kind of finding: `fanout`, `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
+| `-v` | also report grain-preserving joins |
+
+Tables can also be declared in the script itself: a `CREATE TABLE` with `PRIMARY KEY` or
+`UNIQUE` constraints before the query is read as the catalog.
+
+### Reading the output
+
+A grain is a list of candidate keys: `(order_id) | (customer_id, order_date)`.
+
+| notation | meaning |
+|---|---|
+| `(a, b)` | no two rows share `a, b` |
+| `(a)?` | unique among rows where `a` is not NULL. This is what a dbt `unique` test checks |
+| `(single row)` | at most one row |
+| `(all columns)` | unique rows, from `DISTINCT` over an unknown column list |
+| `unknown` | no key could be proven. It does not mean there is none |
+
+The bracket after a key is its *basis*: the facts the proof used, such as `[ROW_NUMBER]`,
+`[GROUP BY, test:stg_orders(order_id)]` or `[assume:hash]`.
+
+| code | finding |
+|---|---|
+| GL01 | grain of a query or CTE |
+| GL02 | fan-out join |
+| GL03 | unknown-granularity join |
+| GL04 | one-to-one join |
+| GL05 | aggregate double counts after a fan-out join |
+| GL06 | range join whose uniqueness is not proven |
+| GL07 | something the analysis could not see |
+
+A fan-out is judged against the keys grainlint knows. If a table has a second key that no
+test or constraint declares, a join on it is reported as a fan-out until it is declared.
+
+**Assumptions.** Four practical assumptions are on by default and named in the basis of every
+key that needs one: a hash of a key does not collide (`assume:hash`), a cast keeps values
+distinct (`assume:cast`), `a || '-' || b` keeps pairs distinct (`assume:concat`), and
+`COALESCE(x, '<sentinel>')` does not collide with a real value (`assume:coalesce`). They are
+what makes `dbt_utils.generate_surrogate_key` traceable. `--strict` turns them off.
+
+## dbt
+
+```
+dbt parse                         # or any command that writes target/manifest.json
+grainlint dbt --project-dir .
+grainlint dbt --show redundant-tests
+grainlint dbt --show double-counts --format markdown -o report.md
+grainlint dbt --select fct_orders dim_customers --format json --with-sql
+```
+
+grainlint reads the DAG, the SQL and the tests from the manifest and analyses the models in
+dependency order. The grain inferred for a model becomes a known fact for its children.
+`unique`, `not_null` and `dbt_utils.unique_combination_of_columns` tests on upstream models
+are taken as known grains, as are an incremental model's `unique_key` and a snapshot's keys.
+Jinja is rendered offline (`ref`, `source`, `var`, `config`, `is_incremental`, project and
+package macros); a compiled manifest is used as it is.
+
+Each `unique` test gets a verdict:
+
+| verdict | what to do |
+|---|---|
+| `proven` | the SQL and the upstream tests imply it. Safe to skip |
+| `implied` | follows from another test on the same model. Keep one of the group |
+| `declared` | restates an incremental `unique_key` the query does not prove. Keep it |
+| `unproven` | the test is doing real work. Keep it |
+| `conditional` | has a `where` filter; not evaluated |
+
+A proven test can also be flagged *wider than needed* when a subset of its columns is already
+unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
+grain and reported when they are coarser or wider than what the query produces.
+
+`docs/findings-gitlab.md` is what this found on GitLab's public dbt project (3,529 models).
+
+## SQLFluff plugin
+
+Installing grainlint registers a SQLFluff plugin with rules `GL01` to `GL06`, so the grain
+and the join findings appear as inline lints in any editor that runs SQLFluff.
+
+```ini
+# .sqlfluff
+[sqlfluff]
+dialect = snowflake
+templater = jinja          # or dbt
+
+[sqlfluff:rules]
+grainlint_manifest = target/manifest.json    # or: grainlint_catalog = grains.json
+grainlint_strict = False
+
+[sqlfluff:rules:grainlint.grain]
+report_unknown_grain = True
+report_subqueries = False
+```
+
+`GL01`, `GL04` and `GL06` are informational: they show inline and do not fail
+`sqlfluff lint`. `GL02`, `GL03` and `GL05` do. `grainlint catalog` writes
+the file `grainlint_catalog` expects, which is faster to load than a large manifest.
+
+## Playground
+
+`playground/` is a static site: a Monaco editor with the analyzer running in the browser
+under Pyodide, and a lineage view of a dbt DAG.
+
+* **Query** tab: type SQL and the grain appears above each SELECT as you type; fan-out and
+  unknown joins are underlined, with the explanation on hover. A dbt project can be chosen
+  as the catalog, so real table names resolve to real grains.
+* **Lineage** tab: every model of a project with its grain, edges labelled by join
+  cardinality, fan-out joins highlighted, and each model's SQL, tests and findings on click.
+  Two projects are bundled: a small demo shop, and GitLab's project (4,995 nodes).
+
+```
+cd playground && npm ci && cd ..
+python playground/build.py vendor      # Monaco, Pyodide, dagre and the Python sources -> playground/vendor/
+python playground/build.py serve       # http://localhost:8765
+python playground/build.py data --name mine --manifest path/to/manifest.json --title "My project"
+python playground/build.py dist --out site/   # a self-contained copy to host anywhere
+```
+
+Everything is served from the site's own origin as plain files. Nothing is sent to a server:
+the SQL you type is analysed in the page.
+
+## How it works
+
+Every query expression is given a type: its columns, candidate keys, functional
+dependencies, NOT NULL columns and constants. Each SQL construct has a typing rule that
+derives the type of its result. `GROUP BY g` yields key `g`. `ROW_NUMBER() … = 1` yields its
+partition columns. A join starts from the pair of both keys and shrinks when the join
+columns cover a key of one side. A projection keeps a key only if its columns, or columns
+that determine them, are selected. `docs/typing-rules.md` states all the rules.
+
+The rules are built to be sound: a reported key holds on every database that satisfies the
+declared facts. When something cannot be proven the answer is `unknown`.
+
+## Tests
+
+```
+pytest                                   # everything fast: about 1,200 tests, under two minutes
+pytest -m "slow or not slow"             # + the dbt build and the long fuzz run
+pytest tests/soundness -m slow           # the long fuzz run alone
+HYPOTHESIS_PROFILE=ci pytest             # fixed seeds, as in CI
+```
+
+The tests are layered, each layer checking the one below it from further away:
+
+| layer | directory | what it checks |
+|---|---|---|
+| unit | `tests/unit` | the key/dependency algebra, the parser wrapper, diagnostics, lineage export. Includes model-based property tests: random rows, the facts true of them, and every derived fact checked against the rows |
+| rules | `tests/rules` | each typing rule with examples that should and should not prove a key |
+| soundness | `tests/soundness` | a DuckDB oracle. Every rule example is executed on random data and each claimed key is checked; join labels are checked by counting matches; a differential fuzzer generates random queries (`GRAINLINT_FUZZ_SEEDS`, `GRAINLINT_FUZZ_START`) |
+| dbt | `tests/dbt` | manifest loading, Jinja rendering, test verdicts; an end-to-end run that builds the fixture project with dbt-duckdb and checks every inferred key against the built tables |
+| interfaces | `tests/cli`, `tests/sqlfluff` | the CLI and the plugin through SQLFluff's own linter |
+| corpus | `tests/corpus` | 98 real models from GitLab's project: golden output, and metamorphic properties that need no expected answer (wrapping a query keeps its grain; hiding a fact never proves more) |
+| browser | `tests/browser` | the playground in headless Chromium with Playwright (`-m browser`, needs `playground/vendor`) |
+
+`GRAINLINT_UPDATE_GOLDEN=1 pytest tests/corpus` regenerates the golden file after an
+intended change. CI (`.github/workflows/ci.yml`) runs the fast layers on three Python
+versions, the dbt and browser layers in their own jobs, and a nightly fuzz run with fresh
+seeds.
+
+## Limits
+
+* Column types are not known, so some proofs rest on the named assumptions.
+* Calendar logic is not modelled (`day_of_month = 1` on a date dimension).
+* Right-nested joins, recursive CTEs, `PIVOT` and table functions are reported as unknown.
+* An unqualified column over several tables with unknown columns cannot be attributed, and no
+  fact is derived from it. Qualifying columns, or providing a catalog, removes these.
+
+## Licence
+
+MIT, as declared in `pyproject.toml`. The GitLab SQL under `tests/corpus/gitlab` and the lineage data under
+`playground/data/gitlab` derive from GitLab's MIT-licensed analytics project; see the
+licence file next to the corpus.
