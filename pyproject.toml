@@ -26,7 +26,7 @@ grainlint = "grainlint.sqlfluff_plugin"
 where = ["src"]
 
 [tool.setuptools.package-data]
-grainlint = ["sqlfluff_plugin/*.cfg"]
+"grainlint.sqlfluff_plugin" = ["*.cfg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
