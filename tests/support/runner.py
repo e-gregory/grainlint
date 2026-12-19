@@ -51,6 +51,11 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
             stats["keyed"] += 1
         try:
             vs = check_query(con, sql, a)
+        except (duckdb.ConversionException, duckdb.OutOfRangeException, duckdb.InvalidInputException):
+            # a data-dependent runtime error (e.g. a cast evaluated in a different order): not a checkable query
+            stats["queries"] -= 1
+            stats["invalid"] += 1
+            continue
         except duckdb.Error as e:
             fails.append(f"seed {seed}: oracle error {e}\n{sql}")
             continue

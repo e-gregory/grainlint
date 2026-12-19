@@ -30,7 +30,10 @@ MERGE_STRATEGIES = {None, "", "merge", "delete+insert", "default"}
 @dataclass
 class TestResult:
     test: TestFact
-    #: proven | implied | unproven | conditional
+    #: proven | implied | declared | unproven | conditional
+    #:   proven    the model's SQL and upstream facts already guarantee it: the test can be skipped
+    #:   implied   follows from the model's other tests
+    #:   declared  only restates the model's own (unverified) incremental unique_key: keep the test
     verdict: str
     strength: str | None = None  # strict | lax (what was proven)
     basis: list[str] = field(default_factory=list)
@@ -40,7 +43,8 @@ class TestResult:
 
     @property
     def assumptions(self) -> list[str]:
-        return [b for b in self.basis if b.startswith("assume:")]
+        """What the proof takes on trust: expression assumptions and unverified upstream ``unique_key`` configs."""
+        return [b for b in self.basis if b.startswith("assume:") or b.startswith("config:")]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -178,6 +182,7 @@ class ProjectAnalysis:
             "unique_tests_proven": sum(1 for t in tests if t.verdict == "proven"),
             "unique_tests_proven_without_assumptions": sum(1 for t in tests if t.verdict == "proven" and not t.assumptions),
             "unique_tests_implied_by_sibling": sum(1 for t in tests if t.verdict == "implied"),
+            "unique_tests_restating_unique_key": sum(1 for t in tests if t.verdict == "declared"),
             "unique_tests_wider_than_needed": sum(1 for t in tests if t.narrower),
             "joins": len(joins), "join_cardinality": cards,
             "declared_checked": sum(len(r.declared) for r in ms),
@@ -428,7 +433,11 @@ class _Context:
                 continue
             need_strict = f.strict
             st = stored.key_status(f.columns)
-            if st is not None and (st[0] == "strict" or not need_strict):
+            own = f"config:{node.name}.unique_key"
+            if st is not None and (st[0] == "strict" or not need_strict) and any(b.startswith(own) for b in st[1]):
+                tr = TestResult(f, "declared", st[0], sorted(st[1]),
+                                note="restates the incremental unique_key, which the query does not prove for a batch")  # fmt: skip
+            elif st is not None and (st[0] == "strict" or not need_strict):
                 tr = TestResult(f, "proven", st[0], sorted(st[1]))
             else:
                 others = self._apply_facts(stored, node, facts, skip=f)

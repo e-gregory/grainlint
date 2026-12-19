@@ -1599,8 +1599,8 @@ class Analyzer:
                 if info.term is not None:
                     terms.append(info.term)
             scope.prefer_alias = False
-        self._double_counting(scope, sel)
         gset = frozenset(terms)
+        self._double_counting(scope, sel, gset)
         old = scope.props
         wild = [f"{a}.*" for a in scope.sources]
         fds = old.fds + tuple(old.keys_as_fds(wild))
@@ -1611,8 +1611,13 @@ class Analyzer:
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
 
-    def _double_counting(self, scope: _Scope, sel: exp.Select) -> None:
-        """SUM/AVG over columns of a relation whose rows were repeated by a fan-out join."""
+    def _double_counting(self, scope: _Scope, sel: exp.Select, group: frozenset) -> None:
+        """SUM/AVG over columns of a relation whose rows a fan-out join repeats *within a group*.
+
+        Rows of ``a`` (key K) appear at most once per group iff K ∪ G is a key of the joined
+        relation, G being the grouping terms.  So ``orders JOIN items GROUP BY customer`` double
+        counts ``SUM(orders.amount)``, while a date-spine join grouped by the spine's date does not.
+        """
         if not scope.multiplied:
             return
         roots = list(sel.expressions)
@@ -1633,8 +1638,8 @@ class Analyzer:
                 if ji is None or src is None:
                     continue
                 keys = _prefixed(src).keys
-                if not keys or any(not k.cols or scope.props.key_status(k.cols) for k in keys):
-                    continue  # grain unknown, or the rows are provably not repeated after filtering
+                if not keys or any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
+                    continue  # grain unknown, or each row provably appears once per group
                 self._locate(ji)
                 other = ji.right if alias != ji.right else ji.left
                 where = f" (line {ji.line})" if ji.line else ""
@@ -1642,7 +1647,7 @@ class Analyzer:
                     "fanout-aggregate",
                     f"{n.sql(dialect=self.dialect, unsupported_level=ErrorLevel.IGNORE)} double counts: rows of {alias} "
                     f"are repeated by the {CARD_LABEL.get(ji.cardinality, ji.cardinality)} join with {other}{where}, "
-                    f"so each {alias} value is aggregated once per matching row",
+                    f"so a {alias} value can be aggregated several times within one group",
                     n,
                     "warning",
                 )

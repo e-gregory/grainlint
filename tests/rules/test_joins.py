@@ -189,6 +189,10 @@ DOUBLE = [
     ("select sum(o.amount * i.qty) from orders o join order_items i on i.order_id = o.order_id", []),
     ("select sum(o.amount) from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null", []),
     ("select sum(o.amount) over (partition by o.customer_id) from orders o join order_items i on i.order_id = o.order_id", []),
+    # grouping by the other side's key: each order appears once per group (date-spine pattern)
+    ("select r.day, r.currency, sum(o.amount) from orders o join daily_rates r on r.day >= o.created_at group by 1, 2", []),
+    ("select i.line_no, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", []),
+    ("select r.day, sum(o.amount) from orders o join daily_rates r on r.day >= o.created_at group by 1", ["o"]),
     # the fanned-out side has no known grain: nothing can be claimed
     ("select sum(e.user_id) from events e join order_items i on i.order_id = e.user_id", []),
     ("select sum(o.amount) from orders o join events e on e.user_id = o.customer_id", []),
@@ -208,7 +212,7 @@ def test_double_counting_message(g):
     (i,) = g(sql).issues
     assert i.message == (
         "SUM(o.amount) double counts: rows of o are repeated by the one-to-many (fan-out) join with i (line 4), "
-        "so each o value is aggregated once per matching row"
+        "so a o value can be aggregated several times within one group"
     )
     assert (i.line, i.col) == (2, 3)
 
