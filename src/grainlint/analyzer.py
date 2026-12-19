@@ -1647,7 +1647,7 @@ class Analyzer:
                     "fanout-aggregate",
                     f"{n.sql(dialect=self.dialect, unsupported_level=ErrorLevel.IGNORE)} double counts: rows of {alias} "
                     f"are repeated by the {CARD_LABEL.get(ji.cardinality, ji.cardinality)} join with {other}{where}, "
-                    f"so a {alias} value can be aggregated several times within one group",
+                    f"so values of {alias} can be aggregated several times within one group",
                     n,
                     "warning",
                 )
@@ -1714,7 +1714,7 @@ class Analyzer:
         for name, term in outs:
             if term in first:
                 dup = f"(={name})"
-                extra += [FD(frozenset([term]), frozenset([dup])), FD(frozenset([dup]), frozenset([term]))]
+                extra += [FD(frozenset([term]), frozenset([dup]), nn_rhs=True), FD(frozenset([dup]), frozenset([term]), nn_rhs=True)]
                 if term in props.notnull:
                     props = props.with_notnull([dup])
                 if term in props.consts:

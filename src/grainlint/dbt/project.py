@@ -157,6 +157,22 @@ class ProjectAnalysis:
     def unknown_joins(self) -> list[tuple[ModelResult, JoinInfo]]:
         return [(r, j) for r in self.models() for j in r.joins if j.cardinality == "unknown"]
 
+    def double_counts(self) -> list[tuple[ModelResult, Any]]:
+        return [(r, i) for r in self.models() if r.analysis for i in r.analysis.issues if i.code == "fanout-aggregate"]
+
+    def catalog(self, bare_names: bool = True) -> Catalog:
+        """The grain of every node as a catalog: relation names, plus bare model names when unambiguous."""
+        cat = Catalog()
+        seen: dict[str, int] = {}
+        for r in self.results.values():
+            seen[norm(r.node.alias or r.node.name)] = seen.get(norm(r.node.alias or r.node.name), 0) + 1
+        for r in self.results.values():
+            cat.add(r.node.catalog_name, r.known, label=r.node.name)
+            bare = norm(r.node.alias or r.node.name)
+            if bare_names and seen[bare] == 1 and bare not in cat.names():
+                cat.add(bare, r.known, label=r.node.name)
+        return cat
+
     def declared_issues(self) -> list[tuple[ModelResult, DeclaredResult]]:
         return [(r, d) for r in self.models() for d in r.declared if d.verdict in ("narrower", "coarser", "unproven")]
 
@@ -300,8 +316,8 @@ class _Context:
         keys: list[Key] = []
         nn: set[str] = set()
         for f in facts:
-            if f is skip or f.where:
-                continue
+            if f is skip or f.where or not f.enforced:
+                continue  # a filtered or warn-only test does not establish a fact
             if f.kind == "not_null":
                 nn |= set(f.columns)
             elif f.kind == "unique":
@@ -396,21 +412,26 @@ class _Context:
         uk = node.unique_key
         strategy = node.config.get("incremental_strategy")
         merges = uk is not None and strategy in MERGE_STRATEGIES
+        # every stored row was produced by some run of this SQL, so per-row NOT NULL facts carry over
+        nn = frozenset(c for c in rel.props.notnull if c in rel.columns)
         if not merges:
             # append-only (or partition-overwrite): rows accumulate across runs
             if rel.keys:
                 res.per_run_only = True
                 res.notes.append("incremental without a merge key: per-run keys do not carry over to the table")
-            return RelType(rel.columns, rel.open, Props((), (), frozenset(), {}, ()))
+            return RelType(rel.columns, rel.open, Props((), (), nn, {}, ()))
         st = rel.key_status(uk)
         keys: list[Key] = []
+        # a merge matches with "=", so rows whose key holds a NULL are never replaced: the key is strict
+        # only when its columns are NOT NULL
+        strict = frozenset(uk) <= nn
         if st is not None:
-            keys.append(Key(frozenset(uk), False, st[1] | frozenset(["incremental merge on unique_key"])))
+            keys.append(Key(frozenset(uk), strict, st[1] | frozenset(["incremental merge on unique_key"])))
         elif self.trust_unique_key:
-            keys.append(Key(frozenset(uk), False, frozenset([f"config:{node.name}.unique_key (not proven for a batch)"])))
+            keys.append(Key(frozenset(uk), strict, frozenset([f"config:{node.name}.unique_key (not proven for a batch)"])))
         if rel.keys and (st is None or len(rel.keys) > 1):
             res.per_run_only = True
-        return RelType(rel.columns, rel.open, Props(tuple(keys), (), frozenset(), {}, ()))
+        return RelType(rel.columns, rel.open, Props(tuple(keys), (), nn, {}, ()))
 
     def _snapshot(self, node: Node, rel: RelType) -> RelType:
         cols = tuple(dict.fromkeys(list(rel.columns) + ["dbt_scd_id", "dbt_updated_at", "dbt_valid_from", "dbt_valid_to"]))
@@ -431,6 +452,7 @@ class _Context:
             if f.where:
                 res.tests.append(TestResult(f, "conditional", note="test has a where filter; not evaluated"))
                 continue
+            lenient = "" if f.enforced else "warn-only test: its result is not relied on downstream"
             need_strict = f.strict
             st = stored.key_status(f.columns)
             own = f"config:{node.name}.unique_key"
@@ -445,7 +467,7 @@ class _Context:
                 if st2 is not None and (st2[0] == "strict" or not need_strict):
                     tr = TestResult(f, "implied", st2[0], sorted(st2[1]), note="implied by other tests on this model")
                 else:
-                    tr = TestResult(f, "unproven")
+                    tr = TestResult(f, "unproven", note=lenient)
                     if st is not None:
                         tr.note = "unique where non-NULL is proven, but this test also counts NULLs as duplicates"
             if len(f.columns) > 1:

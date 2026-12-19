@@ -33,6 +33,8 @@ class TestFact:
     where: str | None = None
     severity: str = "error"
     origin: str = "test"  # test | constraint
+    #: False when the test cannot be relied on downstream: severity warn, a lenient error_if, a row limit
+    enforced: bool = True
 
     @property
     def label(self) -> str:
@@ -110,7 +112,10 @@ def test_fact(node: Mapping[str, Any]) -> TestFact | None:
     full = f"{ns}.{name}" if ns else name
     kw = meta.get("kwargs") or {}
     cfg = node.get("config") or {}
-    common = dict(unique_id=node["unique_id"], name=full, where=cfg.get("where"), severity=str(cfg.get("severity") or "error").lower())
+    severity = str(cfg.get("severity") or "error").lower()
+    error_if = str(cfg.get("error_if") or "!= 0").replace(" ", "")
+    enforced = severity == "error" and error_if in ("!=0", ">0", ">=1") and not cfg.get("limit") and cfg.get("enabled", True)
+    common = dict(unique_id=node["unique_id"], name=full, where=cfg.get("where"), severity=severity, enforced=bool(enforced))
     col = kw.get("column_name") or node.get("column_name")
     if full in ("unique", "dbt_expectations.expect_column_values_to_be_unique", "dbt_constraints.unique_key", "elementary.unique"):
         cols = _columns_arg(kw.get("column_names")) or _columns_arg(col)
@@ -118,7 +123,7 @@ def test_fact(node: Mapping[str, Any]) -> TestFact | None:
     if full == "not_null" or full == "dbt_expectations.expect_column_values_to_not_be_null":
         cols = _columns_arg(col)
         return TestFact(kind="not_null", columns=cols, **common) if cols else None
-    if full == "dbt_utils.unique_combination_of_columns":
+    if name == "unique_combination_of_columns":  # dbt_utils, or a project-local copy
         cols = _columns_arg(kw.get("combination_of_columns"))
         return TestFact(kind="unique", columns=cols, strict=True, **common) if cols else None
     if full == "dbt_expectations.expect_compound_columns_to_be_unique":

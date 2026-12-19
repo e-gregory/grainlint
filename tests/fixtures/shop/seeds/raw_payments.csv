@@ -1,0 +1,8 @@
+id,order_id,method,amount
+1,100,card,20.00
+2,100,gift_card,10.00
+3,101,card,12.50
+4,102,card,99.00
+5,104,card,21.00
+6,104,card,21.00
+7,105,cash,7.00

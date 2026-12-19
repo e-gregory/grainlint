@@ -212,7 +212,7 @@ def test_double_counting_message(g):
     (i,) = g(sql).issues
     assert i.message == (
         "SUM(o.amount) double counts: rows of o are repeated by the one-to-many (fan-out) join with i (line 4), "
-        "so a o value can be aggregated several times within one group"
+        "so values of o can be aggregated several times within one group"
     )
     assert (i.line, i.col) == (2, 3)
 

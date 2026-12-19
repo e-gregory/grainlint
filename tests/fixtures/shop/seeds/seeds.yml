@@ -1,0 +1,35 @@
+version: 2
+seeds:
+  - name: raw_customers
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+      - name: email
+        data_tests: [unique]
+  - name: raw_orders
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: raw_order_items
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [order_id, line_no]
+    columns:
+      - name: order_id
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+  - name: raw_payments
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: raw_products
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+      - name: sku
+        data_tests: [unique, not_null]
+  - name: raw_events
+    config:
+      column_types: {ts: timestamp}

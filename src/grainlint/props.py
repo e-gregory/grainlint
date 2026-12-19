@@ -451,7 +451,11 @@ class Props:
                 prev_strict = fds.get((lhs, False))
                 if prev_strict is not None and rhs <= prev_strict.rhs:
                     return
-            nn = lax and all(c in cl.nn for c in rhs)
+            if lax:
+                nn = all(c in cl.nn for c in rhs)
+            else:
+                # same value under another name: non-NULL on the left means non-NULL on the right
+                nn = bool(lhs) and all(c in self.closure(lhs, assume_nn=lhs).nn for c in rhs)
             prev = fds.get((lhs, lax))
             if prev is None or not rhs <= prev.rhs:
                 fds[(lhs, lax)] = FD(lhs, rhs, lax=lax, nn_rhs=nn, basis=cl.explain(rhs))

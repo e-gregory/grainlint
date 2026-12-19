@@ -111,6 +111,21 @@ class RelType:
             "grain": self.describe(),
         }
 
+    def to_spec(self) -> dict[str, Any]:
+        """The catalog spec (see :meth:`Catalog.from_dict`) that recreates this relation's keys."""
+        keys = [k for k in display_order(self.props.keys) if ALL not in k.cols]
+        spec: dict[str, Any] = {"columns": list(self.columns), "open": self.open}
+        strict = [sorted(k.cols) for k in keys if k.strict]
+        lax = [sorted(k.cols) for k in keys if not k.strict]
+        if strict:
+            spec["keys"] = strict
+        if lax:
+            spec["unique"] = lax
+        nn = sorted(c for c in self.props.notnull if "." not in c and not c.startswith("("))
+        if nn:
+            spec["not_null"] = nn
+        return spec
+
 
 def key_to_dict(k: Key) -> dict[str, Any]:
     return {"columns": sorted(k.cols), "strict": k.strict, "basis": sorted(k.basis)}
@@ -171,6 +186,10 @@ class Catalog:
 
     def names(self) -> list[str]:
         return [".".join(p) for p in self._rels]
+
+    def to_dict(self) -> dict[str, dict[str, Any]]:
+        """Serialise to the spec accepted by :meth:`from_dict` (keys and nullability; FDs are not kept)."""
+        return {".".join(parts): rel.to_spec() for parts, rel in self._rels.items()}
 
     def copy(self) -> "Catalog":
         c = Catalog()
