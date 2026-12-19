@@ -4,8 +4,9 @@
 warehouse connection).  Everything needed to render most models is in the
 manifest though: the model's Jinja, every macro's source, and the resolved
 relation names.  This module is a small, dependency-light stand-in for dbt's
-compiler: it runs with ``execute = False``, so introspective macros take their
-parse-time branch, exactly as they do inside ``dbt parse``.
+compiler: there is no database, so ``run_query`` and friends return an empty
+result, and macros that build SQL from query results render a best-effort
+skeleton (or fail with :class:`RenderError`, which the caller reports).
 
 It is deliberately forgiving: anything it cannot render raises
 :class:`RenderError` and the model is reported as "not analysed".
@@ -128,6 +129,33 @@ def _noop(*_: Any, **__: Any) -> Any:
     return None
 
 
+class _NoResult:
+    """Stands in for the result of a query that was never run: empty, falsy, and safe to poke at."""
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        return self
+
+    def __getitem__(self, key: Any) -> Any:
+        return self
+
+    def __call__(self, *_: Any, **__: Any) -> Any:
+        return self
+
+    def __iter__(self):
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __str__(self) -> str:
+        return ""
+
+
 class _Config:
     def __init__(self, cfg: Mapping[str, Any]):
         self._cfg = dict(cfg)
@@ -224,7 +252,8 @@ class Renderer:
     def __init__(self, macros: Mapping[str, Mapping[str, Any]], *, adapter_type: str = "snowflake",
                  project_name: str = "", vars: Mapping[str, Any] | None = None, target: Mapping[str, Any] | None = None,
                  resolve_ref: Callable[..., Relation] | None = None, resolve_source: Callable[..., Relation] | None = None,
-                 env_vars: Mapping[str, str] | None = None):  # fmt: skip
+                 env_vars: Mapping[str, str] | None = None, graph: Mapping[str, Any] | None = None,
+                 execute: bool = True):  # fmt: skip
         if jinja2 is None:  # pragma: no cover
             raise RenderError("jinja2 is required to render models without compiled_code (pip install grainlint[dbt])")
         self.adapter_type = adapter_type
@@ -235,6 +264,8 @@ class Renderer:
         self.resolve_source = resolve_source or (lambda a, b: Relation(None, a, b))
         self.depth = 0
         self.incremental = False
+        self.execute = execute
+        self.graph = graph or {}
         self.env = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"], autoescape=False)
         self.env.filters.update(as_bool=lambda x: x, as_native=lambda x: x, as_number=lambda x: x, as_text=lambda x: x)
         self.packages: dict[str, dict[str, _Macro]] = {}
@@ -358,7 +389,7 @@ class Renderer:
                 "builtins": _Obj(ref=ref, source=source, config=_Config({})),
                 "adapter": adapter,
                 "target": self.target,
-                "execute": False,
+                "execute": self.execute,
                 "is_incremental": lambda: self.incremental,
                 "should_full_refresh": lambda: False,
                 "flags": _Obj(FULL_REFRESH=False, WHICH="compile", STORE_FAILURES=False, full_refresh=False),
@@ -366,9 +397,9 @@ class Renderer:
                                    raise_database_error=raise_error),  # fmt: skip
                 "log": lambda *a, **k: "",
                 "print": lambda *a, **k: "",
-                "run_query": lambda *a, **k: None,
+                "run_query": lambda *a, **k: _NoResult(),
                 "statement": statement,
-                "load_result": lambda *a, **k: None,
+                "load_result": lambda *a, **k: _NoResult(),
                 "store_result": lambda *a, **k: "",
                 "modules": _Obj(datetime=datetime, re=re, itertools=itertools),
                 "run_started_at": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
@@ -385,8 +416,10 @@ class Renderer:
                 "zip_strict": lambda *a: list(zip(*a)),
                 "local_md5": lambda s: __import__("hashlib").md5(str(s).encode()).hexdigest(),
                 "api": _Obj(Relation=_Obj(create=lambda database=None, schema=None, identifier=None, **k: Relation(database, schema, identifier)),
-                            Column=_Obj()),  # fmt: skip
-                "graph": _Obj(nodes={}, sources={}),
+                            Column=_Obj(translate_type=lambda t: t, string_type=lambda n=None: "varchar",
+                                        numeric_type=lambda *a: "numeric")),  # fmt: skip
+                "graph": _Obj(nodes=self.graph.get("nodes") or {}, sources=self.graph.get("sources") or {},
+                              exposures=self.graph.get("exposures") or {}, metrics=self.graph.get("metrics") or {}),
                 "selected_resources": [],
                 "thread_id": "main",
                 "context": _Obj(),
@@ -423,6 +456,12 @@ class Renderer:
             ns._macros["star"] = star_wrapper
             ns._macros["get_relations_by_pattern"] = lambda *a, **k: []
             ns._macros["get_relations_by_prefix"] = lambda *a, **k: []
+            ns._macros["get_query_results_as_dict"] = lambda *a, **k: _NoResult()
+            ns._macros["get_column_values"] = lambda *a, default=None, **k: default if default is not None else []
+            ns._macros["get_single_value"] = lambda *a, default=None, **k: default
+            for name in ("_is_relation", "_is_ephemeral"):
+                ns._macros[name] = _noop
+                self.package_globals("dbt_utils")[name] = _noop
             self.package_globals("dbt_utils").update(union_relations=union_relations, star=star_wrapper)
 
     # ----------------------------------------------------------------- render

@@ -247,7 +247,7 @@ class _Context:
         if self._renderer is None:
             self._renderer = Renderer(
                 self.m.macros, adapter_type=self.m.adapter_type, project_name=self.m.project_name, vars=self._vars,
-                resolve_ref=self._ref, resolve_source=self._source, env_vars=self._env_vars,
+                resolve_ref=self._ref, resolve_source=self._source, env_vars=self._env_vars, graph=self.m.raw,
             )  # fmt: skip
         return self._renderer
 

@@ -11,6 +11,7 @@ working relation of one ``SELECT`` whose columns are *terms*:
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
@@ -38,6 +39,8 @@ class Options:
     """
 
     assume: frozenset = frozenset({"hash", "cast", "concat", "coalesce"})
+    #: give up on a statement after this many seconds (None: no limit)
+    timeout: float | None = None
 
     @classmethod
     def strict(cls) -> "Options":
@@ -217,6 +220,10 @@ class _Fact:
     range_terms: tuple[frozenset, frozenset] | None = None
 
 
+class _Timeout(Exception):
+    pass
+
+
 class _Scope:
     def __init__(self, parent: "_Scope | None"):
         self.parent = parent
@@ -235,6 +242,10 @@ class _Scope:
         self.input_names: set[str] = set()
         self.prefer_alias = False
         self.tables: dict[str, frozenset] = {}
+        self.epoch = 0  # bumped whenever facts about the scope change (filters, grouping)
+        self.alias_cache: dict[tuple, _EInfo] = {}
+        self.cycles = 0
+        self.full_terms: set[str] = set()  # COALESCE(l, r) of FULL JOIN key pairs
         #: alias -> the join that repeats its rows (for the double-counting check)
         self.multiplied: dict[str, JoinInfo] = {}
 
@@ -264,6 +275,7 @@ _NONDET_FUNCS = {
     "RAND", "RANDOM", "UUID", "UUID_STRING", "GEN_RANDOM_UUID", "NEWID", "GENERATE_UUID", "RANDSTR",
     "UNIFORM", "NORMAL", "SEQ1", "SEQ2", "SEQ4", "SEQ8", "NEXTVAL", "RANDN", "UUID4", "UUID7",
 }  # fmt: skip
+_SET_RETURNING = (exp.Unnest, exp.Explode, exp.Posexplode, exp.GenerateSeries, exp.ExplodingGenerateSeries, exp.Anonymous)
 _LOSSY_TYPES = {"DATE", "TIME", "BOOLEAN", "TIMETZ", "DATE32"}
 _RANKS = (exp.Rank, exp.DenseRank)
 
@@ -343,6 +355,8 @@ class Analyzer:
                     rel = r
         except RecursionError:
             self._an.error = "query is nested too deeply to analyse"
+        except _Timeout:
+            self._an.error = f"analysis exceeded the {self.options.timeout:g}s time limit"
         a = self._an
         a.rel = rel
         a.created = created
@@ -367,6 +381,8 @@ class Analyzer:
         self._unknown: set[str] = set()
         self._local = self.catalog.copy()
         self._anon = 0
+        self._ticks = 0
+        self._deadline = None if self.options.timeout is None else time.monotonic() + self.options.timeout
 
     def _locate(self, obj) -> None:
         if getattr(obj, "start", None) is not None:
@@ -557,6 +573,9 @@ class Analyzer:
                 src = self._source(from_.this, scope)
                 self._add_source(scope, src)
                 scope.props = _prefixed(src)
+            elif not any(n for e in sel.expressions for n in e.find_all(*_SET_RETURNING)):
+                # no FROM clause: exactly one row
+                scope.props = Props((Key(frozenset(), True, frozenset(["no FROM"])),))
             self._joins(scope, sel.args.get("joins") or [], sel, sinfo)
             for lat in sel.args.get("laterals") or []:
                 self._lateral_view(scope, lat, sinfo)
@@ -749,6 +768,8 @@ class Analyzer:
                 else:
                     self._issue("ambiguous-column", f"column {name} is ambiguous", col)
             return self._col_info(scope, f"{knowers[0].alias}.{name}")
+        if alias_expr is not None and name in scope.expanding:
+            scope.cycles += 1
         if alias_expr is not None and name not in scope.expanding and (not opens or scope.prefer_alias):
             return self._expand_alias(scope, name, alias_expr)
         if len(opens) == 1:
@@ -773,11 +794,19 @@ class Analyzer:
         return _EInfo(f"?.{name}", frozenset([f"?.{name}"]), is_col=True, det=False, node=col)
 
     def _expand_alias(self, scope: _Scope, name: str, expr: exp.Expression) -> _EInfo:
-        scope.expanding.add(name)
-        try:
-            return self._einfo(scope, expr, True)
-        finally:
-            scope.expanding.discard(name)
+        # select-list aliases may refer to each other in long chains; expand each one once per phase
+        key = (name, scope.epoch, scope.prefer_alias)
+        hit = scope.alias_cache.get(key)
+        if hit is None:
+            top, cycles = not scope.expanding, scope.cycles
+            scope.expanding.add(name)
+            try:
+                hit = self._einfo(scope, expr, True)
+            finally:
+                scope.expanding.discard(name)
+            if top or scope.cycles == cycles:  # a result cut short by a reference cycle is context-dependent
+                scope.alias_cache[key] = hit
+        return replace(hit)
 
     def _col_info(self, scope: _Scope, term: str) -> _EInfo:
         if term.startswith("("):
@@ -821,6 +850,10 @@ class Analyzer:
         return f"({text})"
 
     def _einfo(self, scope: _Scope, e: exp.Expression, need_term: bool = False) -> _EInfo:
+        if self._deadline is not None:
+            self._ticks += 1
+            if not self._ticks & 255 and time.monotonic() > self._deadline:
+                raise _Timeout()
         e = _unwrap(e)
         info = self._einfo_inner(scope, e, need_term)
         if info.node is None:
@@ -935,8 +968,8 @@ class Analyzer:
                 # FULL JOIN merged key columns are registered under this spelling
                 t = f"(COALESCE({kids[0].term}, {kids[1].term}))"
                 rev = f"(COALESCE({kids[1].term}, {kids[0].term}))"
-                if rev in scope.registered and t not in scope.registered:
-                    t = rev
+                if rev in scope.full_terms and t not in scope.full_terms:
+                    t = rev  # the two sides are equal wherever both are present, so the order is immaterial
             return _EInfo(t, deps, inj=inj, null_free=null_free, det=det, window=any(k.window for k in kids),
                           assumptions=assumptions)  # fmt: skip
         if isinstance(e, exp.Nullif):
@@ -1188,6 +1221,7 @@ class Analyzer:
     def _filter(self, scope: _Scope, cond: exp.Expression) -> list[_Fact]:
         facts = self._facts(scope, cond)
         scope.props = _reduce(self._apply(scope.props, facts))
+        scope.epoch += 1
         return facts
 
     def _anti_joins(self, scope: _Scope, sinfo: SelectInfo, facts: Sequence[_Fact]) -> None:
@@ -1573,6 +1607,7 @@ class Analyzer:
         keys = (Key(gset, True, frozenset(["GROUP BY" if gset else "aggregate"])),) if keyed else ()
         scope.props = Props(keys, fds, old.notnull, old.consts, ())
         scope.grouped = True
+        scope.epoch += 1
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
 
@@ -1956,6 +1991,7 @@ def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope
         merged = []
         for a, b in pairs:
             m = f"(COALESCE({a}, {b}))"
+            scope.full_terms.add(m)
             merged.append(m)
             scope.registered.add(m)
             scope.term_deps[m] = frozenset([a, b])

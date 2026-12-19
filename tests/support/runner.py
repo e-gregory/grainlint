@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import sys
+import threading
 import traceback
 
 import duckdb
@@ -27,11 +28,15 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
     stats = {"queries": 0, "invalid": 0, "keyed": 0, "errors": 0}
     for _ in range(queries):
         sql = gen.statement()
+        watchdog = threading.Timer(20, con.interrupt)  # generated cross joins can run away
+        watchdog.start()
         try:
             con.execute(f"create or replace temp table _result as {sql}")
         except duckdb.Error:
             stats["invalid"] += 1
             continue
+        finally:
+            watchdog.cancel()
         stats["queries"] += 1
         try:
             a = an.analyze(sql)
