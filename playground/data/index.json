@@ -82,7 +82,7 @@
     },
     "declared_checked": 442,
     "declared_issues": 90,
-    "seconds": 46.34
+    "seconds": 49.34
    },
    "source": "GitLab Data Team dbt project (public fork gitlab.com/laplaudjose/analytics @ 0e2cd0fc)",
    "license": "MIT",
