@@ -165,3 +165,57 @@ def test_any_token_soup_either_parses_or_raises_sqlerror(sql):
                 pos = position(node)
                 if pos is not None:
                     assert 0 <= pos[0] <= pos[1] < len(sql)
+
+
+# GoogleSQL aggregate filter: COUNT(DISTINCT x WHERE cond)
+AGG_WHERE = (
+    "select feed_key, count(distinct trip_key where is_flex = true) as n_flex,\n"
+    "  coalesce(count(distinct trip_key where is_demand = true), 0) as n_demand, sum(hours where is_flex) as h\n"
+    "from trips group by feed_key"
+)
+
+
+def test_bigquery_aggregate_where_is_read_as_a_conditional_argument():
+    tree = parse_one(AGG_WHERE, "bigquery")
+    counts = list(tree.find_all(exp.Count))
+    assert len(counts) == 2
+    for c in counts:
+        (arg,) = c.this.expressions  # DISTINCT IF(cond, x, NULL)
+        assert isinstance(arg, exp.If) and arg.args["true"].name == "trip_key" and isinstance(arg.args["false"], exp.Null)
+    assert isinstance(tree.find(exp.Sum).this, exp.If)
+    # identifiers keep their source positions
+    (ident,) = [i for i in tree.find_all(exp.Identifier) if i.name == "is_demand"]
+    assert AGG_WHERE[ident.meta["start"] : ident.meta["end"] + 1] == "is_demand"
+
+
+def test_bigquery_aggregate_where_keeps_order_by_and_limit():
+    tree = parse_one("select array_agg(x where y > 0 order by z limit 3) from t", "bigquery")
+    assert "IF(y > 0, x, NULL) ORDER BY z LIMIT 3" in tree.sql("bigquery")
+
+
+def test_bigquery_aggregate_where_grain(g):
+    a = g(AGG_WHERE, "bigquery")
+    assert a.error is None and a.grain == "(feed_key)"
+
+
+@pytest.mark.parametrize("dialect", [None, "snowflake", "duckdb", "postgres", "trino"])
+def test_aggregate_where_is_bigquery_only(dialect):
+    with pytest.raises(SqlError):
+        parse(AGG_WHERE, dialect)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select 'count(distinct x where y)' as s from t",  # a string literal is not rewritten
+        "select exists(select 1 from u where u.a = t.a) as e from t",  # a subquery's WHERE is untouched
+    ],
+)
+def test_aggregate_where_leaves_other_text_alone(sql):
+    assert parse_one(sql, "bigquery").sql("bigquery") == parse_one(sql, None).sql("bigquery")
+
+
+@pytest.mark.parametrize("sql", ["select count(distinct x, y where z) from t", "select f(x where) from t"])
+def test_aggregate_where_that_is_not_understood_is_still_a_parse_error(sql):
+    with pytest.raises(SqlError):
+        parse(sql, "bigquery")
