@@ -42,6 +42,17 @@ class RelType:
     def key_status(self, cols: Iterable[str]) -> tuple[str, frozenset] | None:
         return self.props.key_status(frozenset(norm(c) for c in cols))
 
+    def nullable(self, cols: Iterable[str]) -> list[str]:
+        """The columns of ``cols`` that are not known to be non-NULL.
+
+        A key with such a column is unique only among rows where it is non-NULL.  That is
+        enough for a dbt ``unique`` test, but not for a ``MERGE``: ``ON t.k = s.k`` never
+        matches a NULL key, so those rows are inserted again on every run.
+        """
+        cs = [norm(c) for c in cols]
+        nn = self.props.closure(cs).nn
+        return [c for c in cs if c not in nn]
+
     def all_columns(self) -> list[str]:
         """Known columns plus any column mentioned by a key, FD or nullability fact."""
         out = dict.fromkeys(self.columns)

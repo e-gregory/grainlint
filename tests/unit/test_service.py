@@ -116,7 +116,7 @@ def test_json_boundary():
     out = json.loads(analyze_json(json.dumps({"sql": "select 1 as one"})))
     assert out["ok"] and out["grain"] == "(single row)"
     assert json.loads(analyze_json("{not json"))["ok"] is False
-    assert set(rules()) == {f"GL0{i}" for i in range(8)}
+    assert set(rules()) == {f"GL0{i}" for i in range(9)}
 
 
 @settings(max_examples=150, deadline=None)

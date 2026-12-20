@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel
 
 from .props import ALL, FD, Cond, Key, Props, _prune, composite
@@ -1002,21 +1003,49 @@ class Analyzer:
                 window=any(k.window for k in kids),
                 assumptions=frozenset().union(*[k.assumptions for k in real], ["assume:hash"]) if inj else frozenset(),
             )  # fmt: skip
+        if isinstance(e, exp.ConcatWs):
+            # CONCAT_WS skips NULL arguments: ('a', NULL, 'b') and ('a', 'b', NULL) give the same
+            # string, so it is injective only over parts that are never NULL
+            sep, parts_nodes = (e.expressions[0], e.expressions[1:]) if e.expressions else (None, [])
+            sep_lit = _literal(sep) if sep is not None else None
+            kids = [self._einfo(scope, p) for p in parts_nodes]
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            if sep is not None:
+                deps |= self._einfo(scope, sep).deps
+            real = [k for k in kids if k.const is None]
+            det = all(k.det for k in kids)
+            inj = None
+            null_free = sep_lit not in (None, "NULL")  # NULL only when the separator is
+            if (
+                real and all(k.inj and k.null_free for k in real) and sep_lit not in (None, "NULL", "''")
+                and (len(real) == 1 or self._assume("concat"))
+            ):  # fmt: skip
+                inj = "strict"
+            assumptions = frozenset()
+            if inj:
+                assumptions = frozenset().union(*[k.assumptions for k in real])
+                if len(real) > 1:
+                    assumptions |= frozenset(["assume:concat"])
+            return _EInfo(term(), deps, inj=inj, null_free=null_free, det=det, window=any(k.window for k in kids),
+                          assumptions=assumptions)  # fmt: skip
         if isinstance(e, (exp.DPipe, exp.Concat)):
             parts_nodes = _concat_parts(e)
             kids = [self._einfo(scope, p) for p in parts_nodes]
             deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
             real = [k for k in kids if k.const is None]
-            null_free = all(k.null_free for k in kids)
+            parts_null_free = all(k.null_free for k in kids)
             det = all(k.det for k in kids)
             inj = None
             strict_null = False
-            null_propagating = isinstance(e, exp.DPipe) or self.dialect not in ("postgres", "redshift", "duckdb", "mysql", "tsql")
+            # NULL-propagating (any NULL part makes the result NULL) or NULL-as-empty-string; the
+            # latter is injective only over parts that are never NULL: (NULL, 'b') and ('', 'b') collide
+            null_propagating = not self._concat_skips_nulls(e)
+            null_free = parts_null_free or (not null_propagating and any(k.null_free for k in kids))
             if real and all(k.inj for k in real) and _separated(kids):
-                if len(real) == 1 and (null_propagating or null_free):
+                if len(real) == 1 and (null_propagating or parts_null_free):
                     inj, strict_null = real[0].inj, real[0].strict_null
                 elif len(real) > 1 and self._assume("concat"):
-                    if null_free:
+                    if parts_null_free:
                         inj, strict_null = "strict", all(k.strict_null for k in real)
                     elif null_propagating:
                         inj, strict_null = "lax", all(k.strict_null for k in real)
@@ -1086,6 +1115,17 @@ class Analyzer:
         elif isinstance(e, (exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime)):
             null_free = True
         return _EInfo(term(), deps, null_free=null_free, det=det, window=any(k.window for k in kids))
+
+    def _concat_skips_nulls(self, e: exp.Expression) -> bool:
+        """Does this concatenation treat a NULL part as an empty string (instead of returning NULL)?
+
+        PostgreSQL, DuckDB, SQL Server and friends do so for ``CONCAT`` (sqlglot marks those
+        ``coalesce``), Oracle for both ``CONCAT`` and ``||``.  Elsewhere both return NULL.
+        """
+        if self.dialect == "oracle":
+            return True
+        coalescing = Dialect.get_or_raise(self.dialect).CONCAT_COALESCE
+        return any(isinstance(n, exp.Concat) and (coalescing or bool(n.args.get("coalesce"))) for n in _concat_ops(e))
 
     def _subquery_expr(self, scope: _Scope, e: exp.Expression) -> _EInfo:
         self._anon += 1
@@ -2003,7 +2043,7 @@ def _limit_one(limit: exp.Expression) -> bool:
 def _concat_parts(e: exp.Expression) -> list[exp.Expression]:
     if isinstance(e, exp.DPipe):
         return _concat_parts(e.this) + _concat_parts(e.expression)
-    if isinstance(e, exp.Concat):
+    if isinstance(e, exp.Concat) and not isinstance(e, exp.ConcatWs):
         out: list[exp.Expression] = []
         for x in e.expressions:
             out += _concat_parts(x)
@@ -2011,6 +2051,17 @@ def _concat_parts(e: exp.Expression) -> list[exp.Expression]:
     if isinstance(e, exp.Paren):
         return _concat_parts(e.this)
     return [e]
+
+
+def _concat_ops(e: exp.Expression) -> list[exp.Expression]:
+    """The ``||`` / ``CONCAT`` nodes that :func:`_concat_parts` flattens."""
+    if isinstance(e, exp.Paren):
+        return _concat_ops(e.this)
+    if isinstance(e, exp.DPipe):
+        return [e] + _concat_ops(e.this) + _concat_ops(e.expression)
+    if isinstance(e, exp.Concat) and not isinstance(e, exp.ConcatWs):
+        return [e] + [n for x in e.expressions for n in _concat_ops(x)]
+    return []
 
 
 def _separated(kids: Sequence[_EInfo]) -> bool:

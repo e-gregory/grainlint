@@ -31,7 +31,7 @@ group by 1"""
 def test_every_cardinality_has_a_rule_and_a_label():
     assert set(_JOIN_CODE) == set(CARD_LABEL)
     assert set(_JOIN_CODE.values()) <= set(RULES)
-    assert sorted(RULES) == [f"GL0{i}" for i in range(8)]
+    assert sorted(RULES) == [f"GL0{i}" for i in range(9)]
 
 
 def test_diagnostic_format_is_path_line_col_code_message():
