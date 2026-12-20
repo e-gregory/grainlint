@@ -203,6 +203,8 @@ class ProjectAnalysis:
             "joins": len(joins), "join_cardinality": cards,
             "declared_checked": sum(len(r.declared) for r in ms),
             "declared_issues": len(self.declared_issues()),
+            # disabled tests count as facts only with use_disabled_tests; otherwise their grains are missing
+            "unique_tests_disabled": 0 if self.manifest.use_disabled_tests else len(self.manifest.disabled_tests),
             "seconds": round(self.seconds, 2),
         }  # fmt: skip
 
@@ -220,7 +222,8 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                      project_dir: str | None = None, vars: Mapping[str, Any] | None = None,
                      select: Iterable[str] | None = None, trust_unique_key: bool = True,
                      trust_constraints: bool = False, env_vars: Mapping[str, str] | None = None,
-                     progress: Callable[[int, int], None] | None = None) -> ProjectAnalysis:  # fmt: skip
+                     progress: Callable[[int, int], None] | None = None,
+                     use_disabled_tests: bool = False) -> ProjectAnalysis:  # fmt: skip
     """Infer grain for every model of a dbt project.
 
     ``trust_unique_key``  treat an incremental model's ``unique_key`` as a key of the
@@ -229,7 +232,7 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                           constraints as facts rather than as claims to verify
     """
     if not isinstance(manifest, Manifest):
-        manifest = load_manifest(manifest, project_dir)
+        manifest = load_manifest(manifest, project_dir, use_disabled_tests)
     t0 = time.time()
     pa = ProjectAnalysis(manifest)
     ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints)
@@ -261,6 +264,7 @@ class _Context:
         self._renderer: Renderer | None = None
         self._vars = {**manifest.vars, **dict(vars or {})}
         self._env_vars = env_vars
+        self._columns_by_relation: dict[str, list[str]] | None = None
 
     # ---------------------------------------------------------------- render
     @property
@@ -269,8 +273,21 @@ class _Context:
             self._renderer = Renderer(
                 self.m.macros, adapter_type=self.m.adapter_type, project_name=self.m.project_name, vars=self._vars,
                 resolve_ref=self._ref, resolve_source=self._source, env_vars=self._env_vars, graph=self.m.raw,
+                columns_for=self._columns_for,
             )  # fmt: skip
         return self._renderer
+
+    def _columns_for(self, relation: Any) -> list[str]:
+        """Documented columns of a relation, standing in for ``adapter.get_columns_in_relation``."""
+        if self._columns_by_relation is None:
+            self._columns_by_relation = {}
+            for n in self.m.nodes.values():
+                if n.columns:
+                    self._columns_by_relation[".".join(norm(p) for p in n.catalog_name.split("."))] = list(n.columns)
+                    if n.alias or n.name:
+                        self._columns_by_relation.setdefault(norm(n.alias or n.name), list(n.columns))
+        rel = ".".join(norm(p) for p in str(relation).split("."))
+        return self._columns_by_relation.get(rel) or self._columns_by_relation.get(rel.split(".")[-1]) or []
 
     def _relation(self, n: Node) -> Relation:
         return Relation(n.database, n.schema, n.alias or n.name, n.catalog_name)
@@ -300,7 +317,7 @@ class _Context:
             sql = self.renderer.render(node.raw_code, this=self._relation(node), config=node.config,
                                        model={"name": node.name, "unique_id": node.unique_id, "alias": node.alias,
                                               "config": node.config, "path": node.path, "tags": node.tags},
-                                       incremental=incremental)  # fmt: skip
+                                       incremental=incremental, package=node.package_name)  # fmt: skip
         finally:
             self.current = None
         return sql, "rendered"
@@ -383,6 +400,12 @@ class _Context:
         res.analysis = a
         if a.error:
             res.status, res.error = "parse-error", a.error[:300]
+            calls = self.renderer.db_calls if origin == "rendered" and self._renderer is not None else set()
+            if calls:
+                # the SQL is incomplete because a macro needed query results, not because it is invalid
+                res.status = "needs-database"
+                res.error = (f"rendering needs a database ({', '.join(sorted(calls))}); run `dbt compile` and point "
+                             f"grainlint at that manifest to analyse this model. Parser said: {a.error}")[:300]  # fmt: skip
             return RelType(tuple(node.columns), True, Props())
         rel = a.rel
         if node.materialized == "incremental" and node.raw_code and "is_incremental" in node.raw_code and origin == "rendered":

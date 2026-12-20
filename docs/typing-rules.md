@@ -231,6 +231,8 @@ model's inferred grain is the catalog entry its children see.
 | incremental model without a merge key | per-run keys do not carry over to the table |
 | snapshot | `(unique_key, dbt_valid_from)`, `dbt_scd_id`, and `unique_key` among rows with `dbt_valid_to IS NULL` |
 | tests with a `where` config | not used as facts (`conditional`) |
+| tests with `enabled: false` | not used as facts (counted and warned about); facts with `--use-disabled-tests` |
+| variants such as `incremental_unique_combination_of_columns` | not facts: they check only recent rows |
 
 A model's **known grain** is the inferred grain plus the tested and declared keys. Tests are
 taken as facts for *downstream* models; for the model itself each test gets a verdict:

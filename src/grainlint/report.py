@@ -21,7 +21,9 @@ def _loc(r: ModelResult, line: int | None = None) -> str:
 def project_text(pa: ProjectAnalysis) -> str:
     s = pa.summary()
     c = s["join_cardinality"]
-    fan = c.get("one_to_many", 0) + c.get("many_to_many", 0) + c.get("cross", 0)
+    # "fan-out" counts what --show fanout lists; deliberate cross joins are reported on their own
+    fan = c.get("one_to_many", 0) + c.get("many_to_many", 0)
+    cross = f", {c['cross']} cross" if c.get("cross") else ""
     lines = [
         f"{pa.manifest.project_name or 'project'}: {s['models']} models, {s['analysed']} analysed in {s['seconds']}s",
         f"  grain known for {s['grain_known']} models ({s['grain_inferred']} inferred from SQL, "
@@ -29,7 +31,7 @@ def project_text(pa: ProjectAnalysis) -> str:
         f"  unique tests: {s['unique_tests']} total, {s['unique_tests_proven']} already proven by static analysis "
         f"({s['unique_tests_proven_without_assumptions']} without any assumption), "
         f"{s['unique_tests_implied_by_sibling']} implied by another test",
-        f"  joins: {s['joins']} total, {fan} fan-out, {c.get('unknown', 0)} unknown granularity, "
+        f"  joins: {s['joins']} total, {fan} fan-out{cross}, {c.get('unknown', 0)} unknown granularity, "
         f"{c.get('many_to_one', 0)} many-to-one, {c.get('one_to_one', 0)} one-to-one",
         f"  declared unique_key checks: {s['declared_checked']} checked, {s['declared_issues']} not proven or mismatched",
         f"  double-counting aggregates: {len(pa.double_counts())}",
@@ -37,7 +39,14 @@ def project_text(pa: ProjectAnalysis) -> str:
     bad = {k: v for k, v in s["status"].items() if k != "ok"}
     if bad:
         lines.append("  not analysed: " + ", ".join(f"{v} {k}" for k, v in sorted(bad.items())))
+    if s.get("unique_tests_disabled"):
+        lines.append(_disabled_warning(s["unique_tests_disabled"]))
     return "\n".join(lines)
+
+
+def _disabled_warning(n: int) -> str:
+    return (f"  warning: {n} uniqueness test(s) are disabled in this project, so the grains they assert are unknown "
+            "here and findings that depend on them are missing; --use-disabled-tests treats them as facts")  # fmt: skip
 
 
 def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
@@ -52,12 +61,15 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
         f"| ... already proven by the SQL | {s['unique_tests_proven']} ({s['unique_tests_proven_without_assumptions']} with no assumptions) |",
         f"| ... implied by a sibling test | {s['unique_tests_implied_by_sibling']} |",
         f"| Joins | {s['joins']} |",
-        f"| ... fan-out | {c.get('one_to_many', 0) + c.get('many_to_many', 0) + c.get('cross', 0)} |",
+        f"| ... fan-out | {c.get('one_to_many', 0) + c.get('many_to_many', 0)} |",
+        f"| ... cross | {c.get('cross', 0)} |",
         f"| ... unknown granularity | {c.get('unknown', 0)} |",
         f"| Double-counting aggregates | {len(pa.double_counts())} |",
         f"| Declared keys not proven / mismatched | {s['declared_issues']} of {s['declared_checked']} |",
         "",
     ]  # fmt: skip
+    if s.get("unique_tests_disabled"):
+        out += [f"> **Warning:** {_disabled_warning(s['unique_tests_disabled']).strip()[len('warning: '):]}", ""]
 
     def section(title: str, rows: list[str], total: int, blurb: str) -> None:
         out.append(f"## {title} ({total})")

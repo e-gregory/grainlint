@@ -156,6 +156,25 @@ class _NoResult:
         return ""
 
 
+class _Column:
+    """Minimal stand-in for ``dbt.adapters.base.Column``: a documented column with no known type."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.column = name
+        self.quoted = f'"{name}"'
+        self.data_type = ""
+        self.dtype = ""
+
+    def __str__(self) -> str:
+        return self.name
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        return _noop
+
+
 class _Config:
     def __init__(self, cfg: Mapping[str, Any]):
         self._cfg = dict(cfg)
@@ -225,11 +244,16 @@ class _Macro:
         if self._fn is None:
             try:
                 tpl = self.r.env.from_string(self.sql, globals=self.r.package_globals(self.package))
-                self._fn = getattr(tpl.module, self.name)
+                # Jinja does not export names starting with "_" from a template module, but dbt
+                # macros such as ``_as_helper`` are ordinary macros: read them from the context
+                ctx = tpl.new_context()
+                for _ in tpl.root_render_func(ctx):
+                    pass
+                self._fn = ctx.vars.get(self.name)
             except jinja2.TemplateError as e:
                 raise RenderError(f"macro {self.package}.{self.name}: {e}") from e
-            except AttributeError:
-                raise RenderError(f"macro {self.package}.{self.name} could not be loaded") from None
+            if self._fn is None:
+                raise RenderError(f"macro {self.package}.{self.name} could not be loaded")
         return self._fn
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -253,7 +277,7 @@ class Renderer:
                  project_name: str = "", vars: Mapping[str, Any] | None = None, target: Mapping[str, Any] | None = None,
                  resolve_ref: Callable[..., Relation] | None = None, resolve_source: Callable[..., Relation] | None = None,
                  env_vars: Mapping[str, str] | None = None, graph: Mapping[str, Any] | None = None,
-                 execute: bool = True):  # fmt: skip
+                 execute: bool = True, columns_for: Callable[[Any], list[str]] | None = None):  # fmt: skip
         if jinja2 is None:  # pragma: no cover
             raise RenderError("jinja2 is required to render models without compiled_code (pip install grainlint[dbt])")
         self.adapter_type = adapter_type
@@ -265,6 +289,10 @@ class Renderer:
         self.depth = 0
         self.incremental = False
         self.execute = execute
+        #: documented column names of a relation (from the manifest), used where dbt would ask the database
+        self.columns_for = columns_for or (lambda rel: [])
+        #: what the last render asked of the database; when the result does not parse, this explains why
+        self.db_calls: set[str] = set()
         self.graph = graph or {}
         self.env = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"], autoescape=False)
         self.env.filters.update(as_bool=lambda x: x, as_native=lambda x: x, as_number=lambda x: x, as_text=lambda x: x)
@@ -332,9 +360,13 @@ class Renderer:
         def ret(value: Any = None) -> None:
             raise _Return(value)
 
+        rendered_vars: dict[str, Any] = {}
+
         def var(name: str, default: Any = None) -> Any:
             if name in self.vars:
-                return self.vars[name]
+                if name not in rendered_vars:
+                    rendered_vars[name] = self._render_value(self.vars[name])
+                return rendered_vars[name]
             return default if default is not None else f"var_{name}"
 
         def env_var(name: str, default: Any = None) -> Any:
@@ -345,11 +377,24 @@ class Renderer:
         def raise_error(msg: str = "", *_: Any, **__: Any) -> None:
             raise RenderError(f"compiler error raised by macro: {msg}")
 
+        def db(name: str, result: Callable[..., Any]) -> Callable[..., Any]:
+            def call(*a: Any, **k: Any) -> Any:
+                self.db_calls.add(name)
+                return result(*a, **k)
+
+            return call
+
+        def get_columns_in_relation(relation: Any = None, *_: Any, **__: Any) -> list[_Column]:
+            cols = self.columns_for(relation) if relation is not None else []
+            if not cols:
+                self.db_calls.add("get_columns_in_relation")
+            return [_Column(c) for c in cols]
+
         adapter = _Obj(
             dispatch=self._dispatch,
             type=lambda: self.adapter_type,
             quote=lambda x: f'"{x}"',
-            get_columns_in_relation=lambda *a, **k: [],
+            get_columns_in_relation=get_columns_in_relation,
             get_relation=lambda *a, **k: None,
             get_missing_columns=lambda *a, **k: [],
             list_relations_without_caching=lambda *a, **k: [],
@@ -359,7 +404,8 @@ class Renderer:
         def ref(*args: Any, **kwargs: Any) -> Relation:
             return self.resolve_ref(*args, **kwargs)
 
-        def source(*args: Any) -> Relation:
+        def source(*args: Any, **_: Any) -> Relation:
+            # keyword arguments such as database=... override where the source lives, not which source it is
             return self.resolve_source(*args)
 
         def statement(*_: Any, **kwargs: Any) -> str:
@@ -397,9 +443,9 @@ class Renderer:
                                    raise_database_error=raise_error),  # fmt: skip
                 "log": lambda *a, **k: "",
                 "print": lambda *a, **k: "",
-                "run_query": lambda *a, **k: _NoResult(),
+                "run_query": db("run_query", lambda *a, **k: _NoResult()),
                 "statement": statement,
-                "load_result": lambda *a, **k: _NoResult(),
+                "load_result": db("run_query", lambda *a, **k: _NoResult()),
                 "store_result": lambda *a, **k: "",
                 "modules": _Obj(datetime=datetime, re=re, itertools=itertools),
                 "run_started_at": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
@@ -456,17 +502,45 @@ class Renderer:
             ns._macros["star"] = star_wrapper
             ns._macros["get_relations_by_pattern"] = lambda *a, **k: []
             ns._macros["get_relations_by_prefix"] = lambda *a, **k: []
-            ns._macros["get_query_results_as_dict"] = lambda *a, **k: _NoResult()
-            ns._macros["get_column_values"] = lambda *a, default=None, **k: default if default is not None else []
-            ns._macros["get_single_value"] = lambda *a, default=None, **k: default
+            def tracked(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+                def call(*a: Any, **k: Any) -> Any:
+                    self.db_calls.add(name)
+                    return fn(*a, **k)
+
+                return call
+
+            ns._macros["get_query_results_as_dict"] = tracked("get_query_results_as_dict", lambda *a, **k: _NoResult())
+            ns._macros["get_column_values"] = tracked(
+                "get_column_values", lambda *a, default=None, **k: default if default is not None else [])
+            ns._macros["get_single_value"] = tracked("get_single_value", lambda *a, default=None, **k: default)
             for name in ("_is_relation", "_is_ephemeral"):
                 ns._macros[name] = _noop
                 self.package_globals("dbt_utils")[name] = _noop
             self.package_globals("dbt_utils").update(union_relations=union_relations, star=star_wrapper)
 
+    def _render_value(self, value: Any, depth: int = 0) -> Any:
+        """Render Jinja inside a ``dbt_project.yml`` var, as dbt does when it loads the project.
+
+        ``vars: {start: "{{ env_var('START', '2024-01-01') }}"}`` is a plain string in the YAML;
+        without this, the template text itself would be pasted into the model's SQL.
+        """
+        if depth > 20:
+            return value
+        if isinstance(value, str) and ("{{" in value or "{%" in value):
+            try:
+                return self.env.from_string(value).render()
+            except Exception:  # an unrenderable var stays as written, like any other unknown
+                return value
+        if isinstance(value, list):
+            return [self._render_value(v, depth + 1) for v in value]
+        if isinstance(value, dict):
+            return {k: self._render_value(v, depth + 1) for k, v in value.items()}
+        return value
+
     # ----------------------------------------------------------------- render
     def render(self, raw_code: str, *, this: Relation | None = None, config: Mapping[str, Any] | None = None,
-               model: Mapping[str, Any] | None = None, incremental: bool = False) -> str:  # fmt: skip
+               model: Mapping[str, Any] | None = None, incremental: bool = False,
+               package: str | None = None) -> str:  # fmt: skip
         g = self.env.globals
         cfg = _Config(config or {})
         g["config"] = cfg
@@ -477,8 +551,11 @@ class Renderer:
         g["database"] = (this.database if this else None) or self.target.database
         self.incremental = incremental
         self.depth = 0
+        self.db_calls = set()
+        # a package's models call that package's macros without a prefix
+        pkg_globals = self.package_globals(package) if package and package != self.project_name else None
         try:
-            return self.env.from_string(raw_code).render()
+            return self.env.from_string(raw_code, globals=pkg_globals).render()
         except RenderError:
             raise
         except _Return as r:

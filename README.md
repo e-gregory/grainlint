@@ -124,7 +124,18 @@ dependency order. The grain inferred for a model becomes a known fact for its ch
 `unique`, `not_null` and `dbt_utils.unique_combination_of_columns` tests on upstream models
 are taken as known grains, as are an incremental model's `unique_key` and a snapshot's keys.
 Jinja is rendered offline (`ref`, `source`, `var`, `config`, `is_incremental`, project and
-package macros); a compiled manifest is used as it is.
+package macros); a compiled manifest is used as it is. Jinja inside `dbt_project.yml` vars is
+rendered too, as dbt does (`"{{ env_var('START', '2024-01-01') }}"`).
+
+There is no database, so a macro that asks one (`run_query`, `dbt_utils.get_column_values`,
+`adapter.get_columns_in_relation` on a relation whose columns are not documented) gets an
+empty answer. When that leaves SQL that does not parse, the model is reported as
+`needs-database` rather than as a parse error: run `dbt compile` and point grainlint at that
+manifest to analyse it. Documented columns (from the YAML) answer
+`get_columns_in_relation`.
+
+Tests switched off with `enabled: false` are not facts, so the grains they assert are
+unknown; the report warns when a project has any. `--use-disabled-tests` takes them as facts.
 
 Each `unique` test gets a verdict:
 

@@ -102,7 +102,7 @@ def _columns_arg(v: Any) -> tuple[str, ...] | None:
     return tuple(out)
 
 
-def test_fact(node: Mapping[str, Any]) -> TestFact | None:
+def test_fact(node: Mapping[str, Any], ignore_enabled: bool = False) -> TestFact | None:
     """Translate a manifest test node into a uniqueness / not-null fact, if it is one."""
     meta = node.get("test_metadata") or {}
     name = meta.get("name")
@@ -114,7 +114,8 @@ def test_fact(node: Mapping[str, Any]) -> TestFact | None:
     cfg = node.get("config") or {}
     severity = str(cfg.get("severity") or "error").lower()
     error_if = str(cfg.get("error_if") or "!= 0").replace(" ", "")
-    enforced = severity == "error" and error_if in ("!=0", ">0", ">=1") and not cfg.get("limit") and cfg.get("enabled", True)
+    enforced = (severity == "error" and error_if in ("!=0", ">0", ">=1") and not cfg.get("limit")
+                and (ignore_enabled or cfg.get("enabled", True)))  # fmt: skip
     common = dict(unique_id=node["unique_id"], name=full, where=cfg.get("where"), severity=severity, enforced=bool(enforced))
     col = kw.get("column_name") or node.get("column_name")
     if full in ("unique", "dbt_expectations.expect_column_values_to_be_unique", "dbt_constraints.unique_key", "elementary.unique"):
@@ -123,7 +124,9 @@ def test_fact(node: Mapping[str, Any]) -> TestFact | None:
     if full == "not_null" or full == "dbt_expectations.expect_column_values_to_not_be_null":
         cols = _columns_arg(col)
         return TestFact(kind="not_null", columns=cols, **common) if cols else None
-    if name == "unique_combination_of_columns":  # dbt_utils, or a project-local copy
+    # dbt_utils, or a project-local copy. Not variants such as incremental_unique_combination_of_columns:
+    # those check only recent rows, which says nothing about the whole table
+    if name == "unique_combination_of_columns":
         cols = _columns_arg(kw.get("combination_of_columns"))
         return TestFact(kind="unique", columns=cols, strict=True, **common) if cols else None
     if full == "dbt_expectations.expect_compound_columns_to_be_unique":
@@ -156,8 +159,11 @@ def _constraint_facts(node: Mapping[str, Any]) -> list[TestFact]:
 
 
 class Manifest:
-    def __init__(self, data: Mapping[str, Any], project_dir: str | None = None):
+    def __init__(self, data: Mapping[str, Any], project_dir: str | None = None, use_disabled_tests: bool = False):
         self.raw = data
+        #: uniqueness / not-null tests switched off with ``enabled: false``; facts only with ``use_disabled_tests``
+        self.disabled_tests: list[TestFact] = []
+        self.use_disabled_tests = use_disabled_tests
         md = data.get("metadata") or {}
         self.adapter_type: str = md.get("adapter_type") or "snowflake"
         self.project_name: str = md.get("project_name") or ""
@@ -205,14 +211,21 @@ class Manifest:
         self.vars = _project_vars(project_dir, self.project_name)
 
     def _attach_tests(self, data: Mapping[str, Any]) -> None:
-        for uid, n in (data.get("nodes") or {}).items():
+        tests = [(n, False) for n in (data.get("nodes") or {}).values()]
+        # dbt moves disabled nodes out of "nodes" into "disabled": {unique_id: [node, ...]}
+        tests += [(n, True) for group in (data.get("disabled") or {}).values() for n in (group or []) if isinstance(n, dict)]
+        for n, disabled in tests:
             if n.get("resource_type") != "test":
                 continue
-            if (n.get("config") or {}).get("enabled") is False:
-                continue
-            fact = test_fact(n)
+            disabled = disabled or (n.get("config") or {}).get("enabled") is False
+            fact = test_fact(n, ignore_enabled=True) if disabled else test_fact(n)
             if fact is None:
                 continue
+            if disabled:
+                if fact.kind == "unique":
+                    self.disabled_tests.append(fact)
+                if not self.use_disabled_tests:
+                    continue
             target = n.get("attached_node")
             if not target:
                 deps = (n.get("depends_on") or {}).get("nodes") or []
@@ -307,9 +320,10 @@ def _project_vars(project_dir: str | None, project_name: str) -> dict[str, Any]:
     return out
 
 
-def load_manifest(path_or_data: str | os.PathLike | Mapping[str, Any], project_dir: str | None = None) -> Manifest:
+def load_manifest(path_or_data: str | os.PathLike | Mapping[str, Any], project_dir: str | None = None,
+                  use_disabled_tests: bool = False) -> Manifest:  # fmt: skip
     if isinstance(path_or_data, Mapping):
-        return Manifest(path_or_data, project_dir)
+        return Manifest(path_or_data, project_dir, use_disabled_tests)
     path = os.fspath(path_or_data)
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -317,4 +331,4 @@ def load_manifest(path_or_data: str | os.PathLike | Mapping[str, Any], project_d
         guess = os.path.dirname(os.path.dirname(os.path.abspath(path)))
         if os.path.exists(os.path.join(guess, "dbt_project.yml")):
             project_dir = guess
-    return Manifest(data, project_dir)
+    return Manifest(data, project_dir, use_disabled_tests)

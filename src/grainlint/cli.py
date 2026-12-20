@@ -52,7 +52,7 @@ def _project(args: argparse.Namespace):
     path = args.manifest or os.path.join(args.project_dir or ".", "target", "manifest.json")
     if not os.path.exists(path):
         raise SystemExit(f"manifest not found: {path} (run `dbt parse` or pass --manifest)")
-    manifest = load_manifest(path, args.project_dir)
+    manifest = load_manifest(path, args.project_dir, use_disabled_tests=getattr(args, "use_disabled_tests", False))
     variables = json.loads(args.vars) if getattr(args, "vars", None) else None
     return analyze_manifest(
         manifest, options=_options(args), vars=variables, select=getattr(args, "select", None) or None,
@@ -196,6 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-trust-unique-key", action="store_true",
                         help="do not take an incremental model's unique_key as the table's key unless the SQL proves it")  # fmt: skip
         sp.add_argument("--trust-constraints", action="store_true", help="treat model contract constraints as facts")
+        sp.add_argument("--use-disabled-tests", action="store_true",
+                        help="treat uniqueness tests switched off with enabled: false as facts")  # fmt: skip
 
     s = sub.add_parser("sql", help="analyse SQL files (or stdin)")
     s.add_argument("files", nargs="*", help="SQL files; '-' or nothing reads stdin")
