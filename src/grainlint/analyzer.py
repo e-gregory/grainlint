@@ -337,11 +337,30 @@ def _null_safe_or(e: exp.Or) -> tuple[exp.Expression, exp.Expression] | None:
             continue
         tested = []
         for part in (_unwrap(nulls.this), _unwrap(nulls.expression)):
-            if isinstance(part, exp.Is) and isinstance(part.expression, exp.Null):
-                tested.append(part.this.sql())
+            test = _null_test(part)
+            if test is not None and not test[1]:
+                tested.append(test[0].sql())
         if sorted(tested) == sorted([eq.this.sql(), eq.expression.sql()]) and tested[0] != tested[1]:
             return eq.this, eq.expression
     return None
+
+
+def _null_test(e: exp.Expression) -> tuple[exp.Expression, bool] | None:
+    """``(x, negated)`` when ``e`` is ``x IS NULL`` (False) or ``x IS NOT NULL`` (True).
+
+    sqlglot spells ``IS NOT NULL`` as ``NOT (x IS NULL)`` in most dialects, and as
+    ``Is(x, NULL, negate=True)`` in PostgreSQL.
+    """
+    negated = False
+    e = _unwrap(e)
+    while isinstance(e, exp.Not):
+        negated = not negated
+        e = _unwrap(e.this)
+    if not isinstance(e, exp.Is) or _literal(e.expression) != "NULL":
+        return None
+    if e.args.get("negate"):
+        negated = not negated
+    return e.this, negated
 
 
 def _literal(e: exp.Expression) -> str | None:
@@ -1186,17 +1205,16 @@ class Analyzer:
                 a = self._einfo(scope, c.expressions[0], True)
                 b = self._einfo(scope, c.expressions[1], True)
                 out.append(_Fact("eq", a, b, null_safe=True))
-            elif isinstance(c, exp.Is):
+            elif _null_test(c) is not None:
+                operand, negated = _null_test(c)
+                out.append(_Fact("not_null" if negated else "is_null", self._einfo(scope, operand, True)))
+            elif isinstance(c, exp.Is) and not c.args.get("negate"):
                 a = self._einfo(scope, c.this, True)
                 rhs = _literal(c.expression)
-                if rhs == "NULL":
-                    out.append(_Fact("is_null", a))
-                elif rhs in ("TRUE", "FALSE"):
+                if rhs in ("TRUE", "FALSE"):
                     out.append(_Fact("const", a, value=rhs))
                 else:
                     out.append(_Fact("other", deps=a.deps))
-            elif isinstance(c, exp.Not) and isinstance(_unwrap(c.this), exp.Is) and _literal(_unwrap(c.this).expression) == "NULL":
-                out.append(_Fact("not_null", self._einfo(scope, _unwrap(c.this).this, True)))
             elif isinstance(c, exp.In) and c.args.get("query") is None and len(c.expressions) == 1 and _literal(c.expressions[0]):
                 out.append(_Fact("const", self._einfo(scope, c.this, True), value=_literal(c.expressions[0])))
             elif isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)) and self._row_number_bound(scope, c) is not None:

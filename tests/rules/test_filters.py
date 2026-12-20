@@ -61,3 +61,31 @@ def test_constant_columns_are_recorded(g):
     rel = g("select order_id, status from orders where status = 'paid'").rel
     assert rel.props.consts.get("status") == "'paid'"
     assert rel.props.closure([]).has("status")
+
+
+# sqlglot reads PostgreSQL's IS NOT NULL as Is(x, NULL, negate=True), not NOT (x IS NULL):
+# it must not be taken for IS NULL
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb", "snowflake"])
+def test_is_not_null_is_not_is_null(g, dialect):
+    assert g.grain("select day, currency from daily_rates where currency is not null", dialect) == "(currency, day)"
+    assert g.grain("select day from daily_rates where currency is null", dialect) == "(day)"
+    assert g.grain("select day from daily_rates where not (currency is not null)", dialect) == "(day)"
+    rel = g("select email from customers where email is not null", dialect).rel
+    assert rel.describe() == "(email)" and "email" in rel.props.notnull
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_is_not_null_on_the_right_side_is_not_an_anti_join(g, dialect):
+    sql = "select o.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id where i.order_id is not null"
+    assert g.cards(sql, dialect) == ["one_to_many"]
+    sql = "select o.order_id from orders o left join order_items i on i.order_id = o.order_id where i.order_id is null"
+    assert g.cards(sql, dialect) == ["anti"]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_is_not_null_pair_is_not_null_safe_equality(g, dialect):
+    # a = b OR (a IS NOT NULL AND b IS NOT NULL) does not make a and b interchangeable
+    sql = ("select o.order_id, c.customer_id from orders o join customers c "
+           "on o.customer_id = c.customer_id or (o.customer_id is not null and c.customer_id is not null)")
+    assert g.cards(sql, dialect) != ["many_to_one"]
+    assert g.grain("select line_no from order_items where order_id is not true", dialect) == "unknown"
