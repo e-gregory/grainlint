@@ -1,6 +1,6 @@
 """LEAD-built validity ranges, checked against data.
 
-A join ``r.lo <= l.v AND l.v < r.hi`` on ``hi = LEAD(lo) OVER (PARTITION BY p ORDER BY lo)``
+Ties on (p, lo), NULL lo and both NULL orderings are included.  A join ``r.lo <= l.v AND l.v < r.hi`` on ``hi = LEAD(lo) OVER (PARTITION BY p ORDER BY lo)``
 plus ``r.p = l.p`` is labelled right-unique when the ranges provably do not overlap.  Here
 random tables (with NULLs, ties where no key is declared, and many spellings of the window
 and of the join condition) are joined in DuckDB, and every right-unique claim is checked by
@@ -23,6 +23,10 @@ WINDOWS = [
     "lead(d, 1, 1000) over (partition by p order by d)",
     "lead(d, 1, x) over (partition by p order by d nulls first)",
     "lead(d) over (partition by p order by d, x)",
+    "lead(d) over (partition by p order by d nulls last)",
+    "lead(d) over (partition by p order by d asc nulls first)",
+    "lead(d, 1, 1000) over (partition by p order by d nulls last)",
+    "lead(d, 1, x) over (partition by p order by d nulls last)",
     # not consecutive ranges: never claimed
     "lead(d, 2) over (partition by p order by d)",
     "lead(d) over (partition by p order by d desc)",
@@ -49,11 +53,13 @@ KINDS = ["join", "left join"]
 def load(con, rng: random.Random, unique: bool) -> None:
     con.execute("create or replace table r (p integer, d integer, x integer)")
     con.execute("create or replace table l (id integer, p integer, v integer, x integer)")
-    pnull = rng.choice([0.0, 0.15])
+    pnull = rng.choice([0.0, 0.15, 0.3])
     seen: set = set()
     rows = []
     for _ in range(rng.randint(5, 30)):
         row = tuple(None if rng.random() < pnull else rng.randint(0, 4) for _ in range(2)) + (rng.randint(0, 6),)
+        if not unique and rows and rng.random() < 0.3:
+            row = rows[-1][:2] + (rng.randint(0, 6),)  # a tie on (p, d), NULLs included
         if unique and row[:2] in seen:
             continue
         seen.add(row[:2])
@@ -90,10 +96,7 @@ def test_lead_range_claims_hold_on_data(seed):
             if kind == "left join":
                 assert "(id)" in a.grain.split(" | "), (sql, a.grain)
     con.close()
-    if unique:
-        assert claims > 0  # the check has to have something to check
-    else:
-        assert claims == 0  # without a key on (p, d) nothing is claimed
+    assert claims > 0  # the check has to have something to check, with and without a key on (p, d)
 
 
 def test_a_closed_upper_bound_does_match_two_ranges():

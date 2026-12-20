@@ -191,7 +191,7 @@ as a fan-out until that key is declared.
                 unique only if the ranges do not overlap, which is not provable here (GL06)
     T-LEAD      ...except when the ranges are consecutive by construction:
                   hi = LEAD(lo [, 1 [, default]]) OVER (PARTITION BY P ORDER BY lo [ASC])
-                  with (P, lo) a key of the window's input, and the join pins P by equalities
+                  (ties in (P, lo) only give empty ranges), and the join pins P by equalities
                   and tests one value v with  r.lo <= v AND v < r.hi
                   (or (v < r.hi OR r.hi IS NULL), the open-ended last range).
                 Then each v falls in at most one range: the right side is unique (basis

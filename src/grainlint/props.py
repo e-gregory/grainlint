@@ -124,7 +124,7 @@ class Range:
 
     Among the rows that share ``part`` (NULLs grouped together, as PARTITION BY does), the
     half-open intervals ``[lo, hi)`` are pairwise disjoint: sorted by ``lo``, each one ends
-    where the next one starts.  ``hi`` is NULL only on the row with the greatest ``lo`` (or
+    where the next one starts (rows tied on ``lo`` get the empty ``[lo, lo)``, all but the last).  ``hi`` is NULL only on the row with the greatest ``lo`` (or
     when ``lo`` is NULL, and such a row matches no range condition), so ``[lo, +inf)`` for a
     NULL ``hi`` does not overlap either.  So a row of another relation with a value ``v``
     and equal ``part`` values satisfies ``lo <= v < hi`` for at most one row.

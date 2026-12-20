@@ -1208,8 +1208,8 @@ class Analyzer:
     def _lead_range(self, scope: _Scope, w: exp.Window, lead: exp.Lead, pset: frozenset, term: str) -> None:
         """``LEAD(d [, 1 [, default]]) OVER (PARTITION BY P ORDER BY d)``: ``[d, LEAD)`` ranges do not overlap.
 
-        Only the offset 1, an ascending ORDER BY whose first term is ``d`` itself, a
-        deterministic ``d``, and (P, d) a key of the rows the window runs over (no ties).
+        Only the offset 1, an ascending ORDER BY whose first term is ``d`` itself and a
+        deterministic ``d``.  Ties in (P, d) are harmless (see :class:`~grainlint.props.Range`).
         """
         offset = lead.args.get("offset")
         if offset is not None and _literal(offset) != "1":
@@ -1221,10 +1221,12 @@ class Analyzer:
         o = self._einfo(scope, first.this if isinstance(first, exp.Ordered) else first, True)
         if lo.term is None or lo.term != o.term or not lo.det or lo.window or lo.term in pset:
             return
+        # No key on (P, lo) is needed: sorted by lo, each range ends where the next starts, so tied
+        # rows get the empty range [lo, lo) except the last of them.  A NULL hi (the open end) is
+        # only on the row with the greatest non-NULL lo: it is the last row, or under NULLS LAST
+        # the row followed by the NULL-lo rows, which match nothing.
         st = scope.props.key_status(pset | {lo.term})
-        if st is None:
-            return
-        rng = Range(pset, lo.term, term, frozenset(["LEAD validity range"]) | st[1])
+        rng = Range(pset, lo.term, term, frozenset(["LEAD validity range"]) | (st[1] if st else frozenset()))
         scope.props = replace(scope.props, ranges=scope.props.ranges + (rng,))
 
     def _range_match(self, scope: _Scope, conds: Sequence[exp.Expression], R: str, rp: Props,

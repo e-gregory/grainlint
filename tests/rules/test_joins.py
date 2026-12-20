@@ -373,11 +373,22 @@ LEAD_RANGES = [
      "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
      "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.valid_from is null)",
      "unknown", ["range"]),
-    # (partition, order) is not a key of the window's input
+    # (partition, order) need not be a key: tied rows get empty ranges [ts, ts), all but the last
     ("with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts) as nxt from "
      "events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
      "<= o.created_at and o.created_at < s.nxt",
-     "unknown", ["unknown"]),
+     "(order_id)", ["many_to_one"]),
+    ("with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts nulls last) as nxt "
+     "from events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
+     "<= o.created_at and (o.created_at < s.nxt or s.nxt is null)",
+     "(order_id)", ["many_to_one"]),
+    # Spellbook's erc4626_prices: grouped by (day, token, decimals), so (token, day) is not a key
+    ("with p as (select date_trunc('day', created_at) as day, customer_id as token, status as decimals, "
+     "max(amount) as price, lead(date_trunc('day', created_at), 1, current_date + interval '1' day) "
+     "over (partition by customer_id order by date_trunc('day', created_at)) as next_change from orders "
+     "group by 1, 2, 3) select o.order_id, p.price from orders o left join p on p.day <= o.created_at "
+     "and o.created_at < p.next_change and p.token = o.customer_id",
+     "(order_id)", ["many_to_one"]),
 ]
 
 
