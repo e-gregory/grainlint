@@ -278,7 +278,11 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
 * Calendar semantics are not modelled: `day_of_month = 1` does not make a date dimension
   unique per month.
 * A filter is applied where it is written. A `WHERE` on the right side of a join does not
-  change that join's label, although the grain of the result takes it into account.
+  change that join's label, although the grain of the result takes it into account. The
+  exception is deduplication: a top-level `WHERE r.rn = 1` (or `rn <= 1`) on a ROW_NUMBER
+  column of the joined `r` is read as written inside `r`, as long as no RIGHT or FULL join
+  follows. On a LEFT JOIN that filter removes the unmatched rows, so the join is typed as an
+  inner join.
 * Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table
   functions are reported as unknown.
 * Jinja is rendered offline. A macro the renderer cannot expand makes the model unanalysed,

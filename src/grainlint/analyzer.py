@@ -346,6 +346,24 @@ def _null_safe_or(e: exp.Or) -> tuple[exp.Expression, exp.Expression] | None:
     return None
 
 
+def _at_most_one(c: exp.Expression) -> exp.Expression | None:
+    """``x`` when ``c`` is ``x <= 1``, ``x < 2``, ``1 >= x`` or ``2 > x``."""
+    if not isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)):
+        return None
+    a, b = c.this, c.expression
+    la, lb = _literal(a), _literal(b)
+    if lb is not None and la is None:
+        var, lit, op = a, lb, type(c)
+    elif la is not None and lb is None:
+        flip = {exp.LT: exp.GT, exp.GT: exp.LT, exp.LTE: exp.GTE, exp.GTE: exp.LTE}
+        var, lit, op = b, la, flip[type(c)]
+    else:
+        return None
+    if (op is exp.LTE and lit == "1") or (op is exp.LT and lit == "2"):
+        return var
+    return None
+
+
 def _null_test(e: exp.Expression) -> tuple[exp.Expression, bool] | None:
     """``(x, negated)`` when ``e`` is ``x IS NULL`` (False) or ``x IS NOT NULL`` (True).
 
@@ -1284,16 +1302,8 @@ class Analyzer:
 
     def _row_number_bound(self, scope: _Scope, c: exp.Expression) -> _EInfo | None:
         """``rn <= 1`` / ``rn < 2`` / ``1 >= rn`` on a ROW_NUMBER term mean ``rn = 1``."""
-        a, b = c.this, c.expression
-        la, lb = _literal(a), _literal(b)
-        if lb is not None and la is None:
-            var, lit, op = a, lb, type(c)
-        elif la is not None and lb is None:
-            flip = {exp.LT: exp.GT, exp.GT: exp.LT, exp.LTE: exp.GTE, exp.GTE: exp.LTE}
-            var, lit, op = b, la, flip[type(c)]
-        else:
-            return None
-        if not ((op is exp.LTE and lit == "1") or (op is exp.LT and lit == "2")):
+        var = _at_most_one(c)
+        if var is None:
             return None
         info = self._einfo(scope, var, True)
         if info.term is None:
@@ -1532,6 +1542,15 @@ class Analyzer:
                         where_facts += self._facts(scope, c)
                 scope.props = saved
 
+        # ``WHERE r.rn = 1`` in this query, on a ROW_NUMBER column of the joined relation, is
+        # read as if written inside it: the filter commutes with the join (inner and left joins
+        # only, with no RIGHT/FULL join after it), and on a LEFT JOIN it rejects the unmatched
+        # rows, which makes it an inner join
+        pushed = self._pushed_dedup(scope, sel, j, right) if jtype in ("inner", "left") else []
+        written = jtype
+        if pushed:
+            jtype = "inner"
+
         R = right.alias
         l_eq: list[tuple[str, bool]] = []
         r_eq: list[tuple[str, bool]] = []
@@ -1540,7 +1559,7 @@ class Analyzer:
         r_facts: list[_Fact] = []
         mixed = False
         range_on_right: set[str] = set()
-        for f in facts + where_facts:
+        for f in facts + where_facts + pushed:
             if f.kind == "eq":
                 sa, sb = self._side(scope, f.a, R), self._side(scope, f.b, R)
                 if {sa, sb} == {"L", "R"}:
@@ -1632,7 +1651,56 @@ class Analyzer:
             if any(k.cols <= ({t for t, _ in r_eq} | range_on_right) for k in rp_t.keys if k.cols):
                 card = "range"
         scope.props = p
-        sinfo.joins.append(self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t))
+        info = self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t)
+        if pushed:
+            info.kind = written
+            shown = " AND ".join(f"{_show(f.a.term)} = {f.value}" for f in pushed)
+            info.message += f" (with WHERE {shown} applied to {R})"
+            if written == "left":
+                info.message += "; that filter removes the unmatched rows, so this LEFT JOIN acts as an inner join"
+        sinfo.joins.append(info)
+
+    def _pushed_dedup(self, scope: _Scope, sel: exp.Select, j: exp.Join, right: _Source) -> list[_Fact]:
+        """Top-level ``WHERE`` conjuncts ``r.rn = <v>`` / ``r.rn <= 1`` on a dedup column of the joined ``r``.
+
+        A dedup column is a ROW_NUMBER that is part of a key of ``r``, or the term of a
+        conditional key of ``r`` (``COUNT(*) OVER (...) = 1``).  Only conjuncts that read
+        nothing but ``r`` count; an unqualified column only at the last join, when every
+        relation it could belong to is in scope.
+        """
+        where = sel.args.get("where")
+        if where is None:
+            return []
+        from_ = _arg(sel, "from")
+        joins = (_flatten_from(from_.this)[1] if from_ is not None else []) + list(sel.args.get("joins") or [])
+        if any((x.side or "").upper() in ("RIGHT", "FULL") for x in joins):
+            return []
+        last = bool(joins) and joins[-1] is j
+        R = right.alias
+        rp = _prefixed(right)
+        numbered = {c for k in rp.keys if "ROW_NUMBER" in k.basis for c in k.cols}
+        conds = {(c.term, c.value) for c in rp.conds if c.op == "="}
+        out: list[_Fact] = []
+        for c in _conjuncts(where.this):
+            c = _unwrap(c)
+            cols = _columns(c)
+            if not cols or c.find(exp.Select) is not None:
+                continue
+            if not all(norm(col.table) == R if col.table else last for col in cols):
+                continue
+            var, value = _at_most_one(c), "1"
+            if var is None and isinstance(c, exp.EQ):
+                la, lb = _literal(c.this), _literal(c.expression)
+                if (la is None) != (lb is None):
+                    var, value = (c.this, lb) if la is None else (c.expression, la)
+            if var is None or value in (None, "NULL"):
+                continue
+            info = self._einfo(scope, var, True)
+            if not info.is_col or info.term is None or self._side(scope, info, R) != "R":
+                continue
+            if info.term in numbered and (isinstance(c, exp.EQ) or _at_most_one(c) is not None) or (info.term, value) in conds:
+                out.append(_Fact("const", info, value=value))
+        return out
 
     def _lateral_view(self, scope: _Scope, lat: exp.Expression, sinfo: SelectInfo) -> None:
         left_aliases = list(scope.sources)
