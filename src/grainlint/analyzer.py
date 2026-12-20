@@ -19,7 +19,7 @@ from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel
 
-from .props import ALL, FD, Cond, Key, Props, _prune, composite
+from .props import ALL, FD, Cond, Key, Props, Range, _prune, composite
 from .relation import Catalog, RelType, format_key, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
@@ -1196,12 +1196,95 @@ class Analyzer:
         if numbering:
             label = "ROW_NUMBER" if isinstance(func, exp.RowNumber) else "RANK over a key"
             scope.props = scope.props.with_keys([Key(pset | {term}, True, frozenset([label]))])
+        elif isinstance(func, exp.Lead) and isinstance(w.this, exp.Lead) and order is not None:
+            self._lead_range(scope, w, func, pset, term)
         elif isinstance(func, exp.Count) and order is None and w.args.get("spec") is None:
             arg = func.this
             if isinstance(arg, exp.Star) or _literal(arg) not in (None, "NULL"):
                 cond = Cond(term, "=", "1", key=Key(pset, True, frozenset(["COUNT(*) OVER = 1"])))
                 scope.props = replace(scope.props, conds=scope.props.conds + (cond,))
         return info
+
+    def _lead_range(self, scope: _Scope, w: exp.Window, lead: exp.Lead, pset: frozenset, term: str) -> None:
+        """``LEAD(d [, 1 [, default]]) OVER (PARTITION BY P ORDER BY d)``: ``[d, LEAD)`` ranges do not overlap.
+
+        Only the offset 1, an ascending ORDER BY whose first term is ``d`` itself, a
+        deterministic ``d``, and (P, d) a key of the rows the window runs over (no ties).
+        """
+        offset = lead.args.get("offset")
+        if offset is not None and _literal(offset) != "1":
+            return
+        first = w.args["order"].expressions[0] if w.args["order"].expressions else None
+        if first is None or (isinstance(first, exp.Ordered) and first.args.get("desc")):
+            return
+        lo = self._einfo(scope, lead.this, True)
+        o = self._einfo(scope, first.this if isinstance(first, exp.Ordered) else first, True)
+        if lo.term is None or lo.term != o.term or not lo.det or lo.window or lo.term in pset:
+            return
+        st = scope.props.key_status(pset | {lo.term})
+        if st is None:
+            return
+        rng = Range(pset, lo.term, term, frozenset(["LEAD validity range"]) | st[1])
+        scope.props = replace(scope.props, ranges=scope.props.ranges + (rng,))
+
+    def _range_match(self, scope: _Scope, conds: Sequence[exp.Expression], R: str, rp: Props,
+                     r_eq: Sequence[tuple[str, bool]]) -> tuple[Range, str] | None:  # fmt: skip
+        """A range of ``R`` that the join condition pins: ``r.lo <= v AND v < r.hi`` plus equalities on its partition.
+
+        ``v`` is one deterministic value from the other side.  The upper bound must be strict
+        (``v <= r.hi`` matches the boundary value in two ranges); ``(v < r.hi OR r.hi IS NULL)``
+        is accepted for the open-ended last range.  Returns the range and ``v``'s term.
+        """
+        if not rp.ranges:
+            return None
+        lower: dict[str, set[str]] = {}
+        upper: dict[str, set[str]] = {}
+
+        def bound(c: exp.Expression) -> tuple[str, _EInfo, _EInfo] | None:
+            """``(op, small, big)`` with op ``<`` or ``<=`` for a comparison of two usable values."""
+            if not isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)):
+                return None
+            a, b = self._einfo(scope, c.this, True), self._einfo(scope, c.expression, True)
+            if any(x.term is None or not x.det or x.window or self._side(scope, x, R) == "M" for x in (a, b)):
+                return None
+            small, big = (a, b) if isinstance(c, (exp.LT, exp.LTE)) else (b, a)
+            return ("<" if isinstance(c, (exp.LT, exp.GT)) else "<="), small, big
+
+        def other(x: _EInfo) -> bool:
+            return self._side(scope, x, R) in ("L", "N")
+
+        def mine(x: _EInfo) -> bool:
+            return x.is_col and self._side(scope, x, R) == "R"
+
+        for c in conds:
+            c = _unwrap(c)
+            if isinstance(c, exp.Or):
+                # (v < r.hi OR r.hi IS NULL): the last range is open-ended
+                parts = [_unwrap(c.this), _unwrap(c.expression)]
+                for cmp_, nul in (parts, parts[::-1]):
+                    test = _null_test(nul)
+                    b = bound(cmp_) if test is not None and not test[1] else None
+                    if b is None or b[0] != "<" or not mine(b[2]) or not other(b[1]):
+                        continue
+                    if self._einfo(scope, test[0], True).term == b[2].term:
+                        upper.setdefault(b[2].term, set()).add(b[1].term)
+                continue
+            b = bound(c)
+            if b is None:
+                continue
+            op, small, big = b
+            if mine(small) and other(big):
+                lower.setdefault(small.term, set()).add(big.term)  # r.lo <= v (or <)
+            elif op == "<" and mine(big) and other(small):
+                upper.setdefault(big.term, set()).add(small.term)  # v < r.hi
+        if not lower or not upper:
+            return None
+        pinned = rp.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
+        for rng in rp.ranges:
+            common = lower.get(rng.lo, set()) & upper.get(rng.hi, set())
+            if common and pinned.has_all(rng.part):
+                return rng, sorted(common)[0]
+        return None
 
     def _register(self, scope: _Scope, info: _EInfo) -> None:
         term = info.term
@@ -1599,6 +1682,14 @@ class Analyzer:
         # side is unique depends on those facts too
         rb = _side_basis(rp_t, r_eq) if ru is True else frozenset()
         lb = _side_basis(lp_t, l_eq) if lu is True else frozenset()
+        ranged = None
+        if ru is not True and jtype in ("inner", "left", "right", "full"):
+            conds = _conjuncts(on_expr) + _conjuncts(mc)
+            ranged = self._range_match(scope, conds, R, rp_t, r_eq)
+            if ranged is not None:
+                ru = True
+                pinned = rp_t.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
+                rb = ranged[0].basis | pinned.explain(ranged[0].part)
         on_facts = facts
 
         l_wild = [f"{a}.*" for a in left_aliases]
@@ -1610,6 +1701,9 @@ class Analyzer:
         if jtype in ("inner", "cross"):
             p = _product(base, rp, l_wild, r_wild)
             p = self._apply(p, on_facts)
+            if ranged is not None:
+                # the partition (through the equalities) and the value pick the one matching range row
+                p = p.with_fds([FD(frozenset(a for a, _ in pairs) | {ranged[1]}, frozenset(r_wild), basis=rb)])
             p = _reduce(p)
         elif jtype == "explode":
             p = _product(base, rp, l_wild, r_wild)
@@ -1652,6 +1746,15 @@ class Analyzer:
                 card = "range"
         scope.props = p
         info = self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t)
+        if ranged is not None:
+            rng, v = ranged
+            part = f" per ({', '.join(_show(t) for t in sorted(rng.part))})" if rng.part else ""
+            why = (f"the LEAD validity ranges [{_show(rng.lo)}, {_show(rng.hi)}){part} do not overlap, so "
+                   f"{_show(v)} falls into at most one of them")  # fmt: skip
+            if card == "many_to_one" and jtype != "right":
+                info.message = f"many-to-one join: {info.right} is unique for each left row: {why}; the left grain is preserved"
+            else:
+                info.message += f" ({R}: {why})"
         if pushed:
             info.kind = written
             shown = " AND ".join(f"{_show(f.a.term)} = {f.value}" for f in pushed)
@@ -1980,7 +2083,7 @@ class Analyzer:
         props = props.with_fds(extra)
         if scope.exploded:
             # rows were repeated by a set-returning function: dependencies survive, keys do not
-            props = replace(props, keys=(), conds=())
+            props = replace(props, keys=(), conds=(), ranges=())
         p = props.project(visible)
         mapping = {term: name for name, term in final}
         p = p.rename(mapping)

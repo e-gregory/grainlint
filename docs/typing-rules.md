@@ -189,6 +189,16 @@ as a fan-out until that key is declared.
                 the fan-out of the join cannot reach the output
     T-RANGE     a join with only inequalities (BETWEEN valid_from AND valid_to) or ASOF:
                 unique only if the ranges do not overlap, which is not provable here (GL06)
+    T-LEAD      ...except when the ranges are consecutive by construction:
+                  hi = LEAD(lo [, 1 [, default]]) OVER (PARTITION BY P ORDER BY lo [ASC])
+                  with (P, lo) a key of the window's input, and the join pins P by equalities
+                  and tests one value v with  r.lo <= v AND v < r.hi
+                  (or (v < r.hi OR r.hi IS NULL), the open-ended last range).
+                Then each v falls in at most one range: the right side is unique (basis
+                `LEAD validity range`). Not for a closed upper bound (v <= r.hi matches the
+                boundary in two ranges), another offset, a descending order, or PARTITION /
+                ORDER BY on other columns. The fact survives filters and projections, and is
+                dropped by anything that can repeat rows (joins, set-returning functions).
     T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE: row-expanding;
                 the result key is the left key plus the generated index, when there is one
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join

@@ -65,6 +65,8 @@ class RelType:
         extra |= p.notnull | set(p.consts)
         for c in p.conds:
             extra |= c.terms()
+        for r in p.ranges:
+            extra |= r.terms()
         for c in sorted(extra):
             if c != ALL and not c.endswith(".*"):
                 out.setdefault(c)
