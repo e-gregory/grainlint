@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from ..analyzer import Analysis, Analyzer, JoinInfo, Options
+from ..diagnostics import nullable_key
 from ..props import ALL, Cond, Key, Props
 from ..relation import Catalog, RelType, format_key, format_keys, norm
 from .manifest import Manifest, Node, TestFact, load_manifest
@@ -61,7 +62,7 @@ class DeclaredResult:
 
     source: str  # unique_key | constraint | meta
     columns: tuple[str, ...]
-    #: proven | narrower | coarser | unproven | unknown
+    #: proven | narrower | coarser | unproven | nullable | unknown
     verdict: str
     detail: str = ""
     tested: bool = False
@@ -174,7 +175,8 @@ class ProjectAnalysis:
         return cat
 
     def declared_issues(self) -> list[tuple[ModelResult, DeclaredResult]]:
-        return [(r, d) for r in self.models() for d in r.declared if d.verdict in ("narrower", "coarser", "unproven")]
+        return [(r, d) for r in self.models() for d in r.declared
+                if d.verdict in ("narrower", "coarser", "unproven", "nullable")]  # fmt: skip
 
     def summary(self) -> dict[str, Any]:
         ms = self.models()
@@ -516,11 +518,22 @@ class _Context:
         if res.status != "ok":
             return
         tested = {frozenset(t.columns) for t in node.tests if t.kind == "unique" and not t.where}
+        merges = node.materialized == "incremental" and node.config.get("incremental_strategy") in MERGE_STRATEGIES
+        # the model's own not_null tests say which key columns are never NULL
+        with_nn = self._apply_facts(batch, node, [f for f in node.tests if f.kind == "not_null"])
         for source, cols in decls:
             cset = frozenset(cols)
             d = DeclaredResult(source, cols, "unknown", tested=cset in tested)
             st = batch.key_status(cols)
-            if st is not None:
+            if (source == "unique_key" and merges and st is not None and st[0] == "lax" and "assume:concat" in st[1]
+                    and with_nn.nullable(cols)):  # fmt: skip
+                # proven unique only among non-NULL keys because it is a CONCAT of nullable parts: a MERGE
+                # never matches a NULL key, so those rows are inserted again on every run. Keys that are lax
+                # only because upstream columns are not known to be non-NULL are not reported: almost every
+                # key over source columns is, and that is noise rather than a finding
+                diag = nullable_key(with_nn, cols)
+                d.verdict, d.detail = "nullable", diag.message if diag else ""
+            elif st is not None:
                 d.verdict = "proven"
                 narrower = next((k for k in batch.keys if k.cols and k.cols < cset), None)
                 if narrower is not None:

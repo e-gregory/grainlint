@@ -197,3 +197,44 @@ def test_summary_fan_out_count_matches_the_fan_out_listing():
     cards = pa.summary()["join_cardinality"]
     assert cards.get("cross") == 1 and len(pa.fanout_joins()) == 1
     assert "1 fan-out, 1 cross," in text
+
+
+# ---------------------------------------------------------------- nullable merge keys (Stellar trust_lines_current)
+
+
+def _concat_key_model(not_null: bool, strategy: str | None = "merge") -> Mini:
+    m = Mini(adapter="bigquery")
+    m.source("raw", "trust_lines", ["account_id", "asset_code", "ledger"])
+    cfg = {"unique_key": "unique_id"}
+    if strategy:
+        cfg["incremental_strategy"] = strategy
+    m.model("trust_lines_current",
+            "select concat(account_id, '-', asset_code) as unique_id, account_id, asset_code from ("
+            "select *, row_number() over (partition by account_id, asset_code order by ledger desc) as rn "
+            "from {{ source('raw', 'trust_lines') }}) where rn = 1",
+            materialized="incremental", config=cfg, compiled=False)  # fmt: skip
+    if not_null:
+        m.not_null("trust_lines_current", "unique_id")
+    return m
+
+
+def test_a_merge_key_built_by_concat_of_nullable_parts_is_flagged():
+    pa = analyze_manifest(_concat_key_model(not_null=False).data)
+    d = pa.by_name("trust_lines_current").declared[0]
+    assert d.verdict == "nullable", d
+    assert "MERGE never matches a NULL key" in d.detail
+    assert (pa.by_name("trust_lines_current"), d) in pa.declared_issues()
+
+
+def test_a_not_null_test_on_the_merge_key_clears_the_finding():
+    d = analyze_manifest(_concat_key_model(not_null=True).data).by_name("trust_lines_current").declared[0]
+    assert d.verdict == "proven", d
+
+
+def test_an_ordinary_unproven_merge_key_is_not_reported_as_nullable():
+    m = Mini()
+    m.source("raw", "events", ["tx_hash", "evt_index"])
+    m.model("e", "select tx_hash, evt_index from {{ source('raw', 'events') }}", materialized="incremental",
+            config={"unique_key": ["tx_hash", "evt_index"], "incremental_strategy": "merge"}, compiled=False)  # fmt: skip
+    d = analyze_manifest(m.data).by_name("e").declared[0]
+    assert d.verdict != "nullable"
