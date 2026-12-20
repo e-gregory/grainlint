@@ -107,6 +107,13 @@ For an expression `e` over columns `X`:
 | `assume:concat` | `a \|\| '-' \|\| b` with a literal separator keeps `(a, b)` pairs distinct |
 | `assume:coalesce` | `COALESCE(x, '<sentinel>')` never collides with a real value of `x` |
 
+  A concatenation that returns NULL when a part is NULL (`||`, and `CONCAT` in BigQuery,
+  Snowflake, Trino, Spark, MySQL) is injective only where it is non-NULL, so its key is lax
+  unless every part is known non-NULL. `CONCAT_WS`, and `CONCAT` in PostgreSQL, DuckDB and
+  SQL Server, skip NULL parts (`(NULL, 'b')` and `('', 'b')` collide): injective only when every
+  part is non-NULL. A lax key is enough for a dbt `unique` test but not for a `MERGE`, which
+  never matches a NULL key (`GL08`).
+
   `--strict` turns all four off. This is the pattern `dbt_utils.generate_surrogate_key`
   expands to, which is why most surrogate keys can be traced back to their natural key.
   The opposite direction needs no assumption: if `f(x)` is unique then `x` is unique.
@@ -182,6 +189,16 @@ as a fan-out until that key is declared.
                 the fan-out of the join cannot reach the output
     T-RANGE     a join with only inequalities (BETWEEN valid_from AND valid_to) or ASOF:
                 unique only if the ranges do not overlap, which is not provable here (GL06)
+    T-LEAD      ...except when the ranges are consecutive by construction:
+                  hi = LEAD(lo [, 1 [, default]]) OVER (PARTITION BY P ORDER BY lo [ASC])
+                  with (P, lo) a key of the window's input, and the join pins P by equalities
+                  and tests one value v with  r.lo <= v AND v < r.hi
+                  (or (v < r.hi OR r.hi IS NULL), the open-ended last range).
+                Then each v falls in at most one range: the right side is unique (basis
+                `LEAD validity range`). Not for a closed upper bound (v <= r.hi matches the
+                boundary in two ranges), another offset, a descending order, or PARTITION /
+                ORDER BY on other columns. The fact survives filters and projections, and is
+                dropped by anything that can repeat rows (joins, set-returning functions).
     T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE: row-expanding;
                 the result key is the left key plus the generated index, when there is one
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
@@ -273,7 +290,11 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
 * Calendar semantics are not modelled: `day_of_month = 1` does not make a date dimension
   unique per month.
 * A filter is applied where it is written. A `WHERE` on the right side of a join does not
-  change that join's label, although the grain of the result takes it into account.
+  change that join's label, although the grain of the result takes it into account. The
+  exception is deduplication: a top-level `WHERE r.rn = 1` (or `rn <= 1`) on a ROW_NUMBER
+  column of the joined `r` is read as written inside `r`, as long as no RIGHT or FULL join
+  follows. On a LEFT JOIN that filter removes the unmatched rows, so the join is typed as an
+  inner join.
 * Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table
   functions are reported as unknown.
 * Jinja is rendered offline. A macro the renderer cannot expand makes the model unanalysed,

@@ -97,3 +97,74 @@ def test_not_null_tracking(g):
     a = g("select order_id, coalesce(status, 'x') as s, count(*) over () as n, amount from orders")
     assert {"order_id", "s", "n"} <= set(a.rel.props.notnull)
     assert "amount" not in a.rel.props.notnull
+
+
+# Concatenated keys and NULL.  Most warehouses return NULL from CONCAT / || when any part is
+# NULL: the key is then unique only where it is non-NULL (lax).  CONCAT_WS, and CONCAT in
+# PostgreSQL, DuckDB, SQL Server (and || in Oracle), skip NULL parts instead, and
+# (NULL, 'b') collides with ('', 'b'): not injective unless every part is non-NULL.
+CONCAT_NULLS = [
+    ("bigquery", "select concat(order_id, '-', status) as k from orders", "(k)?"),
+    ("trino", "select concat(order_id, '-', status) as k from orders", "(k)?"),
+    ("spark", "select concat(order_id, '-', status) as k from orders", "(k)?"),
+    ("mysql", "select concat(order_id, '-', status) as k from orders", "(k)?"),
+    ("snowflake", "select order_id || '-' || status as k from orders", "(k)?"),
+    ("postgres", "select concat(order_id, '-', status) as k from orders", "unknown"),
+    ("duckdb", "select concat(order_id, '-', status) as k from orders", "unknown"),
+    ("tsql", "select concat(order_id, '-', status) as k from orders", "unknown"),
+    ("oracle", "select order_id || '-' || status as k from orders", "unknown"),
+    ("snowflake", "select concat_ws('-', order_id, status) as k from orders", "unknown"),
+    ("spark", "select concat_ws('-', customer_id, email) as k from customers", "unknown"),
+    # every part non-NULL: injective (under the concat assumption) and never NULL
+    ("postgres", "select concat(order_id, '-', line_no) as k from order_items", "(k)"),
+    ("duckdb", "select concat(order_id, '-', line_no) as k from order_items", "(k)"),
+    ("snowflake", "select concat_ws('-', order_id, line_no) as k from order_items", "(k)"),
+    ("bigquery", "select concat(order_id, '-', line_no) as k from order_items", "(k)"),
+    # NOT NULL facts from filters and COALESCE count
+    ("bigquery", "select concat(order_id, '-', status) as k from orders where status is not null", "(k)"),
+    ("postgres", "select concat(order_id, '-', status) as k from orders where status is not null", "(k)"),
+    ("snowflake", "select concat_ws('-', order_id, coalesce(status, '~')) as k from orders", "(k)"),
+    ("postgres", "select concat(order_id, '-', coalesce(status, '~')) as k from orders", "(k)"),
+    # an empty or NULL separator separates nothing
+    ("snowflake", "select concat_ws('', order_id, line_no) as k from order_items", "unknown"),
+]
+
+
+@pytest.mark.parametrize("dialect,sql,expected", CONCAT_NULLS)
+def test_concatenated_key_and_nulls(g, dialect, sql, expected):
+    assert g.grain(sql, dialect) == expected
+
+
+@pytest.mark.parametrize(
+    "dialect,sql,nullable",
+    [
+        ("bigquery", "select concat(order_id, '-', status) as k from orders", ["k"]),
+        ("snowflake", "select order_id || '-' || status as k from orders", ["k"]),
+        ("bigquery", "select concat(order_id, '-', line_no) as k from order_items", []),
+        ("bigquery", "select concat(order_id, '-', status) as k from orders where status is not null", []),
+        # CONCAT that skips NULLs is never NULL while one part is never NULL
+        ("postgres", "select concat(order_id, '-', status) as k from orders", []),
+    ],
+)
+def test_nullable_key_columns(g, dialect, sql, nullable):
+    assert g(sql, dialect).rel.nullable(["k"]) == nullable
+
+
+def test_merge_key_built_from_nullable_concat_is_flagged(g):
+    """Stellar's trust_lines_current: a CONCAT surrogate key over nullable columns used as unique_key."""
+    from grainlint.diagnostics import nullable_key
+
+    sql = """
+    with current_tls as (
+        select o.order_id, o.status, concat(o.order_id, '-', o.status) as unique_id
+        from orders o
+        qualify row_number() over (partition by o.order_id, o.status order by o.created_at desc) = 1
+    )
+    select order_id, status, unique_id from current_tls
+    """
+    a = g(sql, "bigquery")
+    assert a.grain == "(order_id) | (unique_id)?"
+    d = nullable_key(a.rel, ["unique_id"])
+    assert d is not None and d.code == "GL08" and d.severity == "warning"
+    assert "unique_id" in d.message and "MERGE" in d.message
+    assert nullable_key(a.rel, ["order_id"]) is None

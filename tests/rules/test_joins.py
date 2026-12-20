@@ -284,3 +284,132 @@ def test_an_assumption_behind_the_other_sides_uniqueness_is_not_lost(g):
 
     strict = analyze(sql, g.catalog, options=Options.strict())
     assert strict.grain != "(order_id)" or "assume:hash" not in _basis(strict)
+
+
+# LEAD-built validity ranges: [d, LEAD(d) OVER (PARTITION BY p ORDER BY d)) do not overlap
+LEAD_RANGES = [
+    # [valid_from, LEAD(valid_from)) ranges of one user do not overlap: at most one match per order
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+     "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "(order_id)", ["many_to_one"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o join "
+     "s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "(order_id)", ["many_to_one"]),
+    # operands swapped, >= / > spelling, strict lower bound
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+     "join s on s.user_id = o.customer_id and o.created_at >= s.valid_from and s.nxt > o.created_at",
+     "(order_id)", ["many_to_one"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+     "join s on s.user_id = o.customer_id and s.valid_from < o.created_at and o.created_at < s.nxt",
+     "(order_id)", ["many_to_one"]),
+    # no default: the last range ends in NULL, and `OR nxt IS NULL` makes it open-ended
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+     "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.nxt is null)",
+     "(order_id)", ["many_to_one"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o join s on s.user_id = "
+     "o.customer_id and o.created_at >= s.valid_from and (s.nxt is null or s.nxt > o.created_at)",
+     "(order_id)", ["many_to_one"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+     "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "(order_id)", ["many_to_one"]),
+    # the partition is pinned by the equality; the ranges come from a GROUP BY (Spellbook's bpt_prices)
+    ("with b as (select customer_id, created_at, sum(amount) as amt from orders group by 1, 2), p as "
+     "(select customer_id, created_at, amt, lead(created_at, 1, date '2100-01-01') over (partition by "
+     "customer_id order by created_at) as next_change from b) select i.order_id, i.line_no, p.amt from "
+     "order_items i join orders o on o.order_id = i.order_id left join p on p.customer_id = o.customer_id "
+     "and p.created_at <= o.created_at and o.created_at < p.next_change",
+     "(line_no, order_id)", ["many_to_one", "many_to_one"]),
+    # a closed upper bound: the boundary day lies in two ranges
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+     "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at <= s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+     "join s on s.user_id = o.customer_id and o.created_at between s.valid_from and s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+     "= o.customer_id and s.valid_from <= o.created_at and (o.created_at <= s.nxt or s.nxt is null)",
+     "unknown", ["range"]),
+    # an offset other than 1, a descending order, other partition or order columns: not consecutive ranges
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 2) over (partition by user_id order "
+     "by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
+     "s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from desc) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
+     "s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by plan order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+     "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_to) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id = "
+     "o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_to) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+     "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "unknown", ["range"]),
+    # the partition column is not pinned, or the two bounds test different values
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
+     "s.valid_from <= o.created_at and o.created_at < s.nxt",
+     "unknown", ["many_to_many"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+     "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and current_date < s.nxt",
+     "unknown", ["range"]),
+    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+     "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.valid_from is null)",
+     "unknown", ["range"]),
+    # (partition, order) is not a key of the window's input
+    ("with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts) as nxt from "
+     "events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
+     "<= o.created_at and o.created_at < s.nxt",
+     "unknown", ["unknown"]),
+]
+
+
+@pytest.mark.parametrize("sql,grain,cards", LEAD_RANGES)
+def test_lead_validity_range_join(g, sql, grain, cards):
+    assert (g.grain(sql, "snowflake"), g.cards(sql, "snowflake")) == (grain, cards)
+
+
+def test_lead_validity_range_is_in_the_proof_and_the_message(g):
+    a = g(LEAD_RANGES[0][0], "snowflake")
+    (j,) = a.joins
+    assert j.right_unique is True and j.severity == "info"
+    assert "LEAD validity ranges [s.valid_from, s.nxt) per (s.user_id) do not overlap" in j.message
+    (k,) = a.rel.keys
+    assert {"LEAD validity range", "declared:users_scd"} <= set(k.basis)
+
+
+def test_lead_validity_range_survives_filters_and_projection(g):
+    sql = (
+        "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by valid_from) as nxt "
+        "from users_scd), t as (select user_id as uid, valid_from as vf, nxt as vt, plan from s where plan = 'pro') "
+        "select o.order_id, t.plan from orders o left join t on t.uid = o.customer_id and t.vf <= o.created_at "
+        "and (o.created_at < t.vt or t.vt is null)"
+    )
+    assert (g.grain(sql, "snowflake"), g.cards(sql, "snowflake")) == ("(order_id)", ["many_to_one"])
+
+
+def test_lead_validity_range_is_lost_when_rows_are_repeated(g):
+    sql = (
+        "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by valid_from) as nxt "
+        "from users_scd), t as (select s.* from s join order_items i on i.order_id = s.user_id) "
+        "select o.order_id, t.plan from orders o left join t on t.user_id = o.customer_id and t.valid_from <= o.created_at "
+        "and o.created_at < t.nxt"
+    )
+    assert g.cards(sql, "snowflake")[-1] != "many_to_one"

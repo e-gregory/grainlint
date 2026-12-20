@@ -12,8 +12,10 @@ from functools import lru_cache
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.bigquery import BigQuery
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import TokenType
 
 __all__ = ["parse", "parse_one", "SqlError", "position", "line_col"]
 
@@ -40,7 +42,7 @@ def _stamp(node, tok) -> None:
 
 
 @lru_cache(maxsize=None)
-def _parser_class(base):
+def _parser_class(base, aggregate_where: bool = False):
     class PositionedParser(base):  # type: ignore[misc, valid-type]
         def _parse_select(self, *args, **kwargs):
             tok = self._curr
@@ -56,8 +58,51 @@ def _parser_class(base):
                 _stamp(node, tok)
             return node
 
+        if aggregate_where:
+
+            def _parse_lambda(self, *args, **kwargs):
+                node = super()._parse_lambda(*args, **kwargs)
+                if node is None or self._curr is None or self._curr.token_type != TokenType.WHERE:
+                    return node
+                return _aggregate_where(self, node)
+
     PositionedParser.__name__ = f"Positioned{base.__name__}"
     return PositionedParser
+
+
+#: tokens that may follow the condition of an aggregate ``WHERE`` modifier
+_AFTER_AGG_WHERE = {TokenType.R_PAREN, TokenType.ORDER_BY, TokenType.LIMIT, TokenType.HAVING}
+
+
+def _aggregate_where(parser, node: exp.Expression) -> exp.Expression:
+    """GoogleSQL's aggregate filter ``COUNT(DISTINCT x WHERE cond)``, read as ``COUNT(DISTINCT IF(cond, x, NULL))``.
+
+    The rewrite has the same value for every aggregate that ignores NULL inputs (COUNT, SUM,
+    AVG, MIN, MAX, ...) and reads the same columns, which is all the analysis needs.  sqlglot
+    does not know the modifier; the parser is positioned on ``WHERE`` right after an argument.
+    Anything else after the condition than the end of the call (or its ORDER BY / LIMIT) is
+    left to the ordinary parse error.
+    """
+    index = parser._index
+    parser._advance()
+    parse_cond = getattr(parser, "_parse_disjunction", None) or getattr(parser, "_parse_conjunction")
+    cond = parse_cond()
+    if cond is None or parser._curr is None or parser._curr.token_type not in _AFTER_AGG_WHERE:
+        parser._retreat(index)
+        return node
+
+    def guarded(e: exp.Expression) -> exp.Expression:
+        value = exp.Literal.number(1) if isinstance(e, exp.Star) else e
+        return exp.If(this=cond.copy(), true=value, false=exp.Null())
+
+    if isinstance(node, exp.Distinct) and len(node.expressions) == 1:
+        node.set("expressions", [guarded(node.expressions[0])])
+    elif isinstance(node, exp.Distinct):
+        parser._retreat(index)
+        return node
+    else:
+        node = guarded(node)
+    return parser._parse_limit(parser._parse_order(node))
 
 
 def _dialect(dialect) -> Dialect:
@@ -68,7 +113,7 @@ def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
     d = _dialect(dialect)
     try:
         tokens = d.tokenize(sql)
-        parser = _parser_class(d.parser_class)(dialect=d)
+        parser = _parser_class(d.parser_class, isinstance(d, BigQuery))(dialect=d)
         trees = parser.parse(tokens, sql)
     except ParseError as e:
         line = col = None

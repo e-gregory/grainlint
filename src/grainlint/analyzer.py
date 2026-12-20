@@ -16,9 +16,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel
 
-from .props import ALL, FD, Cond, Key, Props, _prune, composite
+from .props import ALL, FD, Cond, Key, Props, Range, _prune, composite
 from .relation import Catalog, RelType, format_key, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
@@ -337,11 +338,48 @@ def _null_safe_or(e: exp.Or) -> tuple[exp.Expression, exp.Expression] | None:
             continue
         tested = []
         for part in (_unwrap(nulls.this), _unwrap(nulls.expression)):
-            if isinstance(part, exp.Is) and isinstance(part.expression, exp.Null):
-                tested.append(part.this.sql())
+            test = _null_test(part)
+            if test is not None and not test[1]:
+                tested.append(test[0].sql())
         if sorted(tested) == sorted([eq.this.sql(), eq.expression.sql()]) and tested[0] != tested[1]:
             return eq.this, eq.expression
     return None
+
+
+def _at_most_one(c: exp.Expression) -> exp.Expression | None:
+    """``x`` when ``c`` is ``x <= 1``, ``x < 2``, ``1 >= x`` or ``2 > x``."""
+    if not isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)):
+        return None
+    a, b = c.this, c.expression
+    la, lb = _literal(a), _literal(b)
+    if lb is not None and la is None:
+        var, lit, op = a, lb, type(c)
+    elif la is not None and lb is None:
+        flip = {exp.LT: exp.GT, exp.GT: exp.LT, exp.LTE: exp.GTE, exp.GTE: exp.LTE}
+        var, lit, op = b, la, flip[type(c)]
+    else:
+        return None
+    if (op is exp.LTE and lit == "1") or (op is exp.LT and lit == "2"):
+        return var
+    return None
+
+
+def _null_test(e: exp.Expression) -> tuple[exp.Expression, bool] | None:
+    """``(x, negated)`` when ``e`` is ``x IS NULL`` (False) or ``x IS NOT NULL`` (True).
+
+    sqlglot spells ``IS NOT NULL`` as ``NOT (x IS NULL)`` in most dialects, and as
+    ``Is(x, NULL, negate=True)`` in PostgreSQL.
+    """
+    negated = False
+    e = _unwrap(e)
+    while isinstance(e, exp.Not):
+        negated = not negated
+        e = _unwrap(e.this)
+    if not isinstance(e, exp.Is) or _literal(e.expression) != "NULL":
+        return None
+    if e.args.get("negate"):
+        negated = not negated
+    return e.this, negated
 
 
 def _literal(e: exp.Expression) -> str | None:
@@ -983,21 +1021,49 @@ class Analyzer:
                 window=any(k.window for k in kids),
                 assumptions=frozenset().union(*[k.assumptions for k in real], ["assume:hash"]) if inj else frozenset(),
             )  # fmt: skip
+        if isinstance(e, exp.ConcatWs):
+            # CONCAT_WS skips NULL arguments: ('a', NULL, 'b') and ('a', 'b', NULL) give the same
+            # string, so it is injective only over parts that are never NULL
+            sep, parts_nodes = (e.expressions[0], e.expressions[1:]) if e.expressions else (None, [])
+            sep_lit = _literal(sep) if sep is not None else None
+            kids = [self._einfo(scope, p) for p in parts_nodes]
+            deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
+            if sep is not None:
+                deps |= self._einfo(scope, sep).deps
+            real = [k for k in kids if k.const is None]
+            det = all(k.det for k in kids)
+            inj = None
+            null_free = sep_lit not in (None, "NULL")  # NULL only when the separator is
+            if (
+                real and all(k.inj and k.null_free for k in real) and sep_lit not in (None, "NULL", "''")
+                and (len(real) == 1 or self._assume("concat"))
+            ):  # fmt: skip
+                inj = "strict"
+            assumptions = frozenset()
+            if inj:
+                assumptions = frozenset().union(*[k.assumptions for k in real])
+                if len(real) > 1:
+                    assumptions |= frozenset(["assume:concat"])
+            return _EInfo(term(), deps, inj=inj, null_free=null_free, det=det, window=any(k.window for k in kids),
+                          assumptions=assumptions)  # fmt: skip
         if isinstance(e, (exp.DPipe, exp.Concat)):
             parts_nodes = _concat_parts(e)
             kids = [self._einfo(scope, p) for p in parts_nodes]
             deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
             real = [k for k in kids if k.const is None]
-            null_free = all(k.null_free for k in kids)
+            parts_null_free = all(k.null_free for k in kids)
             det = all(k.det for k in kids)
             inj = None
             strict_null = False
-            null_propagating = isinstance(e, exp.DPipe) or self.dialect not in ("postgres", "redshift", "duckdb", "mysql", "tsql")
+            # NULL-propagating (any NULL part makes the result NULL) or NULL-as-empty-string; the
+            # latter is injective only over parts that are never NULL: (NULL, 'b') and ('', 'b') collide
+            null_propagating = not self._concat_skips_nulls(e)
+            null_free = parts_null_free or (not null_propagating and any(k.null_free for k in kids))
             if real and all(k.inj for k in real) and _separated(kids):
-                if len(real) == 1 and (null_propagating or null_free):
+                if len(real) == 1 and (null_propagating or parts_null_free):
                     inj, strict_null = real[0].inj, real[0].strict_null
                 elif len(real) > 1 and self._assume("concat"):
-                    if null_free:
+                    if parts_null_free:
                         inj, strict_null = "strict", all(k.strict_null for k in real)
                     elif null_propagating:
                         inj, strict_null = "lax", all(k.strict_null for k in real)
@@ -1068,6 +1134,17 @@ class Analyzer:
             null_free = True
         return _EInfo(term(), deps, null_free=null_free, det=det, window=any(k.window for k in kids))
 
+    def _concat_skips_nulls(self, e: exp.Expression) -> bool:
+        """Does this concatenation treat a NULL part as an empty string (instead of returning NULL)?
+
+        PostgreSQL, DuckDB, SQL Server and friends do so for ``CONCAT`` (sqlglot marks those
+        ``coalesce``), Oracle for both ``CONCAT`` and ``||``.  Elsewhere both return NULL.
+        """
+        if self.dialect == "oracle":
+            return True
+        coalescing = Dialect.get_or_raise(self.dialect).CONCAT_COALESCE
+        return any(isinstance(n, exp.Concat) and (coalescing or bool(n.args.get("coalesce"))) for n in _concat_ops(e))
+
     def _subquery_expr(self, scope: _Scope, e: exp.Expression) -> _EInfo:
         self._anon += 1
         tag = f"(subquery#{self._anon})"
@@ -1119,12 +1196,95 @@ class Analyzer:
         if numbering:
             label = "ROW_NUMBER" if isinstance(func, exp.RowNumber) else "RANK over a key"
             scope.props = scope.props.with_keys([Key(pset | {term}, True, frozenset([label]))])
+        elif isinstance(func, exp.Lead) and isinstance(w.this, exp.Lead) and order is not None:
+            self._lead_range(scope, w, func, pset, term)
         elif isinstance(func, exp.Count) and order is None and w.args.get("spec") is None:
             arg = func.this
             if isinstance(arg, exp.Star) or _literal(arg) not in (None, "NULL"):
                 cond = Cond(term, "=", "1", key=Key(pset, True, frozenset(["COUNT(*) OVER = 1"])))
                 scope.props = replace(scope.props, conds=scope.props.conds + (cond,))
         return info
+
+    def _lead_range(self, scope: _Scope, w: exp.Window, lead: exp.Lead, pset: frozenset, term: str) -> None:
+        """``LEAD(d [, 1 [, default]]) OVER (PARTITION BY P ORDER BY d)``: ``[d, LEAD)`` ranges do not overlap.
+
+        Only the offset 1, an ascending ORDER BY whose first term is ``d`` itself, a
+        deterministic ``d``, and (P, d) a key of the rows the window runs over (no ties).
+        """
+        offset = lead.args.get("offset")
+        if offset is not None and _literal(offset) != "1":
+            return
+        first = w.args["order"].expressions[0] if w.args["order"].expressions else None
+        if first is None or (isinstance(first, exp.Ordered) and first.args.get("desc")):
+            return
+        lo = self._einfo(scope, lead.this, True)
+        o = self._einfo(scope, first.this if isinstance(first, exp.Ordered) else first, True)
+        if lo.term is None or lo.term != o.term or not lo.det or lo.window or lo.term in pset:
+            return
+        st = scope.props.key_status(pset | {lo.term})
+        if st is None:
+            return
+        rng = Range(pset, lo.term, term, frozenset(["LEAD validity range"]) | st[1])
+        scope.props = replace(scope.props, ranges=scope.props.ranges + (rng,))
+
+    def _range_match(self, scope: _Scope, conds: Sequence[exp.Expression], R: str, rp: Props,
+                     r_eq: Sequence[tuple[str, bool]]) -> tuple[Range, str] | None:  # fmt: skip
+        """A range of ``R`` that the join condition pins: ``r.lo <= v AND v < r.hi`` plus equalities on its partition.
+
+        ``v`` is one deterministic value from the other side.  The upper bound must be strict
+        (``v <= r.hi`` matches the boundary value in two ranges); ``(v < r.hi OR r.hi IS NULL)``
+        is accepted for the open-ended last range.  Returns the range and ``v``'s term.
+        """
+        if not rp.ranges:
+            return None
+        lower: dict[str, set[str]] = {}
+        upper: dict[str, set[str]] = {}
+
+        def bound(c: exp.Expression) -> tuple[str, _EInfo, _EInfo] | None:
+            """``(op, small, big)`` with op ``<`` or ``<=`` for a comparison of two usable values."""
+            if not isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)):
+                return None
+            a, b = self._einfo(scope, c.this, True), self._einfo(scope, c.expression, True)
+            if any(x.term is None or not x.det or x.window or self._side(scope, x, R) == "M" for x in (a, b)):
+                return None
+            small, big = (a, b) if isinstance(c, (exp.LT, exp.LTE)) else (b, a)
+            return ("<" if isinstance(c, (exp.LT, exp.GT)) else "<="), small, big
+
+        def other(x: _EInfo) -> bool:
+            return self._side(scope, x, R) in ("L", "N")
+
+        def mine(x: _EInfo) -> bool:
+            return x.is_col and self._side(scope, x, R) == "R"
+
+        for c in conds:
+            c = _unwrap(c)
+            if isinstance(c, exp.Or):
+                # (v < r.hi OR r.hi IS NULL): the last range is open-ended
+                parts = [_unwrap(c.this), _unwrap(c.expression)]
+                for cmp_, nul in (parts, parts[::-1]):
+                    test = _null_test(nul)
+                    b = bound(cmp_) if test is not None and not test[1] else None
+                    if b is None or b[0] != "<" or not mine(b[2]) or not other(b[1]):
+                        continue
+                    if self._einfo(scope, test[0], True).term == b[2].term:
+                        upper.setdefault(b[2].term, set()).add(b[1].term)
+                continue
+            b = bound(c)
+            if b is None:
+                continue
+            op, small, big = b
+            if mine(small) and other(big):
+                lower.setdefault(small.term, set()).add(big.term)  # r.lo <= v (or <)
+            elif op == "<" and mine(big) and other(small):
+                upper.setdefault(big.term, set()).add(small.term)  # v < r.hi
+        if not lower or not upper:
+            return None
+        pinned = rp.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
+        for rng in rp.ranges:
+            common = lower.get(rng.lo, set()) & upper.get(rng.hi, set())
+            if common and pinned.has_all(rng.part):
+                return rng, sorted(common)[0]
+        return None
 
     def _register(self, scope: _Scope, info: _EInfo) -> None:
         term = info.term
@@ -1186,17 +1346,16 @@ class Analyzer:
                 a = self._einfo(scope, c.expressions[0], True)
                 b = self._einfo(scope, c.expressions[1], True)
                 out.append(_Fact("eq", a, b, null_safe=True))
-            elif isinstance(c, exp.Is):
+            elif _null_test(c) is not None:
+                operand, negated = _null_test(c)
+                out.append(_Fact("not_null" if negated else "is_null", self._einfo(scope, operand, True)))
+            elif isinstance(c, exp.Is) and not c.args.get("negate"):
                 a = self._einfo(scope, c.this, True)
                 rhs = _literal(c.expression)
-                if rhs == "NULL":
-                    out.append(_Fact("is_null", a))
-                elif rhs in ("TRUE", "FALSE"):
+                if rhs in ("TRUE", "FALSE"):
                     out.append(_Fact("const", a, value=rhs))
                 else:
                     out.append(_Fact("other", deps=a.deps))
-            elif isinstance(c, exp.Not) and isinstance(_unwrap(c.this), exp.Is) and _literal(_unwrap(c.this).expression) == "NULL":
-                out.append(_Fact("not_null", self._einfo(scope, _unwrap(c.this).this, True)))
             elif isinstance(c, exp.In) and c.args.get("query") is None and len(c.expressions) == 1 and _literal(c.expressions[0]):
                 out.append(_Fact("const", self._einfo(scope, c.this, True), value=_literal(c.expressions[0])))
             elif isinstance(c, (exp.LT, exp.LTE, exp.GT, exp.GTE)) and self._row_number_bound(scope, c) is not None:
@@ -1226,16 +1385,8 @@ class Analyzer:
 
     def _row_number_bound(self, scope: _Scope, c: exp.Expression) -> _EInfo | None:
         """``rn <= 1`` / ``rn < 2`` / ``1 >= rn`` on a ROW_NUMBER term mean ``rn = 1``."""
-        a, b = c.this, c.expression
-        la, lb = _literal(a), _literal(b)
-        if lb is not None and la is None:
-            var, lit, op = a, lb, type(c)
-        elif la is not None and lb is None:
-            flip = {exp.LT: exp.GT, exp.GT: exp.LT, exp.LTE: exp.GTE, exp.GTE: exp.LTE}
-            var, lit, op = b, la, flip[type(c)]
-        else:
-            return None
-        if not ((op is exp.LTE and lit == "1") or (op is exp.LT and lit == "2")):
+        var = _at_most_one(c)
+        if var is None:
             return None
         info = self._einfo(scope, var, True)
         if info.term is None:
@@ -1474,6 +1625,15 @@ class Analyzer:
                         where_facts += self._facts(scope, c)
                 scope.props = saved
 
+        # ``WHERE r.rn = 1`` in this query, on a ROW_NUMBER column of the joined relation, is
+        # read as if written inside it: the filter commutes with the join (inner and left joins
+        # only, with no RIGHT/FULL join after it), and on a LEFT JOIN it rejects the unmatched
+        # rows, which makes it an inner join
+        pushed = self._pushed_dedup(scope, sel, j, right) if jtype in ("inner", "left") else []
+        written = jtype
+        if pushed:
+            jtype = "inner"
+
         R = right.alias
         l_eq: list[tuple[str, bool]] = []
         r_eq: list[tuple[str, bool]] = []
@@ -1482,7 +1642,7 @@ class Analyzer:
         r_facts: list[_Fact] = []
         mixed = False
         range_on_right: set[str] = set()
-        for f in facts + where_facts:
+        for f in facts + where_facts + pushed:
             if f.kind == "eq":
                 sa, sb = self._side(scope, f.a, R), self._side(scope, f.b, R)
                 if {sa, sb} == {"L", "R"}:
@@ -1522,6 +1682,14 @@ class Analyzer:
         # side is unique depends on those facts too
         rb = _side_basis(rp_t, r_eq) if ru is True else frozenset()
         lb = _side_basis(lp_t, l_eq) if lu is True else frozenset()
+        ranged = None
+        if ru is not True and jtype in ("inner", "left", "right", "full"):
+            conds = _conjuncts(on_expr) + _conjuncts(mc)
+            ranged = self._range_match(scope, conds, R, rp_t, r_eq)
+            if ranged is not None:
+                ru = True
+                pinned = rp_t.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
+                rb = ranged[0].basis | pinned.explain(ranged[0].part)
         on_facts = facts
 
         l_wild = [f"{a}.*" for a in left_aliases]
@@ -1533,6 +1701,9 @@ class Analyzer:
         if jtype in ("inner", "cross"):
             p = _product(base, rp, l_wild, r_wild)
             p = self._apply(p, on_facts)
+            if ranged is not None:
+                # the partition (through the equalities) and the value pick the one matching range row
+                p = p.with_fds([FD(frozenset(a for a, _ in pairs) | {ranged[1]}, frozenset(r_wild), basis=rb)])
             p = _reduce(p)
         elif jtype == "explode":
             p = _product(base, rp, l_wild, r_wild)
@@ -1574,7 +1745,65 @@ class Analyzer:
             if any(k.cols <= ({t for t, _ in r_eq} | range_on_right) for k in rp_t.keys if k.cols):
                 card = "range"
         scope.props = p
-        sinfo.joins.append(self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t))
+        info = self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t)
+        if ranged is not None:
+            rng, v = ranged
+            part = f" per ({', '.join(_show(t) for t in sorted(rng.part))})" if rng.part else ""
+            why = (f"the LEAD validity ranges [{_show(rng.lo)}, {_show(rng.hi)}){part} do not overlap, so "
+                   f"{_show(v)} falls into at most one of them")  # fmt: skip
+            if card == "many_to_one" and jtype != "right":
+                info.message = f"many-to-one join: {info.right} is unique for each left row: {why}; the left grain is preserved"
+            else:
+                info.message += f" ({R}: {why})"
+        if pushed:
+            info.kind = written
+            shown = " AND ".join(f"{_show(f.a.term)} = {f.value}" for f in pushed)
+            info.message += f" (with WHERE {shown} applied to {R})"
+            if written == "left":
+                info.message += "; that filter removes the unmatched rows, so this LEFT JOIN acts as an inner join"
+        sinfo.joins.append(info)
+
+    def _pushed_dedup(self, scope: _Scope, sel: exp.Select, j: exp.Join, right: _Source) -> list[_Fact]:
+        """Top-level ``WHERE`` conjuncts ``r.rn = <v>`` / ``r.rn <= 1`` on a dedup column of the joined ``r``.
+
+        A dedup column is a ROW_NUMBER that is part of a key of ``r``, or the term of a
+        conditional key of ``r`` (``COUNT(*) OVER (...) = 1``).  Only conjuncts that read
+        nothing but ``r`` count; an unqualified column only at the last join, when every
+        relation it could belong to is in scope.
+        """
+        where = sel.args.get("where")
+        if where is None:
+            return []
+        from_ = _arg(sel, "from")
+        joins = (_flatten_from(from_.this)[1] if from_ is not None else []) + list(sel.args.get("joins") or [])
+        if any((x.side or "").upper() in ("RIGHT", "FULL") for x in joins):
+            return []
+        last = bool(joins) and joins[-1] is j
+        R = right.alias
+        rp = _prefixed(right)
+        numbered = {c for k in rp.keys if "ROW_NUMBER" in k.basis for c in k.cols}
+        conds = {(c.term, c.value) for c in rp.conds if c.op == "="}
+        out: list[_Fact] = []
+        for c in _conjuncts(where.this):
+            c = _unwrap(c)
+            cols = _columns(c)
+            if not cols or c.find(exp.Select) is not None:
+                continue
+            if not all(norm(col.table) == R if col.table else last for col in cols):
+                continue
+            var, value = _at_most_one(c), "1"
+            if var is None and isinstance(c, exp.EQ):
+                la, lb = _literal(c.this), _literal(c.expression)
+                if (la is None) != (lb is None):
+                    var, value = (c.this, lb) if la is None else (c.expression, la)
+            if var is None or value in (None, "NULL"):
+                continue
+            info = self._einfo(scope, var, True)
+            if not info.is_col or info.term is None or self._side(scope, info, R) != "R":
+                continue
+            if info.term in numbered and (isinstance(c, exp.EQ) or _at_most_one(c) is not None) or (info.term, value) in conds:
+                out.append(_Fact("const", info, value=value))
+        return out
 
     def _lateral_view(self, scope: _Scope, lat: exp.Expression, sinfo: SelectInfo) -> None:
         left_aliases = list(scope.sources)
@@ -1854,7 +2083,7 @@ class Analyzer:
         props = props.with_fds(extra)
         if scope.exploded:
             # rows were repeated by a set-returning function: dependencies survive, keys do not
-            props = replace(props, keys=(), conds=())
+            props = replace(props, keys=(), conds=(), ranges=())
         p = props.project(visible)
         mapping = {term: name for name, term in final}
         p = p.rename(mapping)
@@ -1985,7 +2214,7 @@ def _limit_one(limit: exp.Expression) -> bool:
 def _concat_parts(e: exp.Expression) -> list[exp.Expression]:
     if isinstance(e, exp.DPipe):
         return _concat_parts(e.this) + _concat_parts(e.expression)
-    if isinstance(e, exp.Concat):
+    if isinstance(e, exp.Concat) and not isinstance(e, exp.ConcatWs):
         out: list[exp.Expression] = []
         for x in e.expressions:
             out += _concat_parts(x)
@@ -1993,6 +2222,17 @@ def _concat_parts(e: exp.Expression) -> list[exp.Expression]:
     if isinstance(e, exp.Paren):
         return _concat_parts(e.this)
     return [e]
+
+
+def _concat_ops(e: exp.Expression) -> list[exp.Expression]:
+    """The ``||`` / ``CONCAT`` nodes that :func:`_concat_parts` flattens."""
+    if isinstance(e, exp.Paren):
+        return _concat_ops(e.this)
+    if isinstance(e, exp.DPipe):
+        return [e] + _concat_ops(e.this) + _concat_ops(e.expression)
+    if isinstance(e, exp.Concat) and not isinstance(e, exp.ConcatWs):
+        return [e] + [n for x in e.expressions for n in _concat_ops(x)]
+    return []
 
 
 def _separated(kids: Sequence[_EInfo]) -> bool:

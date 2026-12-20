@@ -83,3 +83,88 @@ def test_dedup_then_join_is_many_to_one(g):
     """
     a = g(sql, "snowflake")
     assert (a.grain, [j.cardinality for j in a.joins]) == ("(order_id)", ["many_to_one"])
+
+
+# WHERE r.rn = 1 in the query that joins r: read as if it were written inside r (only as a
+# top-level conjunct, and not when a RIGHT/FULL join could NULL-extend r afterwards)
+OUTER_RN = [
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.rn = 1",
+     "(order_id)", ["many_to_one"]),
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.rn <= 1",
+     "(order_id)", ["many_to_one"]),
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
+     "where o.amount > 0 and l.rn = 1", "(order_id)", ["many_to_one"]),
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where rn = 1",
+     "(order_id)", ["many_to_one"]),
+    # LEFT JOIN: the filter rejects the unmatched rows, so the join is an inner join
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o left join latest l on l.user_id = o.customer_id where l.rn = 1",
+     "(order_id)", ["many_to_one"]),
+    # both sides deduplicated: one-to-one
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select c.customer_id, l.type from customers c left join latest l on l.user_id = c.customer_id "
+     "where l.rn = 1", "(customer_id)", ["one_to_one"]),
+    # not a top-level conjunct: nothing is narrowed
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
+     "where l.rn = 1 or o.amount > 0", "unknown", ["many_to_many"]),
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o left join latest l on l.user_id = o.customer_id "
+     "where (l.rn = 1 or l.rn is null)", "unknown", ["many_to_many"]),
+    # a filter on another column of r is still applied where it is written
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.type = 'x'",
+     "unknown", ["many_to_many"]),
+    # a later FULL join can NULL-extend r: the filter does not commute with it
+    ("with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+     "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
+     "full join payments p on p.order_id = o.order_id where l.rn = 1", "unknown", ["many_to_many", "many_to_many"]),
+]
+
+
+@pytest.mark.parametrize("sql,grain,cards", OUTER_RN)
+def test_outer_where_rn_narrows_the_joined_side(g, sql, grain, cards):
+    assert (g.grain(sql, "snowflake"), g.cards(sql, "snowflake")) == (grain, cards)
+
+
+def test_outer_where_rn_message_and_proof(g):
+    sql = OUTER_RN[4][0]
+    a = g(sql, "snowflake")
+    (j,) = a.joins
+    assert j.kind == "left" and j.right_unique is True and not j.fans_out
+    assert "WHERE l.rn = 1" in j.message and "inner join" in j.message
+    (k,) = a.rel.keys
+    assert "ROW_NUMBER" in k.basis
+
+
+def test_outer_where_rn_stops_the_double_counting_warning(g):
+    sql = (
+        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+        "from events) select o.customer_id, sum(o.amount) as total from orders o join latest l "
+        "on l.user_id = o.customer_id where l.rn = 1 group by 1"
+    )
+    a = g(sql, "snowflake")
+    assert not [i for i in a.issues if i.code == "fanout-aggregate"]
+
+
+def test_stellar_trade_agg_window_join(g):
+    """int_trade_agg_day: an aggregate joined to a window CTE, deduplicated in the outer WHERE."""
+    sql = """
+    with agg as (
+        select user_id, type, count(*) as n from events group by user_id, type
+    ), win as (
+        select user_id, type, first_value(ts) over (partition by user_id, type order by ts) as first_ts,
+               row_number() over (partition by user_id, type order by ts desc) as dedup_rows
+        from events
+    )
+    select agg.user_id, agg.type, agg.n, win.first_ts
+    from agg
+    left join win on agg.user_id = win.user_id and agg.type = win.type
+    where win.dedup_rows = 1
+    """
+    a = g(sql, "bigquery")
+    assert (a.grain, g.cards(sql, "bigquery")) == ("(type, user_id)", ["one_to_one"])

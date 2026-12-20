@@ -13,6 +13,7 @@ GL04    one-to-one join                                               info
 GL05    aggregate double counts rows repeated by a fan-out join       warning
 GL06    range / as-of join whose uniqueness is not proven             info
 GL07    the analysis could not see something (unknown column, ...)    info
+GL08    a declared merge key (``unique_key``) may be NULL              warning
 ======  ===========================================================  ========
 
 Many-to-one and semi/anti joins never multiply rows; they are available as
@@ -25,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from .analyzer import Analysis, JoinInfo, SelectInfo
-from .relation import display_order, format_key
+from .relation import RelType, display_order, format_key
 
 RULES = {
     "GL00": "Join that preserves the grain (many-to-one, semi/anti)",
@@ -36,6 +37,7 @@ RULES = {
     "GL05": "Aggregate double counts after a fan-out join",
     "GL06": "Range join: uniqueness not proven",
     "GL07": "Analysis limitation",
+    "GL08": "Declared unique key may be NULL",
 }
 
 _JOIN_CODE = {
@@ -117,6 +119,31 @@ def diagnostics(a: Analysis, *, verbose: bool = False, subqueries: bool = False)
             out.append(Diagnostic("GL07", "info", i.message, i.line, i.col, i.start, None, "issue"))
     out.sort(key=lambda d: (d.line is None, d.line or 0, d.col or 0, d.code))
     return out
+
+
+def nullable_key(rel: RelType, cols: Iterable[str], *, source: str = "unique_key", line: int | None = None,
+                 col: int | None = None, scope: str = "") -> Diagnostic | None:
+    """GL08 when a declared merge key (an incremental ``unique_key``, a surrogate key) may be NULL.
+
+    ``rel`` is the grain of the query that produces the rows.  A MERGE matches keys with
+    ``=``, which never holds for NULL, so a row whose key is NULL is inserted again on every
+    run.  ``CONCAT(a, '-', b)`` and ``a || '-' || b`` are NULL as soon as one part is NULL in
+    most warehouses, so a surrogate key built from a nullable column is such a key.
+    """
+    cols = list(cols)
+    maybe = rel.nullable(cols)
+    if not maybe:
+        return None
+    shown = ", ".join(cols)
+    which = ", ".join(maybe)
+    st = rel.key_status(cols)
+    proven = " is unique only where it is non-NULL, and" if st is not None else ""
+    msg = (
+        f"declared {source} ({shown}){proven} may be NULL: {which} is not known to be non-NULL. A MERGE never "
+        "matches a NULL key, so those rows are inserted again on every run; filter them out, or COALESCE "
+        "the parts of a concatenated key"
+    )
+    return Diagnostic("GL08", "warning", msg, line, col, kind="declared", scope=scope)
 
 
 def join_diagnostic(j: JoinInfo) -> Diagnostic:

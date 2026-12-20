@@ -118,6 +118,33 @@ class Cond:
         return frozenset(out)
 
 
+@dataclass(frozen=True)
+class Range:
+    """Validity ranges that do not overlap: ``hi`` is ``LEAD(lo, 1) OVER (PARTITION BY part ORDER BY lo)``.
+
+    Among the rows that share ``part`` (NULLs grouped together, as PARTITION BY does), the
+    half-open intervals ``[lo, hi)`` are pairwise disjoint: sorted by ``lo``, each one ends
+    where the next one starts.  ``hi`` is NULL only on the row with the greatest ``lo`` (or
+    when ``lo`` is NULL, and such a row matches no range condition), so ``[lo, +inf)`` for a
+    NULL ``hi`` does not overlap either.  So a row of another relation with a value ``v``
+    and equal ``part`` values satisfies ``lo <= v < hi`` for at most one row.
+
+    The fact survives filters and projections (a subset of disjoint intervals is disjoint),
+    but not anything that repeats rows.
+    """
+
+    part: Cols
+    lo: str
+    hi: str
+    basis: Cols = frozenset()
+
+    def rename(self, m: Mapping[str, str]) -> "Range":
+        return Range(frozenset(m.get(c, c) for c in self.part), m.get(self.lo, self.lo), m.get(self.hi, self.hi), self.basis)
+
+    def terms(self) -> Cols:
+        return self.part | {self.lo, self.hi}
+
+
 class Closure:
     """Result of an attribute-closure computation, with provenance."""
 
@@ -170,6 +197,8 @@ class Props:
     #: column -> canonical literal text for columns holding a single value
     consts: Mapping[str, str] = field(default_factory=dict)
     conds: tuple[Cond, ...] = ()
+    #: non-overlapping validity ranges (built with LEAD); constructors that combine relations drop them
+    ranges: tuple[Range, ...] = ()
 
     # ------------------------------------------------------------------ closure
     def _index(self):
@@ -449,6 +478,7 @@ class Props:
             frozenset(m.get(c, c) for c in self.notnull),
             {m.get(c, c): v for c, v in self.consts.items()},
             tuple(c.rename(m) for c in self.conds),
+            tuple(r.rename(m) for r in self.ranges),
         )
 
     def keys_as_fds(self, all_cols: Iterable[str]) -> list[FD]:
@@ -532,6 +562,7 @@ class Props:
             self.notnull & vis_set,
             {c: v for c, v in self.consts.items() if c in vis_set},
             conds,
+            tuple(r for r in self.ranges if r.terms() <= vis_set),
         )
 
 
