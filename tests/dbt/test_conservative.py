@@ -72,7 +72,13 @@ def test_an_upstream_view_is_its_sql():
 def test_an_upstream_incremental_unique_key_is_a_claim_not_a_test():
     m = Mini()
     m.seed("raw_orders", ["id", "customer_id", "amount"])
-    m.model("inc", f"select id, customer_id from {RAW}", deps=["raw_orders"], materialized="incremental", config={"unique_key": "id"})
+    m.model(
+        "inc",
+        f"select id, customer_id from {RAW}",
+        deps=["raw_orders"],
+        materialized="incremental",
+        config={"unique_key": "id"},
+    )
     m.model("report", 'select id from "db"."main"."inc"', deps=["inc"])
     m.unique("report", "id")
     assert verdict(analyze_manifest(m.data)).verdict == "proven"
@@ -87,5 +93,19 @@ def test_cli_flag(tmp_path, capsys):
     path.write_text(json.dumps(project("table").data))
     assert main(["dbt", "--manifest", str(path), "--show", "redundant-tests", "--fail-on", "redundant-test"]) == 1
     assert "report: unique (customer_id)" in capsys.readouterr().out
-    assert main(["dbt", "--manifest", str(path), "--show", "redundant-tests", "--fail-on", "redundant-test", "--conservative-tests"]) == 0
+    assert (
+        main(
+            [
+                "dbt",
+                "--manifest",
+                str(path),
+                "--show",
+                "redundant-tests",
+                "--fail-on",
+                "redundant-test",
+                "--conservative-tests",
+            ]
+        )
+        == 0
+    )
     assert "report: unique" not in capsys.readouterr().out

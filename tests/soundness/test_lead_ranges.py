@@ -91,8 +91,12 @@ def test_lead_range_claims_hold_on_data(seed):
             if j.right_unique is not True:
                 continue
             claims += 1
-            n = con.execute(f"{cte} select count(*) from (select l.id from l join s on {cond} group by l.id having count(*) > 1)").fetchone()[0]
-            assert n == 0, f"{n} rows of l match several ranges, but the join was called right-unique\n{sql}\n{j.message}"
+            n = con.execute(
+                f"{cte} select count(*) from (select l.id from l join s on {cond} group by l.id having count(*) > 1)"
+            ).fetchone()[0]
+            assert n == 0, (
+                f"{n} rows of l match several ranges, but the join was called right-unique\n{sql}\n{j.message}"
+            )
             if kind == "left join":
                 assert "(id)" in a.grain.split(" | "), (sql, a.grain)
     con.close()
@@ -105,6 +109,10 @@ def test_a_closed_upper_bound_does_match_two_ranges():
     con.execute("create table r as select * from (values (1, 1, 0), (1, 2, 0)) t(p, d, x)")
     con.execute("create table l as select * from (values (0, 1, 2, 0)) t(id, p, v, x)")
     cte = "with s as (select p, d, x, lead(d, 1, 1000) over (partition by p order by d) as hi from r)"
-    closed = con.execute(f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v <= s.hi").fetchone()[0]
-    half_open = con.execute(f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v < s.hi").fetchone()[0]
+    closed = con.execute(f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v <= s.hi").fetchone()[
+        0
+    ]
+    half_open = con.execute(
+        f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v < s.hi"
+    ).fetchone()[0]
     assert (closed, half_open) == (2, 1)

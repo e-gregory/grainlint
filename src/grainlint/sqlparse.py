@@ -136,7 +136,9 @@ def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
     return out
 
 
-_TOKEN_REPR = re.compile(r"<Token token_type: (?:<)?TokenType\.(\w+)(?:: [^>]*>)?, text: (.*?), line: \d+, col: \d+, start: \d+, end: \d+, comments: \[.*?\]>")
+_TOKEN_REPR = re.compile(
+    r"<Token token_type: (?:<)?TokenType\.(\w+)(?:: [^>]*>)?, text: (.*?), line: \d+, col: \d+, start: \d+, end: \d+, comments: \[.*?\]>"
+)
 
 
 _MISSING = re.compile(r"Required keyword: '\w+' missing for <class '[\w.]+\.(\w+)'>")

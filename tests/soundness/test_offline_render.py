@@ -85,7 +85,11 @@ def values() -> tuple[Mini, dict[str, str]]:
     """Values fetched from the database at compile time and pasted into the SQL."""
     m = Mini()
     m.source("stripe", "charge")
-    m.model("recent", MAX_D + "select id, amount from {{ source('stripe', 'charge') }} where amount >= {{ d }}", compiled=False)
+    m.model(
+        "recent",
+        MAX_D + "select id, amount from {{ source('stripe', 'charge') }} where amount >= {{ d }}",
+        compiled=False,
+    )
     m.model("exact", MAX_D + "select id, amount, status from {{ source('stripe', 'charge') }} "
                              "where amount = {{ d }} group by id, amount, status", compiled=False)  # fmt: skip
     m.model("tagged", MAX_D + "select id, '{{ d }}' as tag from {{ ref('exact') }} union all "
@@ -98,8 +102,8 @@ def values() -> tuple[Mini, dict[str, str]]:
     truth = {
         "recent": f"select id, amount from {src} where amount >= 7",
         "exact": f"select id, amount, status from {src} where amount = 7 group by id, amount, status",
-        "tagged": "select id, '7' as tag from \"db\".\"main\".\"exact\" union all select id, '7' as tag from \"db\".\"main\".\"exact\"",
-        "half_tagged": "select id, '7' as tag from \"db\".\"main\".\"exact\" union all select id, '7' as tag from \"db\".\"main\".\"exact\"",
+        "tagged": 'select id, \'7\' as tag from "db"."main"."exact" union all select id, \'7\' as tag from "db"."main"."exact"',
+        "half_tagged": 'select id, \'7\' as tag from "db"."main"."exact" union all select id, \'7\' as tag from "db"."main"."exact"',
         "joined": 'select e.id, r.amount from "db"."main"."exact" e join "db"."main"."recent" r on r.amount = e.amount and r.amount = 7',
     }
     return m, truth
@@ -125,7 +129,10 @@ def database(seed: int) -> duckdb.DuckDBPyConnection:
         return None if rng.random() < 0.1 else rng.randint(1, hi)
 
     for _ in range(rng.randint(8, 40)):
-        con.execute("insert into raw.stripe.charge values (?, ?, ?, ?)", [val(12), val(4), rng.choice([5, 6, 7, 7]), rng.choice(["a", "b", None])])
+        con.execute(
+            "insert into raw.stripe.charge values (?, ?, ?, ?)",
+            [val(12), val(4), rng.choice([5, 6, 7, 7]), rng.choice(["a", "b", None])],
+        )
     for _ in range(rng.randint(8, 40)):
         con.execute("insert into raw.stripe.refund values (?, ?, ?)", [val(30), val(12), val(9)])
     return con
@@ -148,7 +155,10 @@ def test_facts_from_an_offline_render_hold_on_what_dbt_compiles(scenario):
             table = f'"db"."main"."{node.name}"'
             con.execute(f"create table {table} as {sql}")
             violations = check_relation(con, table, res.inferred)
-            assert not violations, f"{scenario} / {node.name} (seed {seed})\ngrain: {res.inferred.describe()}\n" + "\n".join(map(str, violations))
+            assert not violations, (
+                f"{scenario} / {node.name} (seed {seed})\ngrain: {res.inferred.describe()}\n"
+                + "\n".join(map(str, violations))
+            )
             checked += 1
             keyed += bool(res.inferred.keys)
         con.close()

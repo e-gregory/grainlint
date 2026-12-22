@@ -108,7 +108,9 @@ def test_combination_test_needs_strict_proof():
 
 def test_implied_by_sibling_test():
     m = base()
-    m.model("a", 'select customer_id as k, customer_id as k2, amount from "db"."main"."raw_orders"', deps=["raw_orders"])
+    m.model(
+        "a", 'select customer_id as k, customer_id as k2, amount from "db"."main"."raw_orders"', deps=["raw_orders"]
+    )
     m.unique("a", "k")
     m.unique("a", "k2")
     pa = analyze_manifest(m.data)
@@ -287,7 +289,7 @@ def test_dependency_cycle_does_not_hang():
 def test_select_limits_reported_models_but_still_resolves_upstream():
     m = base()
     m.model("orders", 'select id as order_id from "db"."main"."raw_orders"', deps=["raw_orders"])
-    m.model("other", 'select 1 as x')
+    m.model("other", "select 1 as x")
     pa = analyze_manifest(m.data, select=["orders"])
     assert [r.name for r in pa.models()] == ["orders"]
     assert pa.by_name("orders").grain == "(order_id)"
@@ -344,7 +346,9 @@ def test_a_dedup_flag_built_in_a_staging_model_is_a_key_once_filtered_downstream
     m.model("stg_messages", 'select message_id, account_id from "raw"."raw"."messages"')
     m.unique("stg_messages", "message_id")
     m.not_null("stg_messages", "message_id")
-    joined = ('select m.message_id, h.name from "db"."main"."stg_messages" m left join {h} h on h.account_id = m.account_id')
+    joined = (
+        'select m.message_id, h.name from "db"."main"."stg_messages" m left join {h} h on h.account_id = m.account_id'
+    )
     m.model("every_version", joined.format(h='"db"."main"."stg_history"'), deps=["stg_messages", "stg_history"])
     m.model("latest", joined.format(h='(select * from "db"."main"."stg_history" where is_most_recent_record)'),
             deps=["stg_messages", "stg_history"])  # fmt: skip

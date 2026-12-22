@@ -86,12 +86,16 @@ class Conventions:
             # a relation whose columns are all known: only what can be said in terms of them
             have = frozenset(rel.columns)
             keys = [k for k in keys if k.cols <= have]
-            fds = [FD(fd.lhs, fd.rhs & have, fd.lax, fd.nn_rhs, fd.basis) for fd in fds if fd.lhs <= have and fd.rhs & have]
+            fds = [
+                FD(fd.lhs, fd.rhs & have, fd.lax, fd.nn_rhs, fd.basis) for fd in fds if fd.lhs <= have and fd.rhs & have
+            ]
             nn &= have
             nulls &= have
         p = rel.props
         fds = [fd for fd in fds if fd not in p.fds]
-        remarks = tuple(Cond(c, "null", None) for c in sorted(nulls) if not any(x.op == "null" and x.term == c for x in p.conds))
+        remarks = tuple(
+            Cond(c, "null", None) for c in sorted(nulls) if not any(x.op == "null" and x.term == c for x in p.conds)
+        )
         if not keys and not fds and not nn and not remarks:
             return rel
         notnull = p.notnull | frozenset(nn)
@@ -113,8 +117,11 @@ def _rule(spec: Mapping[str, Any]) -> Rule:
     if unknown:
         raise ValueError(f"unknown key(s) {sorted(unknown)} in convention rule {spec.get('match')!r}")
     ex = spec.get("exclude") or ()
+
     def deps(key: str) -> tuple:
-        return tuple((tuple(norm(c) for c in str(lhs).split(",")), _cols(rhs)) for lhs, rhs in (spec.get(key) or {}).items())
+        return tuple(
+            (tuple(norm(c) for c in str(lhs).split(",")), _cols(rhs)) for lhs, rhs in (spec.get(key) or {}).items()
+        )
 
     scope = str(spec.get("scope") or "source")
     if scope not in ("source", "any"):
@@ -183,7 +190,9 @@ def load_conventions(specs: Iterable[str | Mapping[str, Any]] | None) -> Convent
                 data.setdefault("name", os.path.splitext(os.path.basename(spec))[0])
                 spec = data
             else:
-                raise ValueError(f"unknown convention pack {spec!r}: not a file, and the built-in packs are {sorted(BUILTIN)}")
+                raise ValueError(
+                    f"unknown convention pack {spec!r}: not a file, and the built-in packs are {sorted(BUILTIN)}"
+                )
         if not isinstance(spec, Mapping) or not isinstance(spec.get("rules"), list):
             raise ValueError("a convention pack is a mapping with a 'rules' list")
         packs.append((str(spec.get("name") or "custom"), tuple(_rule(r) for r in spec["rules"])))

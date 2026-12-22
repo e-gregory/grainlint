@@ -117,7 +117,7 @@ def test_wider_than_grain_test_is_reported(pa):
 
 
 def test_misannotated_grain_is_reported(pa, con):
-    (r, d), = pa.declared_issues()
+    ((r, d),) = pa.declared_issues()
     assert (r.name, d.source, d.columns, d.verdict) == ("customer_payments", "meta.grain", ("customer_id",), "unproven")
     assert "(payment_id)" in d.detail
     # and the declared grain really is wrong in the data
@@ -158,7 +158,9 @@ def test_incremental_model_key_survives_two_runs(pa, con):
     assert r.node.materialized == "incremental"
     (t,) = r.tests
     assert t.verdict == "proven" and "incremental merge on unique_key" in t.basis
-    n, d = con.execute(f"select count(*), count(distinct (user_id, activity_date)) from {r.node.relation_name}").fetchone()
+    n, d = con.execute(
+        f"select count(*), count(distinct (user_id, activity_date)) from {r.node.relation_name}"
+    ).fetchone()
     assert n == d > 0
 
 
@@ -179,7 +181,11 @@ def test_catalog_export_roundtrip(pa):
     from grainlint import Catalog, analyze
 
     cat = Catalog.from_dict(pa.catalog().to_dict())
-    a = analyze("select c.customer_id, o.order_count from stg_customers c join customer_orders o using (customer_id)", cat, "duckdb")
+    a = analyze(
+        "select c.customer_id, o.order_count from stg_customers c join customer_orders o using (customer_id)",
+        cat,
+        "duckdb",
+    )
     assert (a.grain, [j.cardinality for j in a.joins]) == ("(customer_id)", ["one_to_one"])
 
 

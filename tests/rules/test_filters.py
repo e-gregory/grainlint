@@ -45,15 +45,20 @@ def test_filter(g, sql, grain):
 
 
 def test_filter_marks_columns_not_null(g):
-    rel = g("select customer_id, status, amount from orders where customer_id = 3 and amount > 0 and status is not null").rel
+    rel = g(
+        "select customer_id, status, amount from orders where customer_id = 3 and amount > 0 and status is not null"
+    ).rel
     assert {"customer_id", "status", "amount"} <= set(rel.props.notnull)
 
 
 def test_null_safe_equality_does_not_imply_not_null(g):
     rel = g("select customer_id, order_id from orders where customer_id is not distinct from 3", "duckdb").rel
     assert "customer_id" in rel.props.notnull  # equal to a non-NULL constant
-    rel = g("select o.customer_id, c.customer_id as cid from orders o join regions r on o.status is not distinct from r.region "
-            "join customers c on true", "duckdb").rel
+    rel = g(
+        "select o.customer_id, c.customer_id as cid from orders o join regions r on o.status is not distinct from r.region "
+        "join customers c on true",
+        "duckdb",
+    ).rel
     assert "customer_id" not in rel.props.notnull
 
 
@@ -85,7 +90,9 @@ def test_is_not_null_on_the_right_side_is_not_an_anti_join(g, dialect):
 @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
 def test_is_not_null_pair_is_not_null_safe_equality(g, dialect):
     # a = b OR (a IS NOT NULL AND b IS NOT NULL) does not make a and b interchangeable
-    sql = ("select o.order_id, c.customer_id from orders o join customers c "
-           "on o.customer_id = c.customer_id or (o.customer_id is not null and c.customer_id is not null)")
+    sql = (
+        "select o.order_id, c.customer_id from orders o join customers c "
+        "on o.customer_id = c.customer_id or (o.customer_id is not null and c.customer_id is not null)"
+    )
     assert g.cards(sql, dialect) != ["many_to_one"]
     assert g.grain("select line_no from order_items where order_id is not true", dialect) == "unknown"

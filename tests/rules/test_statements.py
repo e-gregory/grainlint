@@ -90,13 +90,15 @@ def test_qualified_table_names_resolve_by_suffix():
 
 def test_identifier_case_is_normalised():
     cat = {"Orders": {"columns": ["Order_ID"], "primary_key": ["ORDER_ID"]}}
-    assert analyze('select ORDER_ID from ORDERS', catalog=cat, dialect="snowflake").grain == "(order_id)"
+    assert analyze("select ORDER_ID from ORDERS", catalog=cat, dialect="snowflake").grain == "(order_id)"
 
 
 def test_to_dict_is_json_serialisable():
     import json
 
-    a = analyze("select o.order_id from orders o join c on c.id = o.c_id", catalog={"orders": {"primary_key": ["order_id"]}})
+    a = analyze(
+        "select o.order_id from orders o join c on c.id = o.c_id", catalog={"orders": {"primary_key": ["order_id"]}}
+    )
     d = json.loads(json.dumps(a.to_dict()))
     assert d["grain"] == "unknown"
     assert d["selects"][0]["joins"][0]["cardinality"] == "unknown"

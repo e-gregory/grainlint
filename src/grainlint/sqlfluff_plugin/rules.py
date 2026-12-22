@@ -60,7 +60,9 @@ def _stamp(*paths: str | None) -> tuple:
 
 
 @lru_cache(maxsize=64)
-def _analyse(sql: str, dialect: str | None, catalog: str | None, manifest: str | None, strict: bool, stamp: tuple) -> Analysis:
+def _analyse(
+    sql: str, dialect: str | None, catalog: str | None, manifest: str | None, strict: bool, stamp: tuple
+) -> Analysis:
     cat, _ = _catalog(catalog, manifest, strict, stamp)
     return Analyzer(cat, dialect, Options.strict() if strict else Options()).analyze(sql)
 

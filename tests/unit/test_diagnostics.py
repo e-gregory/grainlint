@@ -6,7 +6,16 @@ import pytest
 
 from grainlint import Analyzer, Catalog
 from grainlint.analyzer import CARD_LABEL, JoinInfo
-from grainlint.diagnostics import _JOIN_CODE, RULES, Diagnostic, annotate, diagnostics, grain_text, join_diagnostic, key_explanations
+from grainlint.diagnostics import (
+    _JOIN_CODE,
+    RULES,
+    Diagnostic,
+    annotate,
+    diagnostics,
+    grain_text,
+    join_diagnostic,
+    key_explanations,
+)
 from grainlint.sqlparse import parse_one
 
 from ..conftest import SHOP
@@ -53,7 +62,11 @@ def test_grain_diagnostic_points_at_the_select_keyword():
 
 def test_fanout_and_double_counting_are_warnings_in_position_order():
     ds = diagnostics(run(FANOUT))
-    assert [(d.code, d.severity, d.line) for d in ds] == [("GL01", "info", 1), ("GL05", "warning", 1), ("GL02", "warning", 3)]
+    assert [(d.code, d.severity, d.line) for d in ds] == [
+        ("GL01", "info", 1),
+        ("GL05", "warning", 1),
+        ("GL02", "warning", 3),
+    ]
     assert ds == sorted(ds, key=lambda d: (d.line, d.col, d.code))
     assert ds[2].message.startswith("fan-out join: i (order_items) is not unique on (i.order_id)")
     assert "amount" in ds[1].message
@@ -72,7 +85,11 @@ def test_safe_joins_are_reported_only_when_verbose():
         ("select * from orders o cross join customers c", "GL02", "warning"),
         ("select * from orders o join events e on e.user_id = o.customer_id", "GL03", "warning"),
         ("select * from customers c join products p on p.sku = c.email", "GL04", "info"),
-        ("select * from events e join users_scd s on s.user_id = e.user_id and e.ts >= s.valid_from and e.ts < s.valid_to", "GL06", "info"),
+        (
+            "select * from events e join users_scd s on s.user_id = e.user_id and e.ts >= s.valid_from and e.ts < s.valid_to",
+            "GL06",
+            "info",
+        ),
     ],
 )
 def test_join_rules(sql, code, severity):

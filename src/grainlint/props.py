@@ -145,7 +145,9 @@ class Range:
     basis: Cols = frozenset()
 
     def rename(self, m: Mapping[str, str]) -> "Range":
-        return Range(frozenset(m.get(c, c) for c in self.part), m.get(self.lo, self.lo), m.get(self.hi, self.hi), self.basis)
+        return Range(
+            frozenset(m.get(c, c) for c in self.part), m.get(self.lo, self.lo), m.get(self.hi, self.hi), self.basis
+        )
 
     def terms(self) -> Cols:
         return self.part | {self.lo, self.hi}

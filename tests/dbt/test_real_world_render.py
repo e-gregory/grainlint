@@ -42,10 +42,7 @@ def test_source_accepts_keyword_arguments():
 
 def test_jinja_inside_a_project_var_is_rendered(tmp_path):
     (tmp_path / "dbt_project.yml").write_text(
-        "name: p\n"
-        "vars:\n"
-        "  start: \"{{ env_var('START_DATE', '2024-01-01') }}\"\n"
-        "  window: [\"{{ 1 + 2 }}\", plain]\n"
+        "name: p\nvars:\n  start: \"{{ env_var('START_DATE', '2024-01-01') }}\"\n  window: [\"{{ 1 + 2 }}\", plain]\n"
     )
     m = Mini()
     m.model("m", "select * from t where d >= '{{ var(\"start\") }}' and w in ({{ var('window') | join(',') }})",
@@ -76,7 +73,9 @@ def test_macros_whose_name_starts_with_an_underscore_can_be_called():
     m.macro("_as_helper", "{% macro _as_helper(c) %}cast({{ c }} as varchar){% endmacro %}")
     m.macro("as_text", "{% macro as_text(c) %}{{ _as_helper(c) }}{% endmacro %}")
     r = Renderer(m.data["macros"], project_name="p", adapter_type="duckdb")
-    assert r.render("select {{ as_text('x') }}, {{ _as_helper('y') }}") == "select cast(x as varchar), cast(y as varchar)"
+    assert (
+        r.render("select {{ as_text('x') }}, {{ _as_helper('y') }}") == "select cast(x as varchar), cast(y as varchar)"
+    )
 
 
 # ---------------------------------------------------------------- package models (dbt_project_evaluator)

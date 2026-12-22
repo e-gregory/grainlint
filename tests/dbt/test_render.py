@@ -39,7 +39,7 @@ def test_ref_source_this_and_var():
     )
     assert one_line(sql) == (
         'select * from "db"."main"."orders" o join "raw"."crm"."accounts" a on true '
-        "where d >= '2024-01-01' and x = 7 -- \"db\".\"main\".\"me\" main"
+        'where d >= \'2024-01-01\' and x = 7 -- "db"."main"."me" main'
     )
 
 
@@ -124,7 +124,10 @@ def test_statement_blocks_and_load_result():
 
 def test_env_var_and_target():
     r = renderer(env_vars={"DB": "PROD"}, target={"name": "ci", "schema": "s"})
-    assert r.render("{{ env_var('DB') }} {{ env_var('NOPE', 'dflt') }} {{ target.name }} {{ target.schema }}") == "PROD dflt ci s"
+    assert (
+        r.render("{{ env_var('DB') }} {{ env_var('NOPE', 'dflt') }} {{ target.name }} {{ target.schema }}")
+        == "PROD dflt ci s"
+    )
 
 
 def test_graph_is_available_to_macros():

@@ -64,7 +64,12 @@ def check_relation(con: duckdb.DuckDBPyConnection, table: str, rel: RelType) -> 
             f"select count(*) from (select {cols} from {table}{where} group by {cols} having count(*) > 1)"
         ).fetchone()[0]
         if dup:
-            out.append(Violation("key", f"{'strict' if k.strict else 'lax'} key {sorted(k.cols)} has {dup} duplicated value(s); basis={sorted(k.basis)}"))
+            out.append(
+                Violation(
+                    "key",
+                    f"{'strict' if k.strict else 'lax'} key {sorted(k.cols)} has {dup} duplicated value(s); basis={sorted(k.basis)}",
+                )
+            )
 
     for c in p.notnull:
         if c not in have:
@@ -98,13 +103,19 @@ def check_relation(con: duckdb.DuckDBPyConnection, table: str, rel: RelType) -> 
             bad = con.execute(f"select count(*) from (select distinct {rhs} from {table})").fetchone()[0]
             bad = 1 if bad > 1 else 0
         if bad:
-            out.append(Violation("fd", f"{'lax' if fd.lax else 'strict'} FD {sorted(fd.lhs)} -> {sorted(fd.rhs)} violated"))
+            out.append(
+                Violation("fd", f"{'lax' if fd.lax else 'strict'} FD {sorted(fd.lhs)} -> {sorted(fd.rhs)} violated")
+            )
         if fd.nn_rhs and fd.lhs:
             cond = " and ".join(f"{q(c)} is not null" for c in sorted(fd.lhs))
             anynull = " or ".join(f"{q(c)} is null" for c in sorted(fd.rhs))
             n = con.execute(f"select count(*) from {table} where ({cond}) and ({anynull})").fetchone()[0]
             if n:
-                out.append(Violation("fd-nn", f"FD {sorted(fd.lhs)} -> {sorted(fd.rhs)} claims non-NULL rhs but {n} row(s) have NULL"))
+                out.append(
+                    Violation(
+                        "fd-nn", f"FD {sorted(fd.lhs)} -> {sorted(fd.rhs)} claims non-NULL rhs but {n} row(s) have NULL"
+                    )
+                )
     return out
 
 

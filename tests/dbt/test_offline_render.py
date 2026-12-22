@@ -167,7 +167,11 @@ def test_a_value_from_the_database_equated_with_a_column_is_no_literal():
 def test_values_listed_by_the_database_shape_the_sql():
     m = Mini()
     m.source("raw", "events")
-    m.macro("get_column_values", "{% macro get_column_values(table, column, default=none) %}{% endmacro %}", package="dbt_utils")
+    m.macro(
+        "get_column_values",
+        "{% macro get_column_values(table, column, default=none) %}{% endmacro %}",
+        package="dbt_utils",
+    )
     m.model("pivot", "select id {% for k in dbt_utils.get_column_values(source('raw', 'events'), 'kind', default=['a']) %}"
                      ", sum(case when kind = '{{ k }}' then 1 end) as n_{{ k }}{% endfor %} "
                      "from {{ source('raw', 'events') }} group by id", compiled=False)  # fmt: skip
@@ -198,7 +202,9 @@ def test_other_adapter_methods_are_questions_too():
 def test_compiled_sql_is_not_second_guessed():
     m = Mini()
     m.model("m", "select 1 as x", compiled=True)
-    m.data["nodes"][m.uid("m")]["raw_code"] = "{% for c in adapter.get_columns_in_relation(this) %}{% endfor %}select 1 as x"
+    m.data["nodes"][m.uid("m")]["raw_code"] = (
+        "{% for c in adapter.get_columns_in_relation(this) %}{% endfor %}select 1 as x"
+    )
     r = analyze_manifest(m.data).by_name("m")
     assert r.status == "ok" and r.grain == "(single row)"
 
@@ -206,7 +212,11 @@ def test_compiled_sql_is_not_second_guessed():
 def test_one_value_of_a_list_from_the_database_is_a_value():
     m = Mini()
     m.source("raw", "events")
-    m.macro("get_column_values", "{% macro get_column_values(table, column, default=none) %}{% endmacro %}", package="dbt_utils")
+    m.macro(
+        "get_column_values",
+        "{% macro get_column_values(table, column, default=none) %}{% endmacro %}",
+        package="dbt_utils",
+    )
     m.model("latest", "{% set ts = dbt_utils.get_column_values(source('raw', 'events'), 'ts') %}"
                       "select id, max(x) as x from {{ source('raw', 'events') }} where ts = '{{ ts[0] }}' group by id",
             compiled=False)  # fmt: skip

@@ -281,7 +281,7 @@ def _split_name(name: str) -> list[str]:
                 quote = None
             else:
                 cur.append(ch)
-        elif ch in "\"`":
+        elif ch in '"`':
             quote = ch
         elif ch == ".":
             parts.append("".join(cur))

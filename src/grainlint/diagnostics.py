@@ -103,7 +103,11 @@ def diagnostics(a: Analysis, *, verbose: bool = False, subqueries: bool = False)
     out: list[Diagnostic] = []
     if a.error:
         i = a.issues[0] if a.issues else None
-        return [Diagnostic("GL07", "warning", f"not analysed: {a.error}", i.line if i else 1, i.col if i else 1, kind="error")]
+        return [
+            Diagnostic(
+                "GL07", "warning", f"not analysed: {a.error}", i.line if i else 1, i.col if i else 1, kind="error"
+            )
+        ]
     for s in a.selects:
         if s.kind in ("cte", "final", "statement") or subqueries or (s.kind == "branch" and verbose):
             if s.line is not None:
@@ -121,8 +125,15 @@ def diagnostics(a: Analysis, *, verbose: bool = False, subqueries: bool = False)
     return out
 
 
-def nullable_key(rel: RelType, cols: Iterable[str], *, source: str = "unique_key", line: int | None = None,
-                 col: int | None = None, scope: str = "") -> Diagnostic | None:
+def nullable_key(
+    rel: RelType,
+    cols: Iterable[str],
+    *,
+    source: str = "unique_key",
+    line: int | None = None,
+    col: int | None = None,
+    scope: str = "",
+) -> Diagnostic | None:
     """GL08 when a declared merge key (an incremental ``unique_key``, a surrogate key) may be NULL.
 
     ``rel`` is the grain of the query that produces the rows.  A MERGE matches keys with

@@ -78,13 +78,17 @@ def test_subtotals_drop_not_null_dependencies_and_constants(g):
 
 
 def test_from_item_joins_are_classified(g):
-    assert g.cards("from orders o join payments p on p.order_id = o.order_id select o.order_id", "duckdb") == ["one_to_many"]
+    assert g.cards("from orders o join payments p on p.order_id = o.order_id select o.order_id", "duckdb") == [
+        "one_to_many"
+    ]
     assert g.cards("select 1 from (orders o join customers c on c.customer_id = o.customer_id) "
                    "join payments p on p.order_id = o.order_id") == ["many_to_one", "one_to_many"]  # fmt: skip
 
 
 def test_nested_join_is_reported_as_unknown_with_all_its_tables(g):
-    a = g("select * from orders o join (payments p join order_items i on i.order_id = p.order_id) on o.order_id = p.order_id")
+    a = g(
+        "select * from orders o join (payments p join order_items i on i.order_id = p.order_id) on o.order_id = p.order_id"
+    )
     (j,) = a.joins
     assert j.cardinality == "unknown" and j.severity == "warning"
     assert j.right == "p, i"

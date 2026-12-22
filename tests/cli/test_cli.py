@@ -73,7 +73,9 @@ def test_json_output(files, capsys):
     d = json.loads(out)
     assert code == 0 and d["grain"] == "(customer_id)" and d["file"].endswith("ok.sql")
     assert d["diagnostics"][0]["code"] == "GL01"
-    code, out = run(capsys, "sql", files / "ok.sql", files / "q.sql", "--catalog", files / "catalog.json", "--format", "json")
+    code, out = run(
+        capsys, "sql", files / "ok.sql", files / "q.sql", "--catalog", files / "catalog.json", "--format", "json"
+    )
     assert [x["grain"] for x in json.loads(out)] == ["(customer_id)", "unknown"]
 
 
@@ -97,7 +99,9 @@ def test_parse_error_is_reported_and_can_fail(files, capsys):
 def test_stdin_and_dialect(monkeypatch, capsys):
     import io
 
-    monkeypatch.setattr(sys, "stdin", io.StringIO("select * from t qualify row_number() over (partition by a order by b) = 1"))
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("select * from t qualify row_number() over (partition by a order by b) = 1")
+    )
     code, out = run(capsys, "sql", "--dialect", "snowflake")
     assert code == 0 and "<stdin>:1:1: GL01 grain: (a)  [ROW_NUMBER]" in out
 
@@ -195,7 +199,9 @@ def test_catalog_export_feeds_sql_analysis(manifest, tmp_path, capsys):
 def test_installed_entry_point():
     p = subprocess.run([sys.executable, "-m", "grainlint.cli", "--version"], capture_output=True, text=True)
     assert p.returncode == 0 and p.stdout.startswith("grainlint ")
-    p = subprocess.run([sys.executable, "-m", "grainlint.cli", "sql", "-"], input="select 1 as x", capture_output=True, text=True)
+    p = subprocess.run(
+        [sys.executable, "-m", "grainlint.cli", "sql", "-"], input="select 1 as x", capture_output=True, text=True
+    )
     assert p.returncode == 0 and "GL01 grain: (single row)" in p.stdout
 
 

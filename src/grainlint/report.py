@@ -69,7 +69,7 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
         "",
     ]  # fmt: skip
     if s.get("unique_tests_disabled"):
-        out += [f"> **Warning:** {_disabled_warning(s['unique_tests_disabled']).strip()[len('warning: '):]}", ""]
+        out += [f"> **Warning:** {_disabled_warning(s['unique_tests_disabled']).strip()[len('warning: ') :]}", ""]
 
     def section(title: str, rows: list[str], total: int, blurb: str) -> None:
         out.append(f"## {title} ({total})")

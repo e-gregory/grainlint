@@ -65,7 +65,9 @@ def test_a_join_to_an_unknown_relation_does_not_hide_the_finding():
 
 
 def test_nothing_known_about_the_rows_stays_silent():
-    d = declared(project(), "mine", 'select tx_hash, evt_index from "raw"."dex"."events"', ["tx_hash", "evt_index"], deps=[])
+    d = declared(
+        project(), "mine", 'select tx_hash, evt_index from "raw"."dex"."events"', ["tx_hash", "evt_index"], deps=[]
+    )
     assert (d.verdict, d.detail) == ("unknown", "")
 
 
@@ -90,11 +92,14 @@ def test_union_all_branches_keyed_on_other_columns_than_the_declared_key():
            "select tx_hash, amount, tx_hash || '-' || cast(amount as varchar) as sk from u")  # fmt: skip
     d = declared(project(), "trades", sql, ["sk"], deps=[])
     assert d.verdict == "unproven"
-    assert "one row per (trace, tx_hash, <UNION ALL branch>)" in d.detail and "which branch a row came from is not a column" in d.detail
+    assert (
+        "one row per (trace, tx_hash, <UNION ALL branch>)" in d.detail
+        and "which branch a row came from is not a column" in d.detail
+    )
 
 
 def test_a_merge_key_column_that_is_a_literal_null():
-    sql = (f"select tx_hash, trace, amount from {CALLS_IN} union all select tx_hash, cast(null as varchar), amount from {CALLS_OUT}")
+    sql = f"select tx_hash, trace, amount from {CALLS_IN} union all select tx_hash, cast(null as varchar), amount from {CALLS_OUT}"
     d = declared(project(), "trades", sql, ["tx_hash", "trace"], deps=[])
     assert d.verdict == "nullable" and d.detail.startswith("trace is NULL on some rows")
     # filtered out, or not a merge: nothing to say about NULL
@@ -106,7 +111,7 @@ def test_a_merge_key_column_that_is_a_literal_null():
 
 
 def test_a_fan_out_join_is_still_the_first_thing_to_say():
-    sql = (f"select c.tx_hash, c.amount from {CALLS_IN} c join {CALLS_OUT} o on o.tx_hash = c.tx_hash")
+    sql = f"select c.tx_hash, c.amount from {CALLS_IN} c join {CALLS_OUT} o on o.tx_hash = c.tx_hash"
     d = declared(project(), "trades", sql, ["tx_hash"], deps=[])
     assert d.verdict == "unproven" and "fan-out join" in d.detail
 
@@ -116,13 +121,17 @@ def test_a_pack_marks_nullable_key_columns():
     m = Mini(adapter="trino")
     m.source("stake_solana", "stake_call_Merge")
     m.source("stake_solana", "stake_call_Split")
-    sql = ('select call_tx_id as tx_id, call_outer_instruction_index as outer_instruction_index, '
-           'call_inner_instruction_index as inner_instruction_index from "raw"."stake_solana"."stake_call_Merge" union all '
-           'select call_tx_id, call_outer_instruction_index, call_inner_instruction_index from "raw"."stake_solana"."stake_call_Split"')
+    sql = (
+        "select call_tx_id as tx_id, call_outer_instruction_index as outer_instruction_index, "
+        'call_inner_instruction_index as inner_instruction_index from "raw"."stake_solana"."stake_call_Merge" union all '
+        'select call_tx_id, call_outer_instruction_index, call_inner_instruction_index from "raw"."stake_solana"."stake_call_Split"'
+    )
     key = ["tx_id", "outer_instruction_index", "inner_instruction_index"]
     d = declared(m, "actions", sql, key, deps=[], conventions=["dune"])
     assert "inner_instruction_index is NULL on some rows" in d.detail
     assert "NULL" not in declared(m, "actions2", sql, key, deps=[]).detail
     fixed = sql.replace("call_inner_instruction_index as", "coalesce(call_inner_instruction_index, 0) as").replace(
-        "call_outer_instruction_index, call_inner_instruction_index from", "call_outer_instruction_index, coalesce(call_inner_instruction_index, 0) from")
+        "call_outer_instruction_index, call_inner_instruction_index from",
+        "call_outer_instruction_index, coalesce(call_inner_instruction_index, 0) from",
+    )
     assert "NULL on some rows" not in declared(m, "actions3", fixed, key, deps=[], conventions=["dune"]).detail

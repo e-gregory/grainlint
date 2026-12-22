@@ -63,7 +63,18 @@ def test_catalog_dict_and_ddl_combine():
 
 def test_response_shape_for_an_editor():
     r = analyze_request({"sql": EXAMPLES["examples"][1]["sql"], "schema": DDL})
-    assert set(r) >= {"ok", "grain", "keys", "diagnostics", "selects", "joins", "tables", "unknown_tables", "ms", "version"}
+    assert set(r) >= {
+        "ok",
+        "grain",
+        "keys",
+        "diagnostics",
+        "selects",
+        "joins",
+        "tables",
+        "unknown_tables",
+        "ms",
+        "version",
+    }
     for d in r["diagnostics"]:
         assert d["line"] >= 1 and d["col"] >= 1 and d["severity"] in ("info", "warning")
     grain = [d for d in r["diagnostics"] if d["code"] == "GL01"][0]
@@ -73,7 +84,17 @@ def test_response_shape_for_an_editor():
     json.dumps(r)  # everything is serialisable
 
 
-@pytest.mark.parametrize("sql", ["select a from", "select (a from t", "select 'abc", "with x as select 1) select * from x", ")))", "select * from t where"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select a from",
+        "select (a from t",
+        "select 'abc",
+        "with x as select 1) select * from x",
+        ")))",
+        "select * from t where",
+    ],
+)
 def test_half_typed_sql_is_an_error_not_an_exception(sql):
     r = analyze_request({"sql": sql, "schema": DDL})
     assert r["ok"] is False and r["error"] and r["grain"] is None
@@ -89,7 +110,9 @@ def test_parse_error_position_is_reported():
 
 
 def test_broken_schema_is_reported_separately_and_the_query_still_runs():
-    r = analyze_request({"sql": "select order_id from orders group by 1", "schema": "create table orders (order_id int primary key"})
+    r = analyze_request(
+        {"sql": "select order_id from orders group by 1", "schema": "create table orders (order_id int primary key"}
+    )
     assert r["schema_error"] and r["ok"] and r["grain"] == "(order_id)"
     bad = analyze_request({"sql": "select 1", "catalog": {"t": {"primary_key": 5}}})
     assert bad["schema_error"] and bad["ok"]

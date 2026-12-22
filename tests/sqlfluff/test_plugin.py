@@ -188,7 +188,9 @@ def test_manifest_can_be_used_directly(tmp_path):
     m.unique("raw_orders", "id")
     m.not_null("raw_orders", "id")
     m.model("orders", 'select id as order_id, customer_id, amount from "db"."main"."raw_orders"', deps=["raw_orders"])
-    m.model("per_customer", 'select customer_id, sum(amount) as total from "db"."main"."orders" group by 1', deps=["orders"])
+    m.model(
+        "per_customer", 'select customer_id, sum(amount) as total from "db"."main"."orders" group by 1', deps=["orders"]
+    )
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(m.data))
     sql = "select o.order_id, c.total\nfrom {{ ref('orders') }} as o\nleft join {{ ref('per_customer') }} as c on o.customer_id = c.customer_id\n"
@@ -196,7 +198,7 @@ def test_manifest_can_be_used_directly(tmp_path):
     # the key survives the left join because per_customer is unique on customer_id: both facts are listed
     assert [v.desc() for v in viol(r)] == ["Grain: (order_id)  [GROUP BY, test:raw_orders(id)]"]
     # fully qualified names (what the dbt templater produces) resolve too
-    sql2 = 'select o.order_id from db.main.orders as o inner join db.main.raw_orders as r on o.order_id = r.id\n'
+    sql2 = "select o.order_id from db.main.orders as o inner join db.main.raw_orders as r on o.order_id = r.id\n"
     r2 = lint(sql2, grainlint_manifest=str(path))
     assert [v.rule_code() for v in viol(r2)] == ["GL01", "GL04"]
 

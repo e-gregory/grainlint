@@ -172,7 +172,10 @@ def _show(pa, what: Sequence[str], limit: int) -> str:
             out.append(f"  ... {len(rows) - limit} more (raise --limit)")
 
     if "grain" in what:
-        block("grain per model", [f"{r.name}: {r.grain if r.status == 'ok' else r.status}  [{r.grain_origin}]" for r in pa.models()])
+        block(
+            "grain per model",
+            [f"{r.name}: {r.grain if r.status == 'ok' else r.status}  [{r.grain_origin}]" for r in pa.models()],
+        )
     if "redundant-tests" in what:
         block("unique tests already proven by the SQL", [
             f"{r.name}: {t.test.name} ({', '.join(t.test.columns)})  [{', '.join(t.basis)}]" for r, t in pa.redundant_tests()
@@ -215,7 +218,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--conventions", action="append", metavar="PACK",
                         help="assume the keys a naming convention gives undeclared tables: a built-in pack (dune) "
                              "or a YAML/JSON file of rules; repeatable")  # fmt: skip
-        sp.add_argument("--fail-on", action="append", choices=FAIL_CHOICES, help="exit 1 when this kind of finding exists")
+        sp.add_argument(
+            "--fail-on", action="append", choices=FAIL_CHOICES, help="exit 1 when this kind of finding exists"
+        )
 
     def dbt_args(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--manifest", help="path to manifest.json (default: <project-dir>/target/manifest.json)")
@@ -255,7 +260,9 @@ def build_parser() -> argparse.ArgumentParser:
     common(d)
     d.set_defaults(func=cmd_dbt)
 
-    c = sub.add_parser("catalog", help="export every model's grain as a catalog file (for the SQLFluff plugin / editor)")
+    c = sub.add_parser(
+        "catalog", help="export every model's grain as a catalog file (for the SQLFluff plugin / editor)"
+    )
     dbt_args(c)
     c.add_argument("-o", "--output")
     c.add_argument("--strict", action="store_true")

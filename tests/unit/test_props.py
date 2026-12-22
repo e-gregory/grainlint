@@ -67,7 +67,13 @@ def test_non_null_is_not_inherited_through_a_nullable_determinant():
 
 
 def test_closure_explains_which_facts_were_used():
-    p = Props(fds=(fd("a", "b", basis=F(["test:m(a)"])), fd("b", "c", basis=F(["GROUP BY"])), fd("x", "y", basis=F(["unused"]))))
+    p = Props(
+        fds=(
+            fd("a", "b", basis=F(["test:m(a)"])),
+            fd("b", "c", basis=F(["GROUP BY"])),
+            fd("x", "y", basis=F(["unused"])),
+        )
+    )
     cl = p.closure(["a"])
     assert cl.explain(["c"]) == {"test:m(a)", "GROUP BY"}
     assert cl.explain(["b"]) == {"test:m(a)"}
@@ -216,7 +222,9 @@ def test_candidate_keys_respect_the_limit():
 
 # ---------------------------------------------------------------- projection
 def test_project_keeps_dependencies_between_visible_columns():
-    p = Props(keys=(key("id"),), fds=(fd("id", "a b c"), fd("a", "hidden"), fd("hidden", "c")), notnull=F(["id", "hidden"]))
+    p = Props(
+        keys=(key("id"),), fds=(fd("id", "a b c"), fd("a", "hidden"), fd("hidden", "c")), notnull=F(["id", "hidden"])
+    )
     q = p.project(["id", "a", "c"])
     assert q.keys == (key("id"),)
     assert q.notnull == {"id"}

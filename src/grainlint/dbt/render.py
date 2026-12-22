@@ -89,7 +89,11 @@ class Relation:
     render = __str__
 
     def include(self, database: bool = True, schema: bool = True, identifier: bool = True) -> "Relation":
-        parts = [p for p, keep in ((self.database, database), (self.schema, schema), (self.identifier, identifier)) if keep and p]
+        parts = [
+            p
+            for p, keep in ((self.database, database), (self.schema, schema), (self.identifier, identifier))
+            if keep and p
+        ]
         return Relation(self.database if database else None, self.schema if schema else None,
                         self.identifier if identifier else None, ".".join(parts))  # fmt: skip
 
@@ -97,7 +101,9 @@ class Relation:
         return self
 
     def replace_path(self, **kw: Any) -> "Relation":
-        return Relation(kw.get("database", self.database), kw.get("schema", self.schema), kw.get("identifier", self.identifier))
+        return Relation(
+            kw.get("database", self.database), kw.get("schema", self.schema), kw.get("identifier", self.identifier)
+        )
 
     def incorporate(self, **_: Any) -> "Relation":
         return self
@@ -455,7 +461,10 @@ class Renderer:
         self.graph = graph or {}
         self.env = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"], autoescape=False)
         self.env.filters.update(as_bool=lambda x: x, as_native=lambda x: x, as_number=lambda x: x, as_text=lambda x: x)
-        self._render_mode: dict[str, Any] = {"is_incremental": lambda: self.incremental, "should_full_refresh": lambda: False}
+        self._render_mode: dict[str, Any] = {
+            "is_incremental": lambda: self.incremental,
+            "should_full_refresh": lambda: False,
+        }
         self.packages: dict[str, dict[str, _Macro]] = {}
         for m in macros.values():
             sql = m.get("macro_sql") or ""
@@ -463,7 +472,9 @@ class Renderer:
             found = _MACRO_RE.search(sql)
             if not found or found.group(1) != name:
                 continue  # tests, materializations, docs blocks
-            self.packages.setdefault(m.get("package_name") or "", {})[name] = _Macro(self, m.get("package_name") or "", name, sql)
+            self.packages.setdefault(m.get("package_name") or "", {})[name] = _Macro(
+                self, m.get("package_name") or "", name, sql
+            )
         self.internal = [p for p in self.packages if p == "dbt" or p.startswith("dbt_") and p[4:] in _ADAPTER_CHAIN]
         self._pkg_globals: dict[str, dict[str, Any]] = {}
         tgt = {"name": "prod", "schema": "analytics", "database": "analytics", "type": adapter_type, "profile_name": "default",
@@ -620,8 +631,12 @@ class Renderer:
                 "execute": self.execute,
                 **self._render_mode,
                 "flags": _Obj(FULL_REFRESH=False, WHICH="compile", STORE_FAILURES=False, full_refresh=False),
-                "exceptions": _Obj(raise_compiler_error=raise_error, raise_not_implemented=raise_error, warn=_noop,
-                                   raise_database_error=raise_error),  # fmt: skip
+                "exceptions": _Obj(
+                    raise_compiler_error=raise_error,
+                    raise_not_implemented=raise_error,
+                    warn=_noop,
+                    raise_database_error=raise_error,
+                ),
                 "log": lambda *a, **k: "",
                 "print": lambda *a, **k: "",
                 "run_query": lambda *a, **k: unknown("run_query"),
@@ -642,11 +657,24 @@ class Renderer:
                 "zip": lambda *a, default=None: list(zip(*a)),
                 "zip_strict": lambda *a: list(zip(*a)),
                 "local_md5": lambda s: __import__("hashlib").md5(str(s).encode()).hexdigest(),
-                "api": _Obj(Relation=_Obj(create=lambda database=None, schema=None, identifier=None, **k: Relation(database, schema, identifier)),
-                            Column=_Obj(translate_type=lambda t: t, string_type=lambda n=None: "varchar",
-                                        numeric_type=lambda *a: "numeric")),  # fmt: skip
-                "graph": _Obj(nodes=self.graph.get("nodes") or {}, sources=self.graph.get("sources") or {},
-                              exposures=self.graph.get("exposures") or {}, metrics=self.graph.get("metrics") or {}),
+                "api": _Obj(
+                    Relation=_Obj(
+                        create=lambda database=None, schema=None, identifier=None, **k: Relation(
+                            database, schema, identifier
+                        )
+                    ),
+                    Column=_Obj(
+                        translate_type=lambda t: t,
+                        string_type=lambda n=None: "varchar",
+                        numeric_type=lambda *a: "numeric",
+                    ),
+                ),
+                "graph": _Obj(
+                    nodes=self.graph.get("nodes") or {},
+                    sources=self.graph.get("sources") or {},
+                    exposures=self.graph.get("exposures") or {},
+                    metrics=self.graph.get("metrics") or {},
+                ),
                 "selected_resources": [],
                 "thread_id": "main",
                 "context": _Obj(),
@@ -686,7 +714,9 @@ class Renderer:
             ns._macros["get_query_results_as_dict"] = lambda *a, **k: self._unknown("get_query_results_as_dict")
             # the values are the database's to give: the caller's ``default`` stands in, but a loop over
             # it (a pivot, one UNION branch per value) is a shape nobody confirmed
-            ns._macros["get_column_values"] = lambda *a, default=None, **k: self._unknown_list("get_column_values", default)
+            ns._macros["get_column_values"] = lambda *a, default=None, **k: self._unknown_list(
+                "get_column_values", default
+            )
             ns._macros["get_single_value"] = lambda *a, **k: self._unknown("get_single_value")
             for name in ("_is_relation", "_is_ephemeral"):
                 ns._macros[name] = _noop

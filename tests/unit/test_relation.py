@@ -47,10 +47,16 @@ def test_display_order_does_not_depend_on_input_order(keys, rnd):
 
 
 def test_key_to_dict():
-    assert key_to_dict(Key(F(["b", "a"]), False, F(["GROUP BY"]))) == {"columns": ["a", "b"], "strict": False, "basis": ["GROUP BY"]}
+    assert key_to_dict(Key(F(["b", "a"]), False, F(["GROUP BY"]))) == {
+        "columns": ["a", "b"],
+        "strict": False,
+        "basis": ["GROUP BY"],
+    }
 
 
-@pytest.mark.parametrize("raw, want", [("Order_ID", "order_id"), ('"Id"', "id"), ("`x`", "x"), ("[Col]", "col"), ("  a ", "a")])
+@pytest.mark.parametrize(
+    "raw, want", [("Order_ID", "order_id"), ('"Id"', "id"), ("`x`", "x"), ("[Col]", "col"), ("  a ", "a")]
+)
 def test_norm(raw, want):
     assert norm(raw) == want
 

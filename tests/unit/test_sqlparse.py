@@ -66,7 +66,14 @@ def test_position_falls_back_to_the_identifiers_inside_a_node():
 
 @pytest.mark.parametrize(
     "sql, offset, want",
-    [("abc", 0, (1, 1)), ("abc", 2, (1, 3)), ("a\nbc", 2, (2, 1)), ("a\nbc", 3, (2, 2)), ("a\n\nb", 3, (3, 1)), ("", 0, (1, 1))],
+    [
+        ("abc", 0, (1, 1)),
+        ("abc", 2, (1, 3)),
+        ("a\nbc", 2, (2, 1)),
+        ("a\nbc", 3, (2, 2)),
+        ("a\n\nb", 3, (3, 1)),
+        ("", 0, (1, 1)),
+    ],
 )
 def test_line_col(sql, offset, want):
     assert line_col(sql, offset) == want
@@ -144,11 +151,37 @@ def test_tidy_rewrites_token_dumps():
     assert _tidy(raw) == "Expecting ) but got 'from'"
     eof = "Unexpected token <Token token_type: TokenType.SENTINEL, text: , line: 1, col: 5, start: 4, end: 4, comments: []>"
     assert _tidy(eof) == "Unexpected token the end of the query"
-    assert _tidy("Required keyword: 'this' missing for <class 'sqlglot.expressions.Where'>") == "incomplete WHERE clause"
+    assert (
+        _tidy("Required keyword: 'this' missing for <class 'sqlglot.expressions.Where'>") == "incomplete WHERE clause"
+    )
     assert _tidy("Something else.") == "Something else"
 
 
-WORDS = ["select", "from", "where", "join", "on", "group", "by", "a", "b", "t", "u", ",", "(", ")", "=", "1", "'x'", "*", "as", "union", "all", "with", "\n"]
+WORDS = [
+    "select",
+    "from",
+    "where",
+    "join",
+    "on",
+    "group",
+    "by",
+    "a",
+    "b",
+    "t",
+    "u",
+    ",",
+    "(",
+    ")",
+    "=",
+    "1",
+    "'x'",
+    "*",
+    "as",
+    "union",
+    "all",
+    "with",
+    "\n",
+]
 
 
 @settings(max_examples=300, deadline=None)
@@ -181,7 +214,9 @@ def test_bigquery_aggregate_where_is_read_as_a_conditional_argument():
     assert len(counts) == 2
     for c in counts:
         (arg,) = c.this.expressions  # DISTINCT IF(cond, x, NULL)
-        assert isinstance(arg, exp.If) and arg.args["true"].name == "trip_key" and isinstance(arg.args["false"], exp.Null)
+        assert (
+            isinstance(arg, exp.If) and arg.args["true"].name == "trip_key" and isinstance(arg.args["false"], exp.Null)
+        )
     assert isinstance(tree.find(exp.Sum).this, exp.If)
     # identifiers keep their source positions
     (ident,) = [i for i in tree.find_all(exp.Identifier) if i.name == "is_demand"]

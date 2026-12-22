@@ -56,7 +56,10 @@ def test_a_pack_gives_sources_their_keys_and_says_so():
 def test_a_test_proven_by_convention_lists_the_assumption():
     m = project()
     m.unique("trades", "evt_index")  # not implied
-    m.model("one_per_log", f"select evt_tx_hash, evt_index from {SWAP} where evt_tx_hash is not null and evt_index is not null")
+    m.model(
+        "one_per_log",
+        f"select evt_tx_hash, evt_index from {SWAP} where evt_tx_hash is not null and evt_index is not null",
+    )
     m.combo("one_per_log", ["evt_tx_hash", "evt_index"])
     pa = analyze_manifest(m.data, conventions=["dune"])
     (t,) = pa.by_name("one_per_log").tests

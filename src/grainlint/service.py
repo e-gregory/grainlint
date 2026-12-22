@@ -55,7 +55,14 @@ def analyze_request(req: Mapping[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     sql = req.get("sql") or ""
     dialect = req.get("dialect") or None
-    out: dict[str, Any] = {"version": __version__, "ok": False, "grain": None, "diagnostics": [], "selects": [], "joins": []}
+    out: dict[str, Any] = {
+        "version": __version__,
+        "ok": False,
+        "grain": None,
+        "diagnostics": [],
+        "selects": [],
+        "joins": [],
+    }
     try:
         cat, tables, schema_error = schema_catalog(req.get("schema"), req.get("catalog"), dialect)
     except Exception as e:  # a malformed catalog spec

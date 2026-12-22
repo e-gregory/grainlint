@@ -43,7 +43,9 @@ def observed(case: dict) -> dict:
     assert r["ok"], r["error"]
     return {
         "grain": r["grain"],
-        "joins": [[j["line"], j["cardinality"]] for j in sorted(r["joins"], key=lambda j: (j["line"] or 0, j["start"] or 0))],
+        "joins": [
+            [j["line"], j["cardinality"]] for j in sorted(r["joins"], key=lambda j: (j["line"] or 0, j["start"] or 0))
+        ],
         "double_counting": sorted(d["line"] for d in r["diagnostics"] if d["code"] == "GL05"),
         "unknown_tables": sorted(r["unknown_tables"]),
     }

@@ -30,7 +30,10 @@ def test_rules_match_on_schema_and_table():
     assert grain("polygon.traces") == "(trace_address, tx_hash)?"
     # Solana instructions: a NULL inner index is a value (the top-level instruction), so the key is strict
     assert grain("solana.instruction_calls") == "(inner_instruction_index, outer_instruction_index, tx_id)"
-    assert grain("jupiter_v6_solana.jupiter_call_route") == "(call_inner_instruction_index, call_outer_instruction_index, call_tx_id)"
+    assert (
+        grain("jupiter_v6_solana.jupiter_call_route")
+        == "(call_inner_instruction_index, call_outer_instruction_index, call_tx_id)"
+    )
     # excluded, or simply not covered
     assert grain("jupiter_v6_solana.jupiter_evt_SwapEvent") == "unknown"
     assert grain("prices.usd") == "unknown"
@@ -55,15 +58,21 @@ def test_only_scope_any_rules_reach_relations_that_are_not_raw_tables():
 
 JOINS = [
     # the transaction alone is part of the key: every log of that transaction matches
-    ("select s.evt_index from a_ethereum.P_evt_Swap s join b_ethereum.T_evt_Transfer t on t.evt_tx_hash = s.evt_tx_hash",
-     ["many_to_many"]),
+    (
+        "select s.evt_index from a_ethereum.P_evt_Swap s join b_ethereum.T_evt_Transfer t on t.evt_tx_hash = s.evt_tx_hash",
+        ["many_to_many"],
+    ),
     ("select p.pool from pools p join a_ethereum.P_evt_Swap s on s.evt_tx_hash = p.pool", ["one_to_many"]),
     # the whole key: at most one row
-    ("select s.evt_index from a_ethereum.P_evt_Swap s join ethereum.logs l on l.tx_hash = s.evt_tx_hash and l.index = s.evt_index",
-     ["one_to_one"]),
+    (
+        "select s.evt_index from a_ethereum.P_evt_Swap s join ethereum.logs l on l.tx_hash = s.evt_tx_hash and l.index = s.evt_index",
+        ["one_to_one"],
+    ),
     # a lookup on a column the convention says nothing about stays unknown, not a fan-out
-    ("select s.evt_index from a_ethereum.P_evt_Swap s join b_ethereum.F_evt_PairCreated f on f.pair = s.contract_address",
-     ["unknown"]),
+    (
+        "select s.evt_index from a_ethereum.P_evt_Swap s join b_ethereum.F_evt_PairCreated f on f.pair = s.contract_address",
+        ["unknown"],
+    ),
     ("select s.evt_index from a_ethereum.P_evt_Swap s join pools p on p.pool = s.contract_address", ["many_to_one"]),
 ]
 
@@ -80,15 +89,22 @@ GRAINS = [
     ("select evt_tx_hash as tx_hash, amount from a_ethereum.P_evt_Swap", "unknown"),
     # the block of a row is the block of its transaction: a dedup partitioned on the block time is
     # unique on the block number too
-    ("select call_tx_hash, call_block_number, v from (select *, row_number() over (partition by call_tx_hash, "
-     "call_block_time, v order by call_trace_address) rn from a_ethereum.M_call_getRoyalty) where rn = 1",
-     "(call_tx_hash, v)?"),
+    (
+        "select call_tx_hash, call_block_number, v from (select *, row_number() over (partition by call_tx_hash, "
+        "call_block_time, v order by call_trace_address) rn from a_ethereum.M_call_getRoyalty) where rn = 1",
+        "(call_tx_hash, v)?",
+    ),
     # the month is a function of the day in every relation, a UNION ALL of two aggregations included
-    ("with u as (select block_month, block_date, token, sum(x) x from t group by 1, 2, 3 union all "
-     "select block_month, block_date, token, sum(y) from t group by 1, 2, 3) "
-     "select block_month, block_date, token, sum(x) x from u group by 1, 2, 3", "(block_date, token)"),
-    ("select tx_id, outer_instruction_index from solana.instruction_calls where inner_instruction_index is null",
-     "(outer_instruction_index, tx_id)"),
+    (
+        "with u as (select block_month, block_date, token, sum(x) x from t group by 1, 2, 3 union all "
+        "select block_month, block_date, token, sum(y) from t group by 1, 2, 3) "
+        "select block_month, block_date, token, sum(x) x from u group by 1, 2, 3",
+        "(block_date, token)",
+    ),
+    (
+        "select tx_id, outer_instruction_index from solana.instruction_calls where inner_instruction_index is null",
+        "(outer_instruction_index, tx_id)",
+    ),
 ]
 
 

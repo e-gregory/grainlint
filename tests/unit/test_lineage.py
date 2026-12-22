@@ -24,7 +24,7 @@ def project():
     m.model("items", 'select order_id, line_no, qty from "db"."main"."raw_items"', deps=["raw_items"])
     m.model(
         "order_totals",
-        'select o.order_id, sum(o.amount) as amount, sum(i.qty) as qty\n'
+        "select o.order_id, sum(o.amount) as amount, sum(i.qty) as qty\n"
         'from "db"."main"."orders" o\n'
         'join "db"."main"."items" i on i.order_id = o.order_id\n'
         'left join "db"."main"."raw_notes" n on n.order_id = o.order_id\n'
@@ -77,7 +77,10 @@ def test_node_flags_count_findings():
 def test_edge_class_is_the_worst_cardinality():
     assert edge_class([]) == "from"
     assert edge_class([{"cardinality": "many_to_one"}, {"cardinality": "unknown"}]) == "unknown"
-    assert edge_class([{"cardinality": "unknown"}, {"cardinality": "one_to_many"}, {"cardinality": "one_to_one"}]) == "one_to_many"
+    assert (
+        edge_class([{"cardinality": "unknown"}, {"cardinality": "one_to_many"}, {"cardinality": "one_to_one"}])
+        == "one_to_many"
+    )
     assert edge_class([{"cardinality": "many_to_many"}, {"cardinality": "one_to_many"}]) == "many_to_many"
 
 
@@ -106,9 +109,15 @@ def test_site_data_round_trip(tmp_path):
         entry = write_site_data(pa, str(out), title="Demo", focus="order_totals", shard_bytes=300, compress=compressed)
         ext = ".json.gz" if compressed else ".json"
         graph = read(out / f"graph{ext}", compressed)
-        assert entry["nodes"] == len(graph["nodes"]) == 7 and entry["compressed"] is compressed and entry["focus"] == "order_totals"
+        assert (
+            entry["nodes"] == len(graph["nodes"]) == 7
+            and entry["compressed"] is compressed
+            and entry["focus"] == "order_totals"
+        )
         assert entry["shards"] == graph["shards"] > 1  # small shards: several files
-        assert sorted(p.name for p in out.iterdir()) == sorted([f"graph{ext}", f"catalog{ext}"] + [f"detail-{i}{ext}" for i in range(entry["shards"])])
+        assert sorted(p.name for p in out.iterdir()) == sorted(
+            [f"graph{ext}", f"catalog{ext}"] + [f"detail-{i}{ext}" for i in range(entry["shards"])]
+        )
         seen = {}
         for i in range(entry["shards"]):
             for row in read(out / f"detail-{i}{ext}", compressed):
@@ -131,4 +140,6 @@ def test_site_data_is_deterministic_and_replaces_old_files(tmp_path):
     write_site_data(pa, str(tmp_path), shard_bytes=300)
     second = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     assert "detail-99.json.gz" not in second
-    assert {k: v for k, v in first.items() if k != "graph.json.gz"} == {k: v for k, v in second.items() if k != "graph.json.gz"}
+    assert {k: v for k, v in first.items() if k != "graph.json.gz"} == {
+        k: v for k, v in second.items() if k != "graph.json.gz"
+    }

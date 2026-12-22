@@ -14,8 +14,14 @@ CASES = [
     ("select count(*) n from events", "(single row)"),
     # grouping by an expression: the projected expression is the key
     ("select date_trunc('day', created_at) as day, count(*) n from orders group by 1", "(day)"),
-    ("select date_trunc('day', created_at) as day, count(*) n from orders group by date_trunc('day', created_at)", "(day)"),
-    ("select customer_id, date_trunc('day', created_at) as day, sum(amount) from orders group by 1, 2", "(customer_id, day)"),
+    (
+        "select date_trunc('day', created_at) as day, count(*) n from orders group by date_trunc('day', created_at)",
+        "(day)",
+    ),
+    (
+        "select customer_id, date_trunc('day', created_at) as day, sum(amount) from orders group by 1, 2",
+        "(customer_id, day)",
+    ),
     # a grouping column that is not projected: the key is lost
     ("select count(*) n from orders group by customer_id", "unknown"),
     ("select customer_id, count(*) n from orders group by customer_id, status", "unknown"),
@@ -54,8 +60,10 @@ DISTINCT = [
     ("select distinct order_id, amount from orders", "(order_id)"),
     ("select distinct order_id, line_no, qty from order_items", "(line_no, order_id)"),
     # DISTINCT ON keeps one row per ON expression (PostgreSQL / DuckDB)
-    ("select distinct on (customer_id) customer_id, order_id from orders order by customer_id, created_at desc",
-     "(customer_id) | (order_id)"),
+    (
+        "select distinct on (customer_id) customer_id, order_id from orders order by customer_id, created_at desc",
+        "(customer_id) | (order_id)",
+    ),
     ("select distinct on (user_id) user_id, ts from events order by user_id, ts desc", "(user_id)"),
     ("select distinct on (user_id) ts, type from events order by user_id, ts desc", "unknown"),
     # DISTINCT inside an aggregate is unrelated to row grain

@@ -72,7 +72,9 @@ def cmd_vendor(args: argparse.Namespace) -> None:
     # cannot serve a zip, so it is stored as JSON ({path: source}) and zipped again in the worker.
     with zipfile.ZipFile(_need(nm / "pyodide" / "python_stdlib.zip")) as z:
         stdlib = {i.filename: z.read(i).decode("utf-8") for i in z.infolist() if not i.is_dir()}
-    (VENDOR / "pyodide" / "python_stdlib.json").write_text(json.dumps({"files": stdlib}, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    (VENDOR / "pyodide" / "python_stdlib.json").write_text(
+        json.dumps({"files": stdlib}, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
+    )
     # --- dagre
     (VENDOR / "dagre").mkdir()
     shutil.copy(_need(nm / "@dagrejs" / "dagre" / "dist" / "dagre.min.js"), VENDOR / "dagre" / "dagre.min.js")
@@ -105,7 +107,9 @@ def _bundle(name: str, version: str, files: dict[str, str]) -> None:
     (Wheels would be smaller, but static hosts that only serve web file types cannot serve them.)
     """
     out = VENDOR / "python"
-    (out / f"{name}.json").write_text(json.dumps({"name": name, "version": version, "files": files}, separators=(",", ":")))
+    (out / f"{name}.json").write_text(
+        json.dumps({"name": name, "version": version, "files": files}, separators=(",", ":"))
+    )
     present = [n for n in ("sqlglot", "grainlint") if (out / f"{n}.json").exists()]
     (out / "index.json").write_text(json.dumps([f"{n}.json" for n in present]))
 
@@ -146,7 +150,9 @@ def cmd_data(args: argparse.Namespace) -> None:
     index["projects"][args.name] = entry
     (DATA / "index.json").write_text(json.dumps(index, indent=1) + "\n")
     size = sum(p.stat().st_size for p in (DATA / args.name).iterdir())
-    print(f"{args.name}: {entry['nodes']} nodes, {entry['edges']} edges, {entry['shards']} detail shards, {size / 1e6:.2f} MB")
+    print(
+        f"{args.name}: {entry['nodes']} nodes, {entry['edges']} edges, {entry['shards']} detail shards, {size / 1e6:.2f} MB"
+    )
 
 
 def cmd_dist(args: argparse.Namespace) -> None:

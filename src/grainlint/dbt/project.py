@@ -110,7 +110,9 @@ class ModelResult:
         if self.inferred.keys:
             return "inferred"
         if self.known.keys:
-            if any(any(b.startswith("config:") or b.startswith("constraint:") for b in k.basis) for k in self.known.keys):
+            if any(
+                any(b.startswith("config:") or b.startswith("constraint:") for b in k.basis) for k in self.known.keys
+            ):
                 if not any(any(b.startswith("test:") for b in k.basis) for k in self.known.keys):
                     return "declared"
             return "tested"
@@ -374,7 +376,9 @@ class _Context:
             facts += self.m.constraints.get(node.unique_id, [])
         return facts
 
-    def _apply_facts(self, rel: RelType, node: Node, facts: Iterable[TestFact], skip: TestFact | None = None) -> RelType:
+    def _apply_facts(
+        self, rel: RelType, node: Node, facts: Iterable[TestFact], skip: TestFact | None = None
+    ) -> RelType:
         keys: list[Key] = []
         nn: set[str] = set()
         for f in facts:
@@ -383,14 +387,18 @@ class _Context:
             if f.kind == "not_null":
                 nn |= set(f.columns)
             elif f.kind == "unique":
-                keys.append(Key(frozenset(f.columns), f.strict, frozenset([f"{f.origin}:{node.name}({', '.join(f.columns)})"])))
+                keys.append(
+                    Key(frozenset(f.columns), f.strict, frozenset([f"{f.origin}:{node.name}({', '.join(f.columns)})"]))
+                )
         props = rel.props
         if nn:
             props = props.with_notnull(nn)
         if keys:
             props = props.with_keys(keys)
             props = props.with_notnull(())  # re-evaluate strictness against NOT NULL facts
-            props = Props(tuple(_strictify(props.keys, props.notnull)), props.fds, props.notnull, props.consts, props.conds)
+            props = Props(
+                tuple(_strictify(props.keys, props.notnull)), props.fds, props.notnull, props.consts, props.conds
+            )
         cols = rel.columns
         if rel.open and node.columns:
             cols = tuple(dict.fromkeys(list(rel.columns) + node.columns))
@@ -505,7 +513,12 @@ class _Context:
                              f"grainlint at that manifest to analyse this model. Parser said: {a.error}")[:300]  # fmt: skip
             return RelType(tuple(node.columns), True, Props())
         rel = a.rel
-        if node.materialized == "incremental" and node.raw_code and "is_incremental" in node.raw_code and origin == "rendered":
+        if (
+            node.materialized == "incremental"
+            and node.raw_code
+            and "is_incremental" in node.raw_code
+            and origin == "rendered"
+        ):
             # the grain must hold for the incremental branch of the query too
             try:
                 sql2, _ = self._sql(node, incremental=True)
@@ -550,21 +563,31 @@ class _Context:
         if st is not None:
             keys.append(Key(frozenset(uk), strict, st[1] | frozenset(["incremental merge on unique_key"])))
         elif self.trust_unique_key:
-            keys.append(Key(frozenset(uk), strict, frozenset([f"config:{node.name}.unique_key (not proven for a batch)"])))
+            keys.append(
+                Key(frozenset(uk), strict, frozenset([f"config:{node.name}.unique_key (not proven for a batch)"]))
+            )
         if rel.keys and (st is None or len(rel.keys) > 1):
             res.per_run_only = True
         return RelType(rel.columns, rel.open, Props(tuple(keys), (), nn, {}, ()))
 
     def _snapshot(self, node: Node, rel: RelType) -> RelType:
-        cols = tuple(dict.fromkeys(list(rel.columns) + ["dbt_scd_id", "dbt_updated_at", "dbt_valid_from", "dbt_valid_to"]))
+        cols = tuple(
+            dict.fromkeys(list(rel.columns) + ["dbt_scd_id", "dbt_updated_at", "dbt_valid_from", "dbt_valid_to"])
+        )
         b = frozenset(["snapshot"])
         keys = [Key(frozenset(["dbt_scd_id"]), True, b)]
         conds = []
         uk = node.unique_key
         if uk:
             keys.append(Key(frozenset(uk) | {"dbt_valid_from"}, False, b))
-            conds.append(Cond("dbt_valid_to", "is_null", None, key=Key(frozenset(uk), False, frozenset(["snapshot current rows"]))))
-        return RelType(cols, rel.open, Props(tuple(keys), (), frozenset(["dbt_scd_id", "dbt_valid_from"]), {}, tuple(conds)))
+            conds.append(
+                Cond(
+                    "dbt_valid_to", "is_null", None, key=Key(frozenset(uk), False, frozenset(["snapshot current rows"]))
+                )
+            )
+        return RelType(
+            cols, rel.open, Props(tuple(keys), (), frozenset(["dbt_scd_id", "dbt_valid_from"]), {}, tuple(conds))
+        )
 
     # ----------------------------------------------------------------- tests
     def _judge_tests(self, node: Node, res: ModelResult, stored: RelType, facts: list[TestFact]) -> None:
@@ -639,7 +662,9 @@ class _Context:
                     narrower = None
                 if narrower is not None:
                     d.verdict = "narrower"
-                    d.detail = f"{format_key(narrower)} alone is already unique; the declared key is wider than the grain"
+                    d.detail = (
+                        f"{format_key(narrower)} alone is already unique; the declared key is wider than the grain"
+                    )
             elif batch.keys:
                 finer = next((k for k in batch.keys if cset < k.cols and ALL not in k.cols), None)
                 if finer is not None:
@@ -663,7 +688,9 @@ class _Context:
         shows how a duplicate of the declared key can arise."""
         rel = res.analysis.rel if res.analysis else None
         cols = ", ".join(d.columns)
-        union = next((c for c in (rel.props.conds if rel else ()) if c.op == "union" and c.key and c.key.cols <= cset), None)
+        union = next(
+            (c for c in (rel.props.conds if rel else ()) if c.op == "union" and c.key and c.key.cols <= cset), None
+        )
         fan = [j for j in res.joins if j.fans_out]
         if union is not None:
             d.verdict = "unproven"
