@@ -10,6 +10,8 @@ from .props import ALL, Cond, Key, Props, _prune
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
+    from .conventions import Conventions
+
 
 def norm(name: str) -> str:
     """Normalise an identifier.  grainlint treats identifiers case-insensitively."""
@@ -28,7 +30,7 @@ class Hidden:
     cols: tuple[str, ...]
     missing: tuple[str, ...]
     strict: bool = True
-    basis: frozenset = frozenset()
+    basis: frozenset[str] = frozenset()
 
     def describe(self) -> str:
         return "(" + ", ".join(self.cols) + ")" + ("" if self.strict else "?")
@@ -62,7 +64,7 @@ class RelType:
     def single_row(self) -> bool:
         return self.props.single_row
 
-    def key_status(self, cols: Iterable[str]) -> tuple[str, frozenset] | None:
+    def key_status(self, cols: Iterable[str]) -> tuple[str, frozenset[str]] | None:
         return self.props.key_status(frozenset(norm(c) for c in cols))
 
     def nullable(self, cols: Iterable[str]) -> list[str]:
@@ -90,9 +92,9 @@ class RelType:
             extra |= c.terms()
         for r in p.ranges:
             extra |= r.terms()
-        for c in sorted(extra):
-            if c != ALL and not c.endswith(".*"):
-                out.setdefault(c)
+        for col in sorted(extra):
+            if col != ALL and not col.endswith(".*"):
+                out.setdefault(col)
         return list(out)
 
     # ------------------------------------------------------------ construction
@@ -198,7 +200,7 @@ class Catalog:
         self._rels: dict[tuple[str, ...], RelType] = {}
         self._labels: dict[tuple[str, ...], str] = {}
         #: convention packs (:class:`grainlint.conventions.Conventions`) for tables that are not registered
-        self.conventions: Any = None
+        self.conventions: Conventions | None = None
 
     def assumed(self, name: str | Sequence[str]) -> RelType:
         """What the convention packs assume about an unregistered table (unknown without a matching rule)."""
@@ -277,7 +279,9 @@ class Catalog:
 
 
 def _split_name(name: str) -> list[str]:
-    parts, cur, quote = [], [], None
+    parts: list[str] = []
+    cur: list[str] = []
+    quote: str | None = None
     for ch in name:
         if quote:
             if ch == quote:

@@ -84,7 +84,7 @@ def grain_text(s: SelectInfo, why: bool = True) -> str:
     return text
 
 
-def _basis(bases: Iterable[frozenset]) -> str:
+def _basis(bases: Iterable[frozenset[str]]) -> str:
     labels: list[str] = []
     for b in bases:
         for x in sorted(b):

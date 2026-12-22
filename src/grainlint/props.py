@@ -30,18 +30,22 @@ relation has at most one row.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeAlias
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-Cols = frozenset
+Cols: TypeAlias = frozenset[str]
 
 #: Marker for "every column of the relation" used by DISTINCT over a relation
 #: whose column list is not fully known.
 ALL = "*"
 
 MAX_KEYS = 12
+
+#: FD positions by determinant column, determinant columns by ``alias.*`` wildcard, FDs with an
+#: empty determinant, and the size of each FD's determinant
+_FDIndex: TypeAlias = tuple[dict[str, list[int]], dict[str, list[str]], list[int], list[int]]
 
 
 def _wild(col: str) -> str | None:
@@ -212,9 +216,9 @@ class Props:
     ranges: tuple[Range, ...] = ()
 
     # ------------------------------------------------------------------ closure
-    def _index(self):
+    def _index(self) -> _FDIndex:
         """FDs indexed by determinant column, for a linear-time closure."""
-        idx = self.__dict__.get("_idx")
+        idx: _FDIndex | None = self.__dict__.get("_idx")
         if idx is None:
             by_col: dict[str, list[int]] = {}
             by_wild: dict[str, list[str]] = {}

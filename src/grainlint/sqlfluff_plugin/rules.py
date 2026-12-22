@@ -5,7 +5,7 @@ from __future__ import annotations
 import bisect
 import os
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlfluff.core.rules import BaseRule, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import RootOnlyCrawler
@@ -13,6 +13,12 @@ from sqlfluff.core.rules.crawlers import RootOnlyCrawler
 from grainlint.analyzer import Analysis, Analyzer, Options
 from grainlint.diagnostics import Diagnostic, diagnostics
 from grainlint.relation import Catalog
+
+if TYPE_CHECKING:
+    # the mixin is checked as the BaseRule it is combined with; at run time it must not be one
+    _MixinBase = BaseRule
+else:
+    _MixinBase = object
 
 #: SQLFluff dialect name -> sqlglot dialect name
 DIALECTS = {
@@ -30,7 +36,9 @@ def _none(v: Any) -> Any:
 
 
 @lru_cache(maxsize=8)
-def _catalog(catalog: str | None, manifest: str | None, strict: bool, _stamp: tuple) -> tuple[Catalog, str | None]:
+def _catalog(
+    catalog: str | None, manifest: str | None, strict: bool, _stamp: tuple[float | None, ...]
+) -> tuple[Catalog, str | None]:
     if catalog:
         import json
 
@@ -39,7 +47,7 @@ def _catalog(catalog: str | None, manifest: str | None, strict: bool, _stamp: tu
         dialect = None
         if catalog.endswith(".json"):
             with open(catalog, encoding="utf-8") as fh:
-                dialect = (json.load(fh) or {}).get("dialect") if True else None
+                dialect = (json.load(fh) or {}).get("dialect")
         return load_catalog(catalog), dialect
     if manifest:
         from grainlint.dbt import analyze_manifest, load_manifest
@@ -49,8 +57,8 @@ def _catalog(catalog: str | None, manifest: str | None, strict: bool, _stamp: tu
     return Catalog(), None
 
 
-def _stamp(*paths: str | None) -> tuple:
-    out = []
+def _stamp(*paths: str | None) -> tuple[float | None, ...]:
+    out: list[float | None] = []
     for p in paths:
         try:
             out.append(os.path.getmtime(p) if p else None)
@@ -61,13 +69,18 @@ def _stamp(*paths: str | None) -> tuple:
 
 @lru_cache(maxsize=64)
 def _analyse(
-    sql: str, dialect: str | None, catalog: str | None, manifest: str | None, strict: bool, stamp: tuple
+    sql: str,
+    dialect: str | None,
+    catalog: str | None,
+    manifest: str | None,
+    strict: bool,
+    stamp: tuple[float | None, ...],
 ) -> Analysis:
     cat, _ = _catalog(catalog, manifest, strict, stamp)
     return Analyzer(cat, dialect, Options.strict() if strict else Options()).analyze(sql)
 
 
-class _GrainRule:
+class _GrainRule(_MixinBase):
     """Mixin: analyse the whole file once (cached across the GL rules) and report selected diagnostics.
 
     Not a ``BaseRule`` subclass itself, because SQLFluff's rule metaclass requires every rule class
@@ -79,6 +92,11 @@ class _GrainRule:
     config_keywords = ["grainlint_catalog", "grainlint_manifest", "grainlint_strict", "grainlint_dialect"]
     is_fix_compatible = False
     codes: tuple[str, ...] = ()
+    # set by SQLFluff from the [sqlfluff:rules:...] config, one attribute per config keyword
+    grainlint_catalog: str | None
+    grainlint_manifest: str | None
+    grainlint_strict: str | bool
+    grainlint_dialect: str | None
 
     def _wanted(self, d: Diagnostic) -> bool:
         return d.code in self.codes
@@ -88,10 +106,10 @@ class _GrainRule:
         sql = root.raw
         if not sql.strip():
             return None
-        catalog = _none(self.grainlint_catalog)  # type: ignore[attr-defined]
-        manifest = _none(self.grainlint_manifest)  # type: ignore[attr-defined]
-        strict = str(self.grainlint_strict).lower() == "true"  # type: ignore[attr-defined]
-        dialect = _none(self.grainlint_dialect) or DIALECTS.get(context.dialect.name)  # type: ignore[attr-defined]
+        catalog = _none(self.grainlint_catalog)
+        manifest = _none(self.grainlint_manifest)
+        strict = str(self.grainlint_strict).lower() == "true"
+        dialect = _none(self.grainlint_dialect) or DIALECTS.get(context.dialect.name)
         if dialect is None and (catalog or manifest):
             dialect = _catalog(catalog, manifest, strict, _stamp(catalog, manifest))[1]
         try:
@@ -152,14 +170,16 @@ class Rule_GL01(_GrainRule, BaseRule):
     groups = ("all", "grainlint", "grainlint.info")
     codes = ("GL01",)
     config_keywords = [*_GrainRule.config_keywords, "report_unknown_grain", "report_subqueries"]
+    report_unknown_grain: str | bool
+    report_subqueries: str | bool
 
     def _wanted(self, d: Diagnostic) -> bool:
         if d.code != "GL01":
             return False
-        return str(self.report_unknown_grain).lower() == "true" or ": unknown" not in d.message  # type: ignore[attr-defined]
+        return str(self.report_unknown_grain).lower() == "true" or ": unknown" not in d.message
 
     def _subqueries(self) -> bool:
-        return str(self.report_subqueries).lower() == "true"  # type: ignore[attr-defined]
+        return str(self.report_subqueries).lower() == "true"
 
 
 class Rule_GL02(_GrainRule, BaseRule):

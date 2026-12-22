@@ -100,7 +100,7 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
 
     wide = [(r, t) for r in pa.models() for t in r.tests if t.narrower]
     rows = [f"- `{r.name}`: test on ({', '.join(t.test.columns)}) but ({', '.join(t.narrower)}) alone is already unique"
-            for r, t in wide]  # fmt: skip
+            for r, t in wide if t.narrower]  # fmt: skip
     section("Unique tests on a wider key than the grain", rows, len(wide),
             "The tested column combination contains a smaller key, so the test is weaker than the model's real grain.")  # fmt: skip
 

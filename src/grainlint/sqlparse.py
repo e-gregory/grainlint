@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import re
 from functools import cache
+from typing import TYPE_CHECKING, Any
 
-from sqlglot import exp
+from sqlglot import TokenType, exp
 from sqlglot.dialects.bigquery import BigQuery
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
-from sqlglot.tokens import TokenType
+
+if TYPE_CHECKING:
+    from sqlglot import Token
+    from sqlglot.parser import Parser
 
 __all__ = ["SqlError", "line_col", "parse", "parse_one", "position"]
 
@@ -31,8 +35,8 @@ class SqlError(Exception):
 _TOO_DEEP = "query is nested too deeply to analyse"
 
 
-def _stamp(node, tok) -> None:
-    if node is None or tok is None:
+def _stamp(node: exp.Expr, tok: Token | None) -> None:
+    if tok is None:
         return
     meta = node.meta
     if "start" not in meta:
@@ -41,26 +45,27 @@ def _stamp(node, tok) -> None:
 
 
 @cache
-def _parser_class(base, aggregate_where: bool = False):
-    class PositionedParser(base):  # type: ignore[misc, valid-type]
-        def _parse_select(self, *args, **kwargs):
+def _parser_class(base: type[Parser], aggregate_where: bool = False) -> type[Parser]:
+    # one subclass per dialect's parser class, so the base is a variable
+    class PositionedParser(base):  # type: ignore[misc, valid-type]  # dynamic base class
+        def _parse_select(self, *args: Any, **kwargs: Any) -> exp.Expr | None:
             tok = self._curr
-            node = super()._parse_select(*args, **kwargs)
+            node: exp.Expr | None = super()._parse_select(*args, **kwargs)
             if isinstance(node, (exp.Select, exp.SetOperation)):
                 _stamp(node, tok)
             return node
 
-        def _parse_join(self, *args, **kwargs):
+        def _parse_join(self, *args: Any, **kwargs: Any) -> exp.Join | None:
             tok = self._curr
-            node = super()._parse_join(*args, **kwargs)
+            node: exp.Join | None = super()._parse_join(*args, **kwargs)
             if isinstance(node, exp.Join):
                 _stamp(node, tok)
             return node
 
         if aggregate_where:
 
-            def _parse_lambda(self, *args, **kwargs):
-                node = super()._parse_lambda(*args, **kwargs)
+            def _parse_lambda(self, *args: Any, **kwargs: Any) -> exp.Expr | None:
+                node: exp.Expr | None = super()._parse_lambda(*args, **kwargs)
                 if node is None or self._curr is None or self._curr.token_type != TokenType.WHERE:
                     return node
                 return _aggregate_where(self, node)
@@ -73,7 +78,7 @@ def _parser_class(base, aggregate_where: bool = False):
 _AFTER_AGG_WHERE = {TokenType.R_PAREN, TokenType.ORDER_BY, TokenType.LIMIT, TokenType.HAVING}
 
 
-def _aggregate_where(parser, node: exp.Expression) -> exp.Expression:
+def _aggregate_where(parser: Parser, node: exp.Expr) -> exp.Expr | None:
     """GoogleSQL's aggregate filter ``COUNT(DISTINCT x WHERE cond)``, read as ``COUNT(DISTINCT IF(cond, x, NULL))``.
 
     The rewrite has the same value for every aggregate that ignores NULL inputs (COUNT, SUM,
@@ -86,11 +91,11 @@ def _aggregate_where(parser, node: exp.Expression) -> exp.Expression:
     parser._advance()
     parse_cond = getattr(parser, "_parse_disjunction", None) or parser._parse_conjunction
     cond = parse_cond()
-    if cond is None or parser._curr is None or parser._curr.token_type not in _AFTER_AGG_WHERE:
+    if cond is None or not parser._curr or parser._curr.token_type not in _AFTER_AGG_WHERE:
         parser._retreat(index)
         return node
 
-    def guarded(e: exp.Expression) -> exp.Expression:
+    def guarded(e: exp.Expr) -> exp.Expr:
         value = exp.Literal.number(1) if isinstance(e, exp.Star) else e
         return exp.If(this=cond.copy(), true=value, false=exp.Null())
 
@@ -104,11 +109,11 @@ def _aggregate_where(parser, node: exp.Expression) -> exp.Expression:
     return parser._parse_limit(parser._parse_order(node))
 
 
-def _dialect(dialect) -> Dialect:
+def _dialect(dialect: str | None) -> Dialect:
     return Dialect.get_or_raise(dialect)
 
 
-def parse(sql: str, dialect: str | None = None) -> list[exp.Expression]:
+def parse(sql: str, dialect: str | None = None) -> list[exp.Expr]:
     d = _dialect(dialect)
     try:
         tokens = d.tokenize(sql)
@@ -146,21 +151,21 @@ _MISSING = re.compile(r"Required keyword: '\w+' missing for <class '[\w.]+\.(\w+
 def _tidy(description: str) -> str:
     """sqlglot error text with token dumps replaced by the token itself."""
 
-    def token(m: re.Match) -> str:
+    def token(m: re.Match[str]) -> str:
         return "the end of the query" if m.group(1) in ("SENTINEL", "EOF") or not m.group(2) else f"'{m.group(2)}'"
 
     text = _TOKEN_REPR.sub(token, description).rstrip(".")
     return _MISSING.sub(lambda m: f"incomplete {m.group(1).upper()} clause", text)
 
 
-def parse_one(sql: str, dialect: str | None = None) -> exp.Expression:
+def parse_one(sql: str, dialect: str | None = None) -> exp.Expr:
     trees = parse(sql, dialect)
     if not trees:
         raise SqlError("no SQL statement found")
     return trees[-1]
 
 
-def _fill_positions(tree: exp.Expression) -> None:
+def _fill_positions(tree: exp.Expr) -> None:
     """First branch of a set operation shares the set operation's start."""
     for node in tree.find_all(exp.SetOperation):
         first = node.this
@@ -168,7 +173,7 @@ def _fill_positions(tree: exp.Expression) -> None:
             first.meta.update({k: node.meta[k] for k in ("start", "end")})
 
 
-def position(node: exp.Expression | None) -> tuple[int, int] | None:
+def position(node: exp.Expr | None) -> tuple[int, int] | None:
     """Best-effort ``(start, end)`` character offsets of ``node`` (end inclusive).
 
     Uses the node's own stamp, else the span of the identifiers inside it.
@@ -177,13 +182,14 @@ def position(node: exp.Expression | None) -> tuple[int, int] | None:
         return None
     if "start" in node.meta:
         return node.meta["start"], node.meta["end"]
-    lo = hi = None
+    lo: int | None = None
+    hi: int | None = None
     for ident in node.find_all(exp.Identifier):
         m = ident.meta
         if "start" in m:
             lo = m["start"] if lo is None else min(lo, m["start"])
             hi = m["end"] if hi is None else max(hi, m["end"])
-    if lo is None:
+    if lo is None or hi is None:
         return None
     return lo, hi
 

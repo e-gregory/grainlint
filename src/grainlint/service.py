@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 #: the schema pane is re-parsed only when its text changes
-_schema_cache: dict[tuple, tuple[Catalog, list[dict[str, Any]], str | None]] = {}
+_schema_cache: dict[tuple[str, str, str | None], tuple[Catalog, list[dict[str, Any]], str | None]] = {}
 
 
 def schema_catalog(schema: str | None, catalog: Mapping[str, Any] | None = None, dialect: str | None = None) -> tuple[Catalog, list[dict[str, Any]], str | None]:  # fmt: skip

@@ -30,7 +30,7 @@ import itertools
 import json
 import os
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 try:  # pragma: no cover - exercised implicitly
     import jinja2
@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover
 from grainlint.analyzer import DB_VALUE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 
 class RenderError(Exception):
@@ -180,7 +180,7 @@ class _Unknown:
     def __call__(self, *_: Any, **__: Any) -> Any:
         return self
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         self._shape()
         return iter(())
 
@@ -233,7 +233,7 @@ class _Unknown:
         return f"{DB_VALUE}{self._r.db_values}"
 
 
-class _UnknownList(list):
+class _UnknownList(list[Any]):
     """A list only the database knows (the columns of a relation, the values of a column).
 
     It stands in as empty, or as the caller's ``default``, and records that the SQL's shape
@@ -249,7 +249,7 @@ class _UnknownList(list):
     def _shape(self) -> None:
         self._r.db_shape.add(self._call)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         self._shape()
         return super().__iter__()
 
@@ -274,7 +274,7 @@ class _UnknownList(list):
         self._shape()
         return super().__ne__(other)
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def __str__(self) -> str:
         self._shape()
@@ -349,7 +349,7 @@ class _Config:
 
 
 class _Namespace:
-    def __init__(self, name: str, macros: dict[str, Callable]):
+    def __init__(self, name: str, macros: dict[str, Callable[..., Any]]):
         self._name = name
         self._macros = macros
 
@@ -509,7 +509,9 @@ class Renderer:
                 return m
         return None
 
-    def _dispatch(self, macro_name: str, macro_namespace: str | None = None, packages: Any = None) -> Callable:
+    def _dispatch(
+        self, macro_name: str, macro_namespace: str | None = None, packages: Any = None
+    ) -> Callable[..., Any]:
         if macro_namespace is None and "." in macro_name:
             macro_namespace, macro_name = macro_name.split(".", 1)
         search = [macro_namespace] if macro_namespace else []
@@ -712,7 +714,7 @@ class Renderer:
             return star(None, **{k: v for k, v in kwargs.items() if k == "relation_alias"})
 
         if "dbt_utils" in self.packages:
-            ns = self.env.globals["dbt_utils"]
+            ns = self._namespace("dbt_utils")
             ns["union_relations"] = union_relations
             ns["star"] = star_wrapper
             ns["get_relations_by_pattern"] = lambda *a, **k: self._unknown_list("get_relations_by_pattern")
@@ -733,8 +735,12 @@ class Renderer:
             if name in self.packages.get(package, {}):
                 # the rows the predicate would have removed stay: every key, dependency and NOT NULL
                 # fact of the unfiltered rows also holds for the filtered ones
-                self.env.globals[package][name] = lambda *a, **k: "1=1"
+                self._namespace(package)[name] = lambda *a, **k: "1=1"
                 self.package_globals(package)[name] = lambda *a, **k: "1=1"
+
+    def _namespace(self, package: str) -> _Namespace:
+        """The Jinja global holding ``package``'s macros (installed by ``_install_globals``)."""
+        return cast("_Namespace", self.env.globals[package])
 
     def _fivetran_macros(self, union_relations: Callable[..., str]) -> None:
         """Stand-ins for the fivetran_utils macros every Fivetran staging model is built from.
@@ -745,7 +751,7 @@ class Renderer:
         fact absent, and so a NULL constant in the compiled SQL, is then read as an ordinary
         column, about which nothing is claimed.
         """
-        ns = self.env.globals["fivetran_utils"]
+        ns = self._namespace("fivetran_utils")
         original = ns.get("fill_staging_columns")
         bq = self.adapter_type in ("bigquery", "spark", "databricks")
 
@@ -755,7 +761,9 @@ class Renderer:
                 return f"`{name}`" if bq else f'"{name.upper() if self.adapter_type == "snowflake" else name}"'
             return name
 
-        def fill_staging_columns(source_columns: Any = (), staging_columns: Any = ()) -> str:
+        def fill_staging_columns(
+            source_columns: Any = (), staging_columns: Any = ()
+        ) -> Any:  # the package macro's result
             if not isinstance(source_columns, _UnknownList) and original is not None:
                 return original(source_columns, staging_columns)
             out = []

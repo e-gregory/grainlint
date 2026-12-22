@@ -559,7 +559,7 @@ class _Context:
         merges = uk is not None and strategy in MERGE_STRATEGIES
         # every stored row was produced by some run of this SQL, so per-row NOT NULL facts carry over
         nn = frozenset(c for c in rel.props.notnull if c in rel.columns)
-        if not merges:
+        if not merges or uk is None:
             # append-only (or partition-overwrite): rows accumulate across runs
             if rel.keys:
                 res.per_run_only = True
@@ -644,9 +644,9 @@ class _Context:
             )
         for key in ("grain", "primary_key", "unique_key"):
             v = node.meta.get(key)
-            cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None
-            if cols and all(isinstance(c, str) and c.replace("_", "").isalnum() for c in cols):
-                decls.append((f"meta.{key}", tuple(norm(c) for c in cols)))
+            meta_cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None
+            if meta_cols and all(isinstance(c, str) and c.replace("_", "").isalnum() for c in meta_cols):
+                decls.append((f"meta.{key}", tuple(norm(c) for c in meta_cols)))
         if res.status != "ok":
             return
         tested = {frozenset(t.columns) for t in node.tests if t.kind == "unique" and not t.where}
@@ -694,7 +694,7 @@ class _Context:
                 self._null_by_construction(res, d, with_nn)
             res.declared.append(d)
 
-    def _explain_unknown(self, res: ModelResult, d: DeclaredResult, cset: frozenset) -> None:
+    def _explain_unknown(self, res: ModelResult, d: DeclaredResult, cset: frozenset[str]) -> None:
         """No key at all could be proven.  Most such models read tables nobody declared a key for, and
         saying so about each would be noise.  Three shapes are worth a finding, because the query itself
         shows how a duplicate of the declared key can arise."""
@@ -704,7 +704,7 @@ class _Context:
             (c for c in (rel.props.conds if rel else ()) if c.op == "union" and c.key and c.key.cols <= cset), None
         )
         fan = [j for j in res.joins if j.fans_out]
-        if union is not None:
+        if union is not None and union.key is not None:
             d.verdict = "unproven"
             d.detail = (
                 f"{format_key(union.key)} is unique within each of the {union.value} UNION ALL branches, but nothing keeps "
@@ -747,5 +747,5 @@ class _Context:
             d.detail = f"{d.detail}. Also: {msg}" if d.detail else msg
 
 
-def _strictify(keys: Iterable[Key], notnull: frozenset) -> list[Key]:
+def _strictify(keys: Iterable[Key], notnull: frozenset[str]) -> list[Key]:
     return [Key(k.cols, k.strict or (bool(k.cols) and k.cols <= notnull and ALL not in k.cols), k.basis) for k in keys]

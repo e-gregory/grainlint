@@ -119,7 +119,7 @@ def _rule(spec: Mapping[str, Any]) -> Rule:
         raise ValueError(f"unknown key(s) {sorted(unknown)} in convention rule {spec.get('match')!r}")
     ex = spec.get("exclude") or ()
 
-    def deps(key: str) -> tuple:
+    def deps(key: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
         return tuple(
             (tuple(norm(c) for c in str(lhs).split(",")), _cols(rhs)) for lhs, rhs in (spec.get(key) or {}).items()
         )

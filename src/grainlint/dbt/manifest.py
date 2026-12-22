@@ -253,11 +253,11 @@ class Manifest:
         return [n for n in self.nodes.values() if n.resource_type in ("model", "snapshot", "seed")]
 
     def resolve_ref(self, current: Node | None, *args: Any, **kwargs: Any) -> Node | None:
-        args = [a for a in args if isinstance(a, str)]
-        if not args:
+        names = [a for a in args if isinstance(a, str)]
+        if not names:
             return None
-        name = args[-1]
-        package = args[0] if len(args) > 1 else None
+        name = names[-1]
+        package = names[0] if len(names) > 1 else None
         version = kwargs.get("version", kwargs.get("v"))
         cands = self._by_name.get(name, [])
         if current is not None:
@@ -334,7 +334,7 @@ def _project_vars(project_dir: str | None, project_name: str) -> dict[str, Any]:
     return out
 
 
-def load_manifest(path_or_data: str | os.PathLike | Mapping[str, Any], project_dir: str | None = None,
+def load_manifest(path_or_data: str | os.PathLike[str] | Mapping[str, Any], project_dir: str | None = None,
                   use_disabled_tests: bool = False) -> Manifest:  # fmt: skip
     if isinstance(path_or_data, Mapping):
         return Manifest(path_or_data, project_dir, use_disabled_tests)

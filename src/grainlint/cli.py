@@ -24,7 +24,9 @@ from .diagnostics import annotate, diagnostics
 from .relation import Catalog
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+
+    from .dbt import Manifest, ProjectAnalysis
 
 FAIL_CHOICES = ("fanout", "unknown-join", "double-count", "unknown-grain", "redundant-test", "declared", "error")
 
@@ -50,7 +52,7 @@ def _options(args: argparse.Namespace) -> Options:
     return Options.strict() if args.strict else Options()
 
 
-def _project(args: argparse.Namespace):
+def _project(args: argparse.Namespace) -> ProjectAnalysis:
     from .dbt import analyze_manifest, load_manifest
 
     path = args.manifest or os.path.join(args.project_dir or ".", "target", "manifest.json")
@@ -64,7 +66,12 @@ def _project(args: argparse.Namespace):
         raise SystemExit(str(e)) from e
 
 
-def _analyze(analyze_manifest, manifest, args: argparse.Namespace, variables):
+def _analyze(
+    analyze_manifest: Callable[..., ProjectAnalysis],
+    manifest: Manifest,
+    args: argparse.Namespace,
+    variables: dict[str, Any] | None,
+) -> ProjectAnalysis:
     return analyze_manifest(
         manifest, options=_options(args), vars=variables, select=getattr(args, "select", None) or None,
         trust_unique_key=not getattr(args, "no_trust_unique_key", False),
@@ -128,8 +135,8 @@ def cmd_sql(args: argparse.Namespace) -> int:
                 print(f"-- {name}")
             print(annotate(sql, a, verbose=args.verbose))
         else:
-            for d in diags:
-                print(d.format(name))
+            for diag in diags:
+                print(diag.format(name))
     if args.format == "json":
         print(json.dumps(results if len(results) != 1 else results[0], indent=2))
     return 1 if failed else 0
@@ -166,7 +173,7 @@ def cmd_dbt(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
-def _show(pa, what: Sequence[str], limit: int) -> str:
+def _show(pa: ProjectAnalysis, what: Sequence[str], limit: int) -> str:
     out: list[str] = []
 
     def block(title: str, rows: list[str]) -> None:
@@ -200,12 +207,13 @@ def _show(pa, what: Sequence[str], limit: int) -> str:
 
 def cmd_catalog(args: argparse.Namespace) -> int:
     pa = _project(args)
-    data = {"dialect": pa.manifest.dialect, "relations": pa.catalog().to_dict()}
+    relations = pa.catalog().to_dict()
+    data = {"dialect": pa.manifest.dialect, "relations": relations}
     text = json.dumps(data, indent=1)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
-        print(f"wrote {args.output} ({len(data['relations'])} relations)", file=sys.stderr)
+        print(f"wrote {args.output} ({len(relations)} relations)", file=sys.stderr)
     else:
         print(text)
     return 0
