@@ -293,6 +293,153 @@ SPECIAL = [
 ]
 
 
+# T-EXPLODE: what is known about the rows made from one array holds per left row
+EXPANDING = [
+    # a generated sequence has no repeated element: the element is a key of the rows of one array
+    ("select g.n from generate_series(1, 5) as g(n)", "(n)", []),
+    ("select g.n from range(5) as g(n)", "(n)", []),
+    ("select g.n from unnest(generate_series(1, 5)) as g(n)", "(n)", []),
+    ("select g.n from unnest([1, 1, 2]) as g(n)", "unknown", []),
+    ("select o.order_id, g.n from orders o cross join generate_series(1, 3) as g(n)", "(n, order_id)", ["explode"]),
+    (
+        "select o.order_id, g.n from orders o, unnest(generate_series(1, o.order_id % 4)) as g(n)",
+        "(n, order_id)",
+        ["explode"],
+    ),
+    (
+        "select o.order_id, g.n from orders o, unnest(list_distinct([o.order_id % 2, o.order_id % 3, 1])) as g(n)",
+        "(n, order_id)",
+        ["explode"],
+    ),
+    (
+        "select o.order_id, g.n from orders o, unnest(array_distinct([o.order_id % 2, o.order_id % 3, 1])) as g(n)",
+        "(n, order_id)",
+        ["explode"],
+    ),
+    # the same sequence for every row is a relation of its own: its key is a key across rows too
+    (
+        "select distinct o.status, g.n from orders o cross join generate_series(1, 3) as g(n)",
+        "(n, status)",
+        ["explode"],
+    ),
+    (
+        (
+            "select c.region, g.n, count(*) cnt from customers c cross join generate_series(1, 3) as g(n) "
+            "group by c.region, g.n"
+        ),
+        "(n, region)",
+        ["explode"],
+    ),
+    # ...a sequence computed from the row is not: the element alone identifies nothing
+    ("select g.n from orders o, unnest(generate_series(1, o.order_id % 4)) as g(n)", "unknown", ["explode"]),
+    (
+        "select g.n, g.i from orders o, unnest(generate_series(o.order_id, o.order_id + 2)) with ordinality as g(n, i)",
+        "unknown",
+        ["explode"],
+    ),
+    # the position numbers every array from 1: it does not determine the element across rows
+    (
+        "select distinct g.i, g.x from orders o, unnest([o.order_id, o.customer_id]) with ordinality as g(x, i)",
+        "(i, x)",
+        ["explode"],
+    ),
+    (
+        "select g.i, g.x, count(*) n from orders o, unnest([o.order_id, o.customer_id]) with ordinality as g(x, i) group by 1, 2",
+        "(i, x)",
+        ["explode"],
+    ),
+    (
+        "select o.order_id, g.i, g.x from orders o, unnest([o.order_id, o.customer_id]) with ordinality as g(x, i)",
+        "(i, order_id)",
+        ["explode"],
+    ),
+    # an array that reads no column is the same for every row, and so is one over a single row
+    (
+        "select distinct g.i, g.x from orders o, unnest([7, 7, 8]) with ordinality as g(x, i)",
+        "(i)",
+        ["explode"],
+    ),
+    (
+        "select g.n from (select 2 as lo, 5 as hi) p, unnest(generate_series(p.lo, p.hi)) as g(n)",
+        "(n)",
+        ["explode"],
+    ),
+    # without WITH ORDINALITY there is no position column, and no key
+    ("select o.order_id, g.x from orders o, unnest([o.order_id, o.customer_id]) as g(x)", "unknown", ["explode"]),
+    ("select * from unnest([1, 1]) as g(x)", "unknown", []),
+    # a correlated LATERAL subquery: its key and its dependencies are per outer row
+    (
+        (
+            "select distinct l.product_id, l.q from orders o, lateral (select product_id, sum(qty) q from order_items i "
+            "where i.order_id = o.order_id group by product_id) l"
+        ),
+        "(product_id, q)",
+        ["explode"],
+    ),
+    (
+        (
+            "select o.order_id, l.product_id, l.q from orders o, lateral (select product_id, sum(qty) q from order_items i "
+            "where i.order_id = o.order_id group by product_id) l"
+        ),
+        "(order_id, product_id)",
+        ["explode"],
+    ),
+]
+
+
+@pytest.mark.parametrize("sql,grain,cards", EXPANDING)
+def test_row_expanding_join(g, sql, grain, cards):
+    assert g.grain(sql, "duckdb") == grain
+    assert g.cards(sql, "duckdb") == cards
+
+
+@pytest.mark.parametrize(
+    "dialect,sql,grain",
+    [
+        ("trino", "select d from unnest(sequence(date '2024-01-01', current_date, interval '1' day)) as t(d)", "(d)"),
+        ("trino", "select o.order_id, t.d from orders o cross join unnest(sequence(1, 9)) as t(d)", "(d, order_id)"),
+        ("trino", "select o.order_id, t.d from orders o cross join unnest(sequence(o.order_id, 9)) as t(d)", "(d, order_id)"),
+        ("trino", "select t.d from orders o cross join unnest(sequence(o.order_id, 9)) as t(d)", "unknown"),
+        ("trino", "select t.d, t.i from orders o cross join unnest(sequence(1, 9)) with ordinality as t(d, i)", "unknown"),
+        ("trino", "select t.x from orders o cross join unnest(array_distinct(o.status)) as t(x) where o.order_id = 1", "(x)"),
+        ("trino", "select distinct t.i, t.x from orders o cross join unnest(o.status) with ordinality as t(x, i)", "(i, x)"),
+        ("trino", "select * from unnest(array[1, 1]) as t(x)", "unknown"),
+        ("bigquery", "select d from unnest(generate_date_array('2024-01-01', current_date())) as d", "(d)"),
+        ("bigquery", "select n from unnest(generate_array(1, 10)) as n", "(n)"),
+        ("bigquery", "select o.order_id, d from orders o, unnest(generate_date_array(o.created_at, current_date())) as d",
+         "(d, order_id)"),
+        ("bigquery", "select distinct off, x from orders o, unnest(o.status) as x with offset as off", "(off, x)"),
+        ("bigquery", "select o.order_id, off, x from orders o, unnest(o.status) as x with offset as off", "(off, order_id)"),
+        ("bigquery", "select ts from unnest(generate_timestamp_array('2024-01-01', '2024-01-02', interval 1 hour)) as ts",
+         "(ts)"),
+        ("postgres", "select g.n from generate_series(1, 10) as g(n)", "(n)"),
+        ("spark", "select o.order_id, s.d from orders o lateral view explode(sequence(1, 10)) s as d", "(d, order_id)"),
+        ("spark", "select s.d from orders o lateral view explode(sequence(1, o.order_id)) s as d", "unknown"),
+        ("snowflake", "select distinct f.index, f.value from orders o, lateral flatten(input => o.status) f",
+         "(index, value)"),
+    ],
+)  # fmt: skip
+def test_row_expanding_join_in_other_dialects(g, dialect, sql, grain):
+    assert g.grain(sql, dialect) == grain
+
+
+def test_a_sequence_element_is_never_null(g):
+    rel = g("select g.n from generate_series(1, 5) as g(n)", "duckdb").rel
+    assert rel.props.notnull == {"n"}
+    assert [sorted(k.basis) for k in rel.keys] == [["sequence"]]
+
+
+def test_repeated_array_elements_are_double_counted(g):
+    """Two arrays expanded side by side repeat each other's elements, with or without a position column."""
+    a = g(
+        "select o.customer_id, sum(a.x) sx, sum(b.y) sy from orders o, unnest([o.order_id, 1]) as a(x), "
+        "unnest([o.order_id, 2]) as b(y) group by 1",
+        "duckdb",
+    )
+    assert [i.code for i in a.issues] == ["fanout-aggregate"]
+    assert "rows of a are repeated" in a.issues[0].message
+
+
 R = "select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and "
 
 NULL_SAFE = [
@@ -653,7 +800,7 @@ LEAD_RANGES = [
             "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
             "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
         ),
-        "unknown",
+        "(order_id, plan)",  # one range per plan at most: a key with the partition, which is selected here
         ["range"],
     ),
     (
@@ -674,7 +821,55 @@ LEAD_RANGES = [
         "unknown",
         ["range"],
     ),
-    # the partition column is not pinned, or the two bounds test different values
+    # the partition is not pinned by the join: at most one range *per user* contains the value, so the
+    # result is one row per order and user (the calendar-spine pattern); the join is still a fan-out
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.user_id, s.plan from orders o left join s on "
+            "s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "(order_id, user_id)",
+        ["many_to_many"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.user_id, s.plan from orders o join s on "
+            "s.valid_from <= o.created_at and o.created_at < s.nxt and s.plan = o.status"
+        ),
+        "(order_id, user_id)",
+        ["many_to_many"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd), days as (select d from generate_series(timestamp '2024-01-01', timestamp '2024-12-01', interval 20 day) as g(d)) "
+            "select days.d, s.user_id, s.plan from days left join s on s.valid_from <= days.d and days.d < s.nxt"
+        ),
+        "(d, user_id)",
+        ["many_to_many"],
+    ),
+    # ...not with a closed upper bound, and not for the preserved side of a RIGHT JOIN
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.user_id, s.plan from orders o left join s on "
+            "s.valid_from <= o.created_at and o.created_at <= s.nxt"
+        ),
+        "unknown",
+        ["many_to_many"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.user_id, s.plan from orders o right join s on "
+            "s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["many_to_many"],
+    ),
+    # the partition column is not pinned and not selected, or the two bounds test different values
     (
         (
             "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "

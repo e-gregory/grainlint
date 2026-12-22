@@ -242,8 +242,30 @@ as a fan-out until that key is declared.
                 boundary in two ranges), another offset, a descending order, or PARTITION /
                 ORDER BY on other columns. The fact survives filters and projections, and is
                 dropped by anything that can repeat rows (joins, set-returning functions).
-    T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE: row-expanding;
-                the result key is the left key plus the generated index, when there is one
+    T-LEAD-PART ...and when the equalities do not pin P (a calendar joined to the ranges of every
+                entity:  calendar c LEFT JOIN balances b ON b.day <= c.day AND c.day < b.next_day),
+                each v still falls into at most one range *per partition*. For an inner or left
+                join and every key kₗ of the left side, kₗ ∪ P is a key of the result: two rows with
+                the same left row and the same P hold the one range of P that contains v, and an
+                unmatched left row appears once. The join is still a fan-out (one left row, several
+                partitions) and is labelled as one; what is new is the grain of its result.
+    T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE / a LATERAL subquery: row-expanding.
+                The right side is computed *for each left row*, so what is known about it holds among
+                the rows made from one left row: for keys kₗ of the left side and kᵣ of the right
+                side (the generated index, a sequence element, the key of the subquery), kₗ ∪ kᵣ is
+                a key. Its dependencies and its constants of unknown value say nothing across left
+                rows and are dropped: WITH OFFSET numbers every array from 0, so the offset does not
+                determine the element. NOT NULL facts and literal constants are kept.
+                If the right side reads no column (UNNEST(SEQUENCE(1, 10))), or the left side has
+                at most one row, it is one relation and the join is a product (T-CROSS).
+    T-SEQUENCE  the elements of a generated sequence are pairwise different and never NULL:
+                  SEQUENCE, GENERATE_SERIES, RANGE, GENERATE_ARRAY, GENERATE_DATE_ARRAY,
+                  GENERATE_TIMESTAMP_ARRAY, ARRAY_GENERATE_RANGE  (the step is never 0: every
+                  engine rejects it, so the values are strictly increasing or decreasing)
+                so UNNEST(<sequence>) AS t(d), EXPLODE(<sequence>) and generate_series(…) AS g(d)
+                have the strict key (d), basis `sequence`. The elements of ARRAY_DISTINCT(a) are
+                different too (one of them may be NULL): key (d), basis `ARRAY_DISTINCT`.
+                Only for a single array: UNNEST(a, b) pads the shorter one with NULLs.
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
 
 **Double counting (GL05).** Let `a` be a joined relation with key `K`, and `G` the grouping
@@ -421,7 +443,11 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
   follows. On a LEFT JOIN that filter removes the unmatched rows, so the join is typed as an
   inner join.
 * Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table
-  functions are reported as unknown.
+  functions other than the sequence generators are reported as unknown.
+* Floating-point rounding is not modelled: `x + 1` is taken to be injective and the elements of
+  `GENERATE_ARRAY(1e16, 1e16 + 3)` to be different, which doubles of that size are not.
+* An array is known to have distinct elements only where it is written (`UNNEST(SEQUENCE(…))`),
+  not when it arrives as a column (`SELECT SEQUENCE(…) AS days … CROSS JOIN UNNEST(days)`).
 * Jinja is rendered offline. A macro the renderer cannot expand, or one whose output depends on
   what the database answers, makes the model unanalysed, not wrong (section 9). A test such as
   `{% if relation is none %}` on an unknown *value* cannot be seen; the calls that return

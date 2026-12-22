@@ -938,7 +938,7 @@ class Analyzer:
             cols = list(col_names)
             keys: list[Key] = []
             off = node.args.get("offset")
-            if off is not None:
+            if off:  # an identifier, or True; sqlglot writes False for "no WITH OFFSET / ORDINALITY"
                 oname = norm(off.name) if isinstance(off, exp.Identifier) else "offset"
                 if not cols:
                     cols = [a]
@@ -946,7 +946,14 @@ class Analyzer:
                 keys.append(Key(frozenset([oname]), True, frozenset(["UNNEST WITH OFFSET"])))
             elif not cols:
                 cols = [a]
-            rel = RelType(tuple(cols), False, Props(tuple(keys), (), frozenset(k for key in keys for k in key.cols)))
+            nn = {k for key in keys for k in key.cols}
+            if len(node.expressions) == 1 and (basis := _distinct_elements(node.expressions[0])) is not None:
+                # the elements of one generated sequence are all different: the element is a key
+                # (of the rows made from one array; of the result if the array is the same for every row)
+                keys.append(Key(frozenset([cols[0]]), True, frozenset([basis])))
+                if basis == "sequence":
+                    nn.add(cols[0])
+            rel = RelType(tuple(cols), False, Props(tuple(_prune(keys)), (), frozenset(nn)))
             return _mk_source(a, rel, "unnest", "unnest", frozenset())
         if isinstance(node, exp.Values):
             a = alias or fresh("values")
@@ -1444,8 +1451,12 @@ class Analyzer:
         scope.props = replace(scope.props, ranges=(*scope.props.ranges, rng))
 
     def _range_match(self, scope: _Scope, conds: Sequence[exp.Expr], ralias: str, rp: Props,
-                     r_eq: Sequence[tuple[str, bool]]) -> tuple[Range, str] | None:  # fmt: skip
-        """A range of ``ralias`` that the join condition pins: ``r.lo <= v AND v < r.hi`` plus equalities on its partition.
+                     r_eq: Sequence[tuple[str, bool]], pinned_only: bool = True) -> tuple[Range, str] | None:  # fmt: skip
+        """A range of ``ralias`` that the join condition tests: ``r.lo <= v AND v < r.hi``.
+
+        With ``pinned_only`` the equalities of the join must also fix the range's partition, so
+        that at most one row of ``ralias`` matches; without it any tested range is returned (at
+        most one row *per partition* matches).
 
         ``v`` is one deterministic value from the other side.  The upper bound must be strict
         (``v <= r.hi`` matches the boundary value in two ranges); ``(v < r.hi OR r.hi IS NULL)``
@@ -1502,7 +1513,7 @@ class Analyzer:
         pinned = rp.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
         for rng in rp.ranges:
             common = lower.get(rng.lo, set()) & upper.get(rng.hi, set())
-            if common and pinned.has_all(rng.part):
+            if common and (not pinned_only or pinned.has_all(rng.part)):
                 return rng, min(common)
         return None
 
@@ -1957,6 +1968,11 @@ class Analyzer:
                 ru = True
                 pinned = rp_t.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
                 rb = ranged[0].basis | pinned.explain(ranged[0].part)
+        # ...or the equalities leave the partition open (a calendar joined to every entity's ranges):
+        # then each left row matches at most one row per partition
+        per_part = None
+        if ru is not True and ranged is None and jtype in ("inner", "left") and rp_t.ranges:
+            per_part = self._range_match(scope, _conjuncts(on_expr) + _conjuncts(mc), ralias, rp_t, r_eq, False)
         on_facts = facts
 
         l_wild = [f"{a}.*" for a in left_aliases]
@@ -1973,7 +1989,11 @@ class Analyzer:
                 p = p.with_fds([FD(frozenset(a for a, _ in pairs) | {ranged[1]}, frozenset(r_wild), basis=rb)])
             p = _reduce(p)
         elif jtype == "explode":
-            p = _product(base, rp, l_wild, r_wild)
+            p = (
+                _product(base, rp, l_wild, r_wild)
+                if self._same_for_every_row(j.this, lp)
+                else _per_row(base, rp, l_wild)
+            )
             if side == "LEFT":
                 p = replace(
                     p,
@@ -1998,6 +2018,15 @@ class Analyzer:
             # the merged key needs each *whole* side unique on the join terms, not just its matching rows
             both = _side_unique(rp.with_fds(r_term_fds), r_eq) is True and _side_unique(scope.props, l_eq) is True
             p = _full(base, rp, l_wild, r_wild, ru, lu, pairs, scope, both and not mixed, rb, lb)
+
+        if per_part is not None:
+            # T-LEAD-PART: two rows of the result with the same left row and the same partition hold
+            # the one range of that partition that contains v; an unmatched left row appears once
+            rng = per_part[0]
+            extra = [Key(k.cols | rng.part, k.strict, k.basis | rng.basis) for k in lp.keys if ALL not in k.cols]
+            p = p.with_keys(extra[:4])
+            if jtype == "inner":
+                p = _reduce(p)
 
         for name in using:
             l_term, r_term = using_left[name], f"{ralias}.{name}"
@@ -2035,6 +2064,13 @@ class Analyzer:
                 )
             else:
                 jinfo.message += f" ({ralias}: {why})"
+        if per_part is not None and lp.keys:
+            rng, v = per_part
+            jinfo.message += (
+                f" (the LEAD validity ranges [{_show(rng.lo)}, {_show(rng.hi)}) do not overlap within one "
+                f"({', '.join(_show(t) for t in sorted(rng.part))}), so {_show(v)} falls into at most one of them "
+                "for each: a left row is repeated once per such group, not more)"
+            )
         if card == "one_to_many" and jtype in ("inner", "left") and not pairs and lp.single_row:
             # one row (a total, a parameter) attached to every row of the other side with ON TRUE or a
             # residual predicate: the result has that side's rows, each at most once
@@ -2111,12 +2147,31 @@ class Analyzer:
         lp = scope.props
         self._add_source(scope, right)
         rp = _prefixed(right)
-        scope.props = _product(lp, rp, [f"{a}.*" for a in left_aliases], [f"{right.alias}.*"])
+        l_wild = [f"{a}.*" for a in left_aliases]
+        if self._same_for_every_row(lat, lp):
+            scope.props = _product(lp, rp, l_wild, [f"{right.alias}.*"])
+        else:
+            scope.props = _per_row(lp, rp, l_wild)
         ru = True if rp.single_row else (False if rp.keys else None)
         j = exp.Join(this=lat)
         sinfo.joins.append(
             self._join_info(scope, j, sinfo, "explode", "explode", left_aliases, right, [], None, ru, lp, rp)
         )
+
+    def _same_for_every_row(self, node: exp.Expr, lp: Props) -> bool:
+        """Is the row-expanding FROM item ``node`` the same relation for every left row?
+
+        True when it reads no column at all (``UNNEST(SEQUENCE(1, 10))``), or when there is at
+        most one left row.  A LATERAL subquery is taken to be correlated.
+        """
+        if lp.single_row:
+            return True
+        inner = node
+        while isinstance(inner, (exp.Paren, exp.Lateral, exp.Table)) and isinstance(inner.this, exp.Expression):
+            inner = inner.this
+        if isinstance(inner, (exp.Subquery, exp.Select, exp.SetOperation)):
+            return False
+        return inner.find(exp.Column) is None
 
     def _side(self, scope: _Scope, info: _EInfo, right: str) -> str:
         als = scope.aliases_of(info.deps)
@@ -2328,7 +2383,9 @@ class Analyzer:
                     keys = _prefixed(src).keys
                     if keys and any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
                         continue  # each row provably appears once per group
-                    if keys:
+                    if keys or src.kind == "unnest":
+                        # the elements of an array have no key to group by (without WITH OFFSET), but they
+                        # are rows all the same: once repeated, each is aggregated once per repetition
                         unsafe.append((alias, ji))
                 if len(aliases) != 1 or not unsafe:
                     continue  # grain unknown, or an expression over several relations: not claimed
@@ -2925,6 +2982,15 @@ def _values_rel(node: exp.Values, names: Sequence[str] = ()) -> RelType:
 def _explode_rel(node: exp.Expr, names: Sequence[str]) -> RelType:
     """Rows produced *per input row* by a table function."""
     fname = _func_name(node)
+    if _distinct_elements(node) == "sequence" and len(names) <= 1:
+        # generate_series(1, 10) AS g(n), range(...): one row per element, all different
+        cols = list(names) or [fname.lower()]
+        key = Key(frozenset(cols), True, frozenset(["sequence"]))
+        return RelType(tuple(cols), not names, Props((key,), (), frozenset(cols) if names else frozenset()))
+    if isinstance(node, exp.Explode) and len(names) == 1 and (basis := _distinct_elements(node.this)) is not None:
+        # LATERAL VIEW explode(sequence(...)) s AS d
+        key = Key(frozenset(names), True, frozenset([basis]))
+        return RelType(tuple(names), False, Props((key,), (), frozenset(names) if basis == "sequence" else frozenset()))
     if isinstance(node, exp.Explode) or fname in ("FLATTEN", "EXPLODE"):
         cols = list(names) or ["seq", "key", "path", "index", "value", "this"]
         if {"path", "index", "key"} <= set(cols):
@@ -2944,6 +3010,49 @@ def _explode_rel(node: exp.Expr, names: Sequence[str]) -> RelType:
             Props((Key(frozenset([cols[0]]), True, frozenset(["POSEXPLODE"])),), (), frozenset([cols[0]])),
         )
     return RelType(tuple(names), not names, Props())
+
+
+_SEQUENCE_TYPES = tuple(
+    t for t in (getattr(exp, n, None) for n in ("GenerateSeries", "ExplodingGenerateSeries", "GenerateDateArray",
+                                                 "GenerateTimestampArray"))
+    if t is not None
+)  # fmt: skip
+_SEQUENCE_NAMES = {"SEQUENCE", "GENERATE_SERIES", "GENERATE_ARRAY", "GENERATE_DATE_ARRAY", "GENERATE_TIMESTAMP_ARRAY",
+                   "RANGE", "ARRAY_GENERATE_RANGE"}  # fmt: skip
+
+
+def _distinct_elements(e: exp.Expr) -> str | None:
+    """Why the elements of the array ``e`` are pairwise different, or ``None`` when they need not be.
+
+    ``sequence``: an arithmetic progression (``SEQUENCE``, ``GENERATE_SERIES``, ``GENERATE_ARRAY``,
+    ``GENERATE_DATE_ARRAY``, ``RANGE``, ...).  Its step is never zero (every engine rejects that),
+    so the values are strictly increasing or decreasing, and none is NULL.
+    ``ARRAY_DISTINCT``: duplicates were removed; one NULL element can remain.
+    """
+    e = _unwrap(e)
+    if isinstance(e, _SEQUENCE_TYPES) or (isinstance(e, exp.Anonymous) and _func_name(e) in _SEQUENCE_NAMES):
+        return "sequence"
+    if isinstance(e, exp.Func) and _func_name(e) == "ARRAY_DISTINCT":
+        return "ARRAY_DISTINCT"
+    return None
+
+
+def _per_row(lp: Props, rp: Props, l_wild: Sequence[str]) -> Props:
+    """``lp`` joined to a relation that is computed *for each of its rows* (UNNEST of a column, LATERAL).
+
+    What is known about the right side holds among the rows made from one left row: a key of it
+    identifies a row only together with a key of the left side, and a dependency or a constant
+    of unknown value says nothing across left rows (``WITH OFFSET`` numbers every array from 0,
+    so the offset does not determine the element).  NOT NULL facts and literal constants hold
+    for every row and are kept.
+    """
+    lk = [k for k in lp.keys if ALL not in k.cols]
+    rk = [k for k in rp.keys if ALL not in k.cols and not any(c.startswith("^") for c in k.cols)]
+    keys = [composite(a, b) for a in lk[:4] for b in rk[:4]]
+    literal = tuple(FD(frozenset(), frozenset([c])) for c in rp.consts)
+    fds = _dedupe_fds(lp.fds + tuple(lp.keys_as_fds(l_wild)) + literal)
+    notnull = lp.notnull | frozenset(c for c in rp.notnull if not c.startswith("^"))
+    return Props(tuple(_prune(keys)), fds, notnull, {**lp.consts, **rp.consts}, _conds_as_fd(lp, l_wild))
 
 
 #: the part of a UNION ALL's row identity that is not a column

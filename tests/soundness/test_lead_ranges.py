@@ -47,6 +47,13 @@ CONDITIONS = [
     "s.p = l.p and s.d <= l.v and (l.v <= s.hi or s.hi is null)",
     "s.d <= l.v and l.v < s.hi",
     "s.p = l.p and s.d <= l.v and l.x < s.hi",
+    # the partition is not pinned (or pinned by something else): one range per partition at most
+    "s.d <= l.v and (l.v < s.hi or s.hi is null)",
+    "s.d < l.v and l.v < s.hi and s.x > 1",
+    "s.x = l.x and s.d <= l.v and l.v < s.hi",
+    "s.d <= l.v and l.v < s.hi and l.x > 2",
+    "s.d <= l.v and l.v <= s.hi",
+    "s.d <= l.v and l.x < s.hi",
 ]
 KINDS = ["join", "left join"]
 
@@ -83,7 +90,7 @@ def test_lead_range_claims_hold_on_data(seed):
         spec["r"]["keys"] = [["p", "d"]]
     an = Analyzer(Catalog.from_dict(spec), "duckdb")
     con = duckdb.connect()
-    claims = 0
+    claims = per_part = 0
     for _ in range(3):
         load(con, rng, unique)
         for window, cond, kind in itertools.product(WINDOWS, CONDITIONS, KINDS):
@@ -92,19 +99,29 @@ def test_lead_range_claims_hold_on_data(seed):
             a = an.analyze(sql)
             assert a.error is None, a.error
             (j,) = a.joins
-            if j.right_unique is not True:
-                continue
-            claims += 1
-            n = con.execute(
-                f"{cte} select count(*) from (select l.id from l join s on {cond} group by l.id having count(*) > 1)"
-            ).fetchone()[0]
-            assert n == 0, (
-                f"{n} rows of l match several ranges, but the join was called right-unique\n{sql}\n{j.message}"
-            )
-            if kind == "left join":
-                assert "(id)" in a.grain.split(" | "), (sql, a.grain)
+            if j.right_unique is True:
+                claims += 1
+                n = con.execute(
+                    f"{cte} select count(*) from (select l.id from l join s on {cond} group by l.id having count(*) > 1)"
+                ).fetchone()[0]
+                assert n == 0, (
+                    f"{n} rows of l match several ranges, but the join was called right-unique\n{sql}\n{j.message}"
+                )
+                if kind == "left join":
+                    assert "(id)" in a.grain.split(" | "), (sql, a.grain)
+            # T-LEAD-PART: the same join with the partition selected; (id, sp) is a key when the ranges
+            # of one partition cannot overlap, whether or not the join pins the partition
+            sql2 = f"{cte} select l.id, s.p as sp, s.x from l {kind} s on {cond}"
+            a2 = an.analyze(sql2)
+            if "(id, sp)" in a2.grain.split(" | "):
+                per_part += 1
+                n = con.execute(
+                    f"select count(*) from (select id, sp from ({sql2}) group by id, sp having count(*) > 1)"
+                ).fetchone()[0]
+                assert n == 0, f"{n} (id, sp) pairs are repeated, but (id, sp) was called a key\n{sql2}"
     con.close()
     assert claims > 0  # the check has to have something to check, with and without a key on (p, d)
+    assert per_part > 0
 
 
 def test_a_closed_upper_bound_does_match_two_ranges():

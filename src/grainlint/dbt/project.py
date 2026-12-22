@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from grainlint.analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
@@ -397,9 +397,7 @@ class _Context:
         if keys:
             props = props.with_keys(keys)
             props = props.with_notnull(())  # re-evaluate strictness against NOT NULL facts
-            props = Props(
-                tuple(_strictify(props.keys, props.notnull)), props.fds, props.notnull, props.consts, props.conds
-            )
+            props = replace(props, keys=tuple(_strictify(props.keys, props.notnull)))
         cols = rel.columns
         if rel.open and node.columns:
             cols = tuple(dict.fromkeys(list(rel.columns) + node.columns))
