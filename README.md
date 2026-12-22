@@ -196,6 +196,12 @@ Each `unique` test gets a verdict:
 | `unproven` | the test is doing real work. Keep it |
 | `conditional` | has a `where` filter; not evaluated |
 
+"Proven" follows the DAG: the proof may rest on the grain inferred from the SQL of an upstream
+table, which holds as long as every row in that table was written by that SQL. A manual insert
+or a backfill breaks it, and the downstream test is then the only check left. With
+`--conservative-tests` a test counts as redundant only when its proof needs no such table: the
+model's own SQL, upstream views, and upstream tests that still run.
+
 A proven test can also be flagged *wider than needed* when a subset of its columns is already
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
 grain and reported when they are coarser or wider than what the query produces.
