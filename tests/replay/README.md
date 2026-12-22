@@ -83,7 +83,8 @@ A fixture keeps the selected models and their ancestors (SQL, config, dependenci
 uniqueness and not-null tests on them, the sources they read and the macros their Jinja can
 reach; descriptions, docs and other tests are dropped, and literal `VALUES` lists longer than
 100 kB (static token lists) are cut to their first rows. `python -m tests.replay.fixture
-<packs-dir> --clones <dir>` (full clones of `spellbook` and `data-infra` in `<dir>`) rebuilds the fixtures from full pruned manifests and fails unless grainlint's analysis
+<packs-dir> --clones <dir>` (full clones of `spellbook` and `data-infra` in `<dir>`; a new case names its
+upstream `commits` in `meta.json`) rebuilds the fixtures from full pruned manifests and fails unless grainlint's analysis
 of each fixture equals its analysis of the original, up to line numbers and whitespace.
 
 ## Licences
@@ -98,13 +99,14 @@ be passed on next to MIT code without conditions on the rest.
   fixtures carry. **fivetran/dbt_fivetran_utils has no licence**, so none of its code is
   included: its macros are replaced by `fivetran_utils.sql`, written for this benchmark, and the
   fixture check proves grainlint's analysis is unchanged by the swap.
-* **bigquery-etl**: MPL-2.0 (`LICENSES/mozilla-bigquery-etl-MPL-2.0.txt`); the SQL files are
-  unmodified copies and stay under the MPL.
+* **bigquery-etl**: MPL-2.0 (`LICENSES/mozilla-bigquery-etl-MPL-2.0.txt`); the SQL files stay
+  under the MPL. They are unmodified copies, except bqetl_9679: from its two files the
+  `{% if is_init() %} … {% else %} … {% endif %}` branches were removed, keeping the `else` branch.
 
 **Not included**, downloaded from the public repositories by `python -m tests.replay.upstream`:
 
 * **[Spellbook](https://github.com/duneanalytics/spellbook)**: Business Source License 1.1, licensor Dune Analytics
-  AS, which allows only non-production use. Versions up to the 2025-04-09 licence update (cases sb_6557,
+  AS, which allows production use except in a "Data or Analytics Platform" and is not an open-source licence. Versions up to the 2025-04-09 licence update (cases sb_6557,
   sb_6631, sb_7083, sb_7143, sb_7783, sb_7894) have passed their change date and are now
   GPL-3.0-or-later; later ones change on 3 March 2027.
 * **[Cal-ITP data-infra](https://github.com/cal-itp/data-infra)**: GNU AGPL-3.0.
@@ -112,7 +114,8 @@ be passed on next to MIT code without conditions on the rest.
 What you download stays under those licences; `.upstream/` is ignored by git, do not commit it. The
 fixtures of these 48 cases describe the projects without their models or macros: names of models, sources
 and columns, keys, tests (with a handful of one-line `where` filters), project variables, dependencies,
-and for each piece of SQL the path, git blob hash and character range it has upstream.
+and for each piece of SQL the path, git blob hash and character range it has upstream. `expected.json`
+records only the model, line and code of their findings, because the messages quote join conditions.
 `test_no_restricted_sql_in_fixtures` keeps it that way.
 
 None of this test data is shipped in the grainlint package (`tests/` is not part of the wheel).

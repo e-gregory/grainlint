@@ -15,11 +15,10 @@ it they are left out, except under CI or with ``GRAINLINT_REPLAY`` set, where th
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -89,17 +88,39 @@ def test_no_restricted_sql_in_fixtures() -> None:
         for phase in ("pre", "post"):
             data = read_raw(os.path.join(c.dir, f"{phase}.json.gz"))
             assert data["upstream"]["repo"] == upstream.REPOS[c.source]
-            models = [n for n in data["nodes"].values() if n["resource_type"] != "test"]
-            own = {n["package_name"] for n in models}
-            code = [n.get("raw_code") for n in models] + [n.get("compiled_code") for n in models]
-            code += [m["macro_sql"] for m in data["macros"].values() if m["package_name"] in own]
-            assert not [x for x in code if isinstance(x, str)], (c.id, phase)
+            assert not upstream.restricted_text(data), (c.id, phase)
+
+
+def test_restricted_sql_is_noticed() -> None:
+    def data() -> dict[str, Any]:
+        model = {"resource_type": "model", "package_name": "p", "raw_code": {"blob": "b"}, "config": {}}
+        macros = {
+            "own": {"package_name": "p", "macro_sql": {"blob": "b"}},
+            "dbt": {"package_name": "dbt", "macro_sql": "{% macro x() %}"},
+        }
+        return {"nodes": {"m": model}, "macros": macros}
+
+    assert upstream.restricted_text(data()) == []
+    for path, value in [
+        (("nodes", "m", "raw_code"), "select 1"),
+        (("nodes", "m", "compiled_code"), "select 1"),
+        (("nodes", "m", "description"), "text"),
+        (("nodes", "m", "config", "post_hook"), "select 1"),
+        (("macros", "own", "macro_sql"), "{% macro y() %}"),
+        (("macros", "shared"), {"package_name": "another_project", "macro_sql": "{% macro y() %}"}),
+    ]:
+        d = data()
+        at = d
+        for k in path[:-1]:
+            at = at[k]
+        at[path[-1]] = value
+        assert len(upstream.restricted_text(d)) == 1, path
 
 
 def test_upstream_code_is_filled_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(upstream, "CACHE", str(tmp_path / "cache"))
     text = b"-- head\nselect 1 as \xc3\xa9\n"
-    blob = hashlib.sha1(b"blob %d\0" % len(text) + text, usedforsecurity=False).hexdigest()
+    blob = upstream.digest(text)
     ref = {"path": "models/m.sql", "blob": blob, "span": [8, 21]}
 
     def data() -> dict[str, dict[str, dict[str, object]]]:
@@ -113,6 +134,9 @@ def test_upstream_code_is_filled_in(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert out["macros"]["d"]["macro_sql"] == "{% macro d() %}"
     with pytest.raises(ValueError, match="hashes to"):
         upstream.store({blob: b"something else"})
+    assert upstream.cached(blob)
+    (tmp_path / "cache" / blob).write_bytes(b"")
+    assert not upstream.cached(blob)
 
 
 def test_fixtures_stay_small() -> None:

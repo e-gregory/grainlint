@@ -73,8 +73,18 @@ def blobs(data: Mapping[str, Any]) -> set[str]:
     return {entry[field]["blob"] for entry, field in references(data)}
 
 
+def digest(data: bytes) -> str:
+    """The name git gives a file with this content."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
 def cached(blob: str) -> bool:
-    return os.path.exists(os.path.join(CACHE, blob))
+    """Whether the file is downloaded, and intact."""
+    try:
+        with open(os.path.join(CACHE, blob), "rb") as fh:
+            return digest(fh.read()) == blob
+    except FileNotFoundError:
+        return False
 
 
 def resolve(data: dict[str, Any]) -> dict[str, Any]:
@@ -99,7 +109,9 @@ def resolve(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _git(repo: str, *args: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.run(["git", "-C", repo, *args], input=stdin, stdout=subprocess.PIPE, check=True).stdout  # noqa: S607
+    # inside a git hook GIT_DIR names the user's repository, and would win over -C
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    return subprocess.run(["git", "-C", repo, *args], env=env, input=stdin, stdout=subprocess.PIPE, check=True).stdout  # noqa: S607
 
 
 def read_blobs(repo: str, names: Iterable[str]) -> dict[str, bytes]:
@@ -143,9 +155,8 @@ def fetch_blobs(repo: str, url: str, names: Iterable[str], attempts: int = 4) ->
 def store(contents: Mapping[str, bytes]) -> None:
     os.makedirs(CACHE, exist_ok=True)
     for name, data in contents.items():
-        digest = hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
-        if digest != name:
-            raise ValueError(f"blob {name}: the content hashes to {digest}")
+        if digest(data) != name:
+            raise ValueError(f"blob {name}: the content hashes to {digest(data)}")
         tmp = os.path.join(CACHE, f"{name}.{os.getpid()}.tmp")
         with open(tmp, "wb") as fh:
             fh.write(data)
@@ -170,7 +181,11 @@ def main() -> int:
         if missing:
             with tempfile.TemporaryDirectory() as repo:
                 _git(repo, "init", "--quiet", "--bare")
-                fetch_blobs(repo, REPOS[source], missing)
+                try:
+                    fetch_blobs(repo, REPOS[source], missing)
+                except subprocess.CalledProcessError:
+                    print(f"{source}: could not download {len(missing)} files from {REPOS[source]}", file=sys.stderr)
+                    return 1
                 store(read_blobs(repo, sorted(missing)))
         print(f"{source}: {len(names)} files, {len(missing)} downloaded from {REPOS[source]}", file=sys.stderr)
     return 0
@@ -178,6 +193,11 @@ def main() -> int:
 
 # --------------------------------------------------------------------------- building fixtures
 
+#: the packages whose macros a detached fixture may carry as text (all Apache-2.0); every other macro is a reference
+PACKAGES = frozenset({"dbt", "dbt_bigquery", "dbt_trino", "dbt_utils", "dbt_date", "dbt_expectations"})
+#: what a detached fixture keeps of a model, besides its code
+_MODEL = ("unique_id", "resource_type", "name", "package_name", "relation_name", "database", "schema", "alias",
+          "language", "original_file_path", "refs", "constraints", "config", "depends_on", "columns")  # fmt: skip
 #: what grainlint needs of a dbt model's config; hooks, predicates, labels and authors stay upstream
 _CONFIG = ("enabled", "materialized", "unique_key", "incremental_strategy", "schema", "alias")
 
@@ -213,20 +233,35 @@ class Upstream:
         raise LookupError(f"not an upstream file: {code[:80]!r}")
 
 
+def restricted_text(data: Mapping[str, Any]) -> list[str]:
+    """Where a detached fixture carries more than structure: code as text, or a field that may hold some."""
+    out: list[str] = []
+    for uid, n in data["nodes"].items():
+        if n["resource_type"] == "test":
+            continue
+        out += [f"{uid}.{k}" for k in n.keys() - {*_MODEL, "raw_code"}]
+        out += [f"{uid}.config.{k}" for k in n["config"].keys() - set(_CONFIG)]
+        if isinstance(n.get("raw_code"), str):
+            out.append(f"{uid}.raw_code")
+    for uid, m in data["macros"].items():
+        if isinstance(m["macro_sql"], str) and m["package_name"] not in PACKAGES:
+            out.append(uid)
+    return out
+
+
 def detach(data: Mapping[str, Any], source: str, clone: str, commits: Sequence[str]) -> dict[str, Any]:
     """A fixture without the upstream project's code: references into ``commits`` in its place."""
     out: dict[str, Any] = json.loads(json.dumps(data))
     code = {u: {os.path.basename(n["original_file_path"]), f"{n['name']}.sql"}
             for u, n in out["nodes"].items() if n.get("raw_code")}  # fmt: skip
     up = Upstream(clone, commits, set().union(*code.values()))
-    own = {n["package_name"] for n in out["nodes"].values() if n.get("raw_code")}
     for uid, n in out["nodes"].items():
         if n["resource_type"] == "test":
             n["test_metadata"]["kwargs"].pop("model", None)  # {{ get_where_subquery(ref(...)) }}
             continue
+        for k in n.keys() - {*_MODEL, "raw_code"}:
+            del n[k]
         n["config"] = {k: v for k, v in n["config"].items() if k in _CONFIG}
-        n.pop("meta", None)
-        n.pop("tags", None)
         if uid in code:
             try:
                 n["raw_code"] = up.locate(n["raw_code"], code[uid])
@@ -239,8 +274,10 @@ def detach(data: Mapping[str, Any], source: str, clone: str, commits: Sequence[s
         s.pop("meta", None)
         s.pop("tags", None)
     for m in out["macros"].values():
-        if m["package_name"] in own:
+        if m["package_name"] not in PACKAGES:
             m["macro_sql"] = up.locate(m["macro_sql"])
+    used = blobs(out)
+    store({b: t.encode("utf-8") for b, t in up.texts.items() if b in used})  # so that the fixture can be read at once
     head = {
         "notice": out.pop("notice"),
         "upstream": {"source": source, "repo": REPOS[source], "commits": list(commits)},

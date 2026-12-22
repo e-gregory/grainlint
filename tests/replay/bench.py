@@ -46,7 +46,7 @@ from grainlint.dbt import analyze_manifest, load_manifest
 from grainlint.diagnostics import join_diagnostic
 
 from .fixture import read, read_raw
-from .upstream import FETCH, blobs, cached
+from .upstream import FETCH, REPOS, blobs, cached
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -131,7 +131,10 @@ class Result:
     seconds: float
 
     def to_dict(self) -> dict[str, Any]:
-        return {"verdict": self.verdict, "evidence": [str(f) for f in self.evidence],
+        # the messages quote join conditions: for code this repository may not carry, only say where
+        restricted = self.case.source in REPOS
+        evidence = [f"{f.model}:{f.line or '-'} {f.code}" if restricted else str(f) for f in self.evidence]
+        return {"verdict": self.verdict, "evidence": evidence,
                 "post_alarms": len(self.alarms)}  # fmt: skip
 
 
@@ -404,6 +407,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     t = time.time()
     results = run_all(cases, args.config or tuple(CONFIGS), args.jobs)
     card = scorecard(results, verbose=bool(args.cases))
+    if len(cases) < len(selected):
+        card = f"{len(cases)} of {len(selected)} cases; for the others run {FETCH}\n\n{card}"
     print(card)
     if args.show:
         for config, rs in results.items():

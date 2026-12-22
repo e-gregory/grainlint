@@ -238,7 +238,11 @@ def build(pack: str, out: str, clones: str) -> list[str]:
         detached = DETACHED.get(meta["proj"].split(":", 1)[0])
         if detached:
             source, clone = detached
-            commits = (meta.get("commits") or {}).get(phase) or read_raw(path)["upstream"]["commits"]
+            commits = (meta.get("commits") or {}).get(phase)
+            if not commits and os.path.exists(path):
+                commits = read_raw(path)["upstream"]["commits"]
+            if not commits:
+                raise SystemExit(f'{pack}/meta.json needs "commits": {{"pre": [sha, ...], "post": [sha, ...]}}')
             data = detach(data, source, os.path.join(clones, clone), commits)
         write(data, path)
         if analysis_dict(orig, src, meta) != analysis_dict(read(path), None, meta):
@@ -251,7 +255,11 @@ def main(argv: list[str] | None = None) -> int:
     import sys
 
     p = argparse.ArgumentParser(prog="python -m tests.replay.fixture", description=__doc__.split("\n")[0])
-    p.add_argument("packs", help="directory of packs: <case>/meta.json, <case>/{pre,post}/manifest.json or *.sql")
+    p.add_argument(
+        "packs",
+        help="directory of packs: <case>/meta.json (proj, kind, select, vars; for spellbook and calitp "
+        "also commits: the upstream commits the code of each phase comes from), <case>/{pre,post}/manifest.json or *.sql",
+    )
     p.add_argument("cases", nargs="*", help="cases to build (default: every pack)")
     p.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures"))
     p.add_argument("--clones", default=".", help="directory with full clones of spellbook and data-infra")
