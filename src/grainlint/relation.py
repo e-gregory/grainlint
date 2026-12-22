@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
-from .props import ALL, FD, Cond, Key, Props, _prune
+from .props import ALL, Cond, Key, Props, _prune
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from .conventions import Conventions
 
 
 def norm(name: str) -> str:
@@ -25,7 +30,7 @@ class Hidden:
     cols: tuple[str, ...]
     missing: tuple[str, ...]
     strict: bool = True
-    basis: frozenset = frozenset()
+    basis: frozenset[str] = frozenset()
 
     def describe(self) -> str:
         return "(" + ", ".join(self.cols) + ")" + ("" if self.strict else "?")
@@ -59,7 +64,7 @@ class RelType:
     def single_row(self) -> bool:
         return self.props.single_row
 
-    def key_status(self, cols: Iterable[str]) -> tuple[str, frozenset] | None:
+    def key_status(self, cols: Iterable[str]) -> tuple[str, frozenset[str]] | None:
         return self.props.key_status(frozenset(norm(c) for c in cols))
 
     def nullable(self, cols: Iterable[str]) -> list[str]:
@@ -87,14 +92,14 @@ class RelType:
             extra |= c.terms()
         for r in p.ranges:
             extra |= r.terms()
-        for c in sorted(extra):
-            if c != ALL and not c.endswith(".*"):
-                out.setdefault(c)
+        for col in sorted(extra):
+            if col != ALL and not col.endswith(".*"):
+                out.setdefault(col)
         return list(out)
 
     # ------------------------------------------------------------ construction
     @classmethod
-    def unknown(cls) -> "RelType":
+    def unknown(cls) -> RelType:
         return cls((), True, Props())
 
     @classmethod
@@ -108,7 +113,7 @@ class RelType:
         open: bool | None = None,
         basis: str | None = None,
         conds: Iterable[Cond] = (),
-    ) -> "RelType":
+    ) -> RelType:
         cols = tuple(norm(c) for c in (columns or ()))
         nn = frozenset(norm(c) for c in not_null)
         ks: list[Key] = []
@@ -125,10 +130,10 @@ class RelType:
         props = Props(tuple(_prune(ks)), (), nn, {}, tuple(conds))
         return cls(cols, (columns is None) if open is None else open, props)
 
-    def with_keys(self, keys: Iterable[Key]) -> "RelType":
+    def with_keys(self, keys: Iterable[Key]) -> RelType:
         return RelType(self.columns, self.open, self.props.with_keys(keys))
 
-    def with_notnull(self, cols: Iterable[str]) -> "RelType":
+    def with_notnull(self, cols: Iterable[str]) -> RelType:
         return RelType(self.columns, self.open, self.props.with_notnull(norm(c) for c in cols))
 
     # ------------------------------------------------------------ presentation
@@ -195,7 +200,7 @@ class Catalog:
         self._rels: dict[tuple[str, ...], RelType] = {}
         self._labels: dict[tuple[str, ...], str] = {}
         #: convention packs (:class:`grainlint.conventions.Conventions`) for tables that are not registered
-        self.conventions: Any = None
+        self.conventions: Conventions | None = None
 
     def assumed(self, name: str | Sequence[str]) -> RelType:
         """What the convention packs assume about an unregistered table (unknown without a matching rule)."""
@@ -207,7 +212,7 @@ class Catalog:
     @staticmethod
     def _parts(name: str | Sequence[str]) -> tuple[str, ...]:
         if isinstance(name, str):
-            name = [p for p in _split_name(name)]
+            name = list(_split_name(name))
         return tuple(norm(p) for p in name if p)
 
     def add(self, name: str | Sequence[str], rel: RelType, label: str | None = None) -> None:
@@ -233,7 +238,7 @@ class Catalog:
         """Serialise to the spec accepted by :meth:`from_dict` (keys and nullability; FDs are not kept)."""
         return {".".join(parts): rel.to_spec() for parts, rel in self._rels.items()}
 
-    def copy(self) -> "Catalog":
+    def copy(self) -> Catalog:
         c = Catalog()
         c._rels = dict(self._rels)
         c._labels = dict(self._labels)
@@ -241,7 +246,7 @@ class Catalog:
         return c
 
     @classmethod
-    def from_dict(cls, spec: Mapping[str, Mapping[str, Any]]) -> "Catalog":
+    def from_dict(cls, spec: Mapping[str, Mapping[str, Any]]) -> Catalog:
         """Build from ``{"orders": {"columns": [...], "primary_key": ["id"], ...}}``.
 
         Per relation:
@@ -274,14 +279,16 @@ class Catalog:
 
 
 def _split_name(name: str) -> list[str]:
-    parts, cur, quote = [], [], None
+    parts: list[str] = []
+    cur: list[str] = []
+    quote: str | None = None
     for ch in name:
         if quote:
             if ch == quote:
                 quote = None
             else:
                 cur.append(ch)
-        elif ch in "\"`":
+        elif ch in '"`':
             quote = ch
         elif ch == ".":
             parts.append("".join(cur))

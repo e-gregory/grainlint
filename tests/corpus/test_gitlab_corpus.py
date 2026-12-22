@@ -43,7 +43,9 @@ def observed(case: dict) -> dict:
     assert r["ok"], r["error"]
     return {
         "grain": r["grain"],
-        "joins": [[j["line"], j["cardinality"]] for j in sorted(r["joins"], key=lambda j: (j["line"] or 0, j["start"] or 0))],
+        "joins": [
+            [j["line"], j["cardinality"]] for j in sorted(r["joins"], key=lambda j: (j["line"] or 0, j["start"] or 0))
+        ],
         "double_counting": sorted(d["line"] for d in r["diagnostics"] if d["code"] == "GL05"),
         "unknown_tables": sorted(r["unknown_tables"]),
     }
@@ -116,7 +118,8 @@ def test_metamorphic(name):
     for k in a.rel.keys:
         if ALL not in k.cols:
             status = d.rel.key_status(k.cols)
-            assert status is not None and (status[0] == "strict" or not k.strict)
+            assert status is not None
+            assert status[0] == "strict" or not k.strict
 
 
 def test_double_counting_findings_point_at_an_aggregate():

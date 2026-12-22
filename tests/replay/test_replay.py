@@ -97,7 +97,7 @@ def F(code: str, text: str = "cte: t: fan-out", model: str = "m") -> bench.Findi
 
 
 @pytest.mark.parametrize(
-    ("pre", "post", "residual", "verdict", "alarms"),
+    "pre, post, residual, verdict, alarms",
     [
         ([F("GL02")], [], False, "caught", 0),
         ([F("GL02")], [F("GL02")], False, "partial", 1),

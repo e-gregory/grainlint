@@ -44,7 +44,7 @@ def test_text_output_is_lint_style(files, capsys):
     lines = out.strip().split("\n")
     q = str(files / "q.sql")
     assert lines[0] == f"{q}:1:6: GL01 grain of per_customer: (customer_id)  [GROUP BY]"
-    assert [(l.split(": ")[0].rsplit(":", 2)[1], l.split(": ")[1].split(" ")[0]) for l in lines] == [
+    assert [(line.split(": ")[0].rsplit(":", 2)[1], line.split(": ")[1].split(" ")[0]) for line in lines] == [
         ("1", "GL01"), ("2", "GL05"), ("4", "GL02"), ("7", "GL01"), ("9", "GL04"), ("10", "GL03"),
     ]  # fmt: skip
 
@@ -53,7 +53,8 @@ def test_verbose_adds_grain_preserving_joins(files, capsys):
     (files / "m.sql").write_text("select o.order_id from orders o join customers c on c.customer_id = o.customer_id")
     _, quiet = run(capsys, "sql", files / "m.sql", "--catalog", files / "catalog.json")
     _, loud = run(capsys, "sql", files / "m.sql", "--catalog", files / "catalog.json", "-v")
-    assert "GL00" not in quiet and "GL00 many-to-one join" in loud
+    assert "GL00" not in quiet
+    assert "GL00 many-to-one join" in loud
 
 
 def test_annotate_output_is_valid_sql_with_comments(files, capsys):
@@ -65,15 +66,19 @@ def test_annotate_output_is_valid_sql_with_comments(files, capsys):
     assert "  -- !! GL02 fan-out join" in out
     # the annotations are comments: the annotated text analyses to the same result
     assert analyze(out, SHOP).grain == analyze(SQL, SHOP).grain
-    assert [l for l in out[:-1].split("\n") if not l.lstrip().startswith("--")] == SQL.split("\n")
+    assert [line for line in out[:-1].split("\n") if not line.lstrip().startswith("--")] == SQL.split("\n")
 
 
 def test_json_output(files, capsys):
     code, out = run(capsys, "sql", files / "ok.sql", "--catalog", files / "catalog.json", "--format", "json")
     d = json.loads(out)
-    assert code == 0 and d["grain"] == "(customer_id)" and d["file"].endswith("ok.sql")
+    assert code == 0
+    assert d["grain"] == "(customer_id)"
+    assert d["file"].endswith("ok.sql")
     assert d["diagnostics"][0]["code"] == "GL01"
-    code, out = run(capsys, "sql", files / "ok.sql", files / "q.sql", "--catalog", files / "catalog.json", "--format", "json")
+    code, out = run(
+        capsys, "sql", files / "ok.sql", files / "q.sql", "--catalog", files / "catalog.json", "--format", "json"
+    )
     assert [x["grain"] for x in json.loads(out)] == ["(customer_id)", "unknown"]
 
 
@@ -89,7 +94,8 @@ def test_fail_on_sets_the_exit_code(files, capsys, flag, file, expected):
 def test_parse_error_is_reported_and_can_fail(files, capsys):
     (files / "bad.sql").write_text("select from where (")
     code, out = run(capsys, "sql", files / "bad.sql")
-    assert code == 0 and "GL07 not analysed" in out
+    assert code == 0
+    assert "GL07 not analysed" in out
     code, _ = run(capsys, "sql", files / "bad.sql", "--fail-on", "error")
     assert code == 1
 
@@ -97,16 +103,20 @@ def test_parse_error_is_reported_and_can_fail(files, capsys):
 def test_stdin_and_dialect(monkeypatch, capsys):
     import io
 
-    monkeypatch.setattr(sys, "stdin", io.StringIO("select * from t qualify row_number() over (partition by a order by b) = 1"))
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("select * from t qualify row_number() over (partition by a order by b) = 1")
+    )
     code, out = run(capsys, "sql", "--dialect", "snowflake")
-    assert code == 0 and "<stdin>:1:1: GL01 grain: (a)  [ROW_NUMBER]" in out
+    assert code == 0
+    assert "<stdin>:1:1: GL01 grain: (a)  [ROW_NUMBER]" in out
 
 
 def test_strict_flag(files, capsys):
     (files / "h.sql").write_text("select md5(order_id) k from orders")
     _, a = run(capsys, "sql", files / "h.sql", "--catalog", files / "catalog.json")
     _, b = run(capsys, "sql", files / "h.sql", "--catalog", files / "catalog.json", "--strict")
-    assert "grain: (k)" in a and "assuming" in a
+    assert "grain: (k)" in a
+    assert "assuming" in a
     assert "grain: unknown" in b
 
 
@@ -149,7 +159,8 @@ def test_dbt_markdown_report_to_file(manifest, tmp_path, capsys):
     out_file = tmp_path / "report.md"
     code, out = run(capsys, "dbt", "--manifest", manifest, "--format", "markdown", "-o", out_file)
     text = out_file.read_text()
-    assert code == 0 and out == ""
+    assert code == 0
+    assert out == ""
     assert text.startswith("# Grain report: p")
     for heading in ("## Unique tests the SQL already proves (1)", "## Aggregates that double count (1)",
                     "## Fan-out joins (1)", "## Grain per model"):  # fmt: skip
@@ -158,7 +169,7 @@ def test_dbt_markdown_report_to_file(manifest, tmp_path, capsys):
 
 
 def test_dbt_json_and_select(manifest, capsys):
-    code, out = run(capsys, "dbt", "--manifest", manifest, "--format", "json", "--select", "orders")
+    _code, out = run(capsys, "dbt", "--manifest", manifest, "--format", "json", "--select", "orders")
     d = json.loads(out)
     assert [n["name"] for n in d["nodes"] if n["resource_type"] == "model"] == ["orders"]
 
@@ -180,32 +191,51 @@ def test_catalog_export_feeds_sql_analysis(manifest, tmp_path, capsys):
     assert main(["catalog", "--manifest", str(manifest), "-o", str(cat)]) == 0
     capsys.readouterr()
     data = json.loads(cat.read_text())
-    assert data["dialect"] == "duckdb" and data["relations"]["orders"]["unique"] == [["order_id"]]
+    assert data["dialect"] == "duckdb"
+    assert data["relations"]["orders"]["unique"] == [["order_id"]]
     q = tmp_path / "adhoc.sql"
     q.write_text("select o.order_id, p.total from orders o join paid p on p.customer_id = o.customer_id")
     _, out = run(capsys, "sql", q, "--catalog", cat, "-v")
-    assert "GL01 grain: (order_id)" in out and "GL00 many-to-one join" in out
+    assert "GL01 grain: (order_id)" in out
+    assert "GL00 many-to-one join" in out
     # the manifest can also be given directly
     _, out2 = run(capsys, "sql", q, "--manifest", manifest, "-v")
-    strip = lambda t: [l.split("  [")[0] for l in t.splitlines()]  # noqa: E731 - provenance labels differ
+
+    def strip(t):  # provenance labels differ
+        return [line.split("  [")[0] for line in t.splitlines()]
+
     assert strip(out2) == strip(out)
-    assert "test:raw_orders(id)" in out2 and "declared:orders" in out
+    assert "test:raw_orders(id)" in out2
+    assert "declared:orders" in out
 
 
 def test_installed_entry_point():
-    p = subprocess.run([sys.executable, "-m", "grainlint.cli", "--version"], capture_output=True, text=True)
-    assert p.returncode == 0 and p.stdout.startswith("grainlint ")
-    p = subprocess.run([sys.executable, "-m", "grainlint.cli", "sql", "-"], input="select 1 as x", capture_output=True, text=True)
-    assert p.returncode == 0 and "GL01 grain: (single row)" in p.stdout
+    p = subprocess.run(
+        [sys.executable, "-m", "grainlint.cli", "--version"], capture_output=True, text=True, check=False
+    )
+    assert p.returncode == 0
+    assert p.stdout.startswith("grainlint ")
+    p = subprocess.run(
+        [sys.executable, "-m", "grainlint.cli", "sql", "-"],
+        input="select 1 as x",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p.returncode == 0
+    assert "GL01 grain: (single row)" in p.stdout
 
 
 def test_conventions_flag(tmp_path, capsys):
     q = tmp_path / "q.sql"
     q.write_text("select s.evt_index from a_ethereum.P_evt_Swap s join ethereum.logs l on l.tx_hash = s.evt_tx_hash\n")
     _, plain = run(capsys, "sql", q, "--dialect", "trino")
-    assert "GL03" in plain and "GL02" not in plain
+    assert "GL03" in plain
+    assert "GL02" not in plain
     code, out = run(capsys, "sql", q, "--dialect", "trino", "--conventions", "dune", "--fail-on", "fanout")
-    assert code == 1 and "GL02" in out and "(l.index, l.tx_hash)?" in out
+    assert code == 1
+    assert "GL02" in out
+    assert "(l.index, l.tx_hash)?" in out
     _, strict = run(capsys, "sql", q, "--dialect", "trino", "--conventions", "dune", "--strict")
     assert strict == plain
     with pytest.raises(SystemExit, match="unknown convention pack"):

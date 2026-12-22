@@ -5,15 +5,16 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
 sqlfluff = pytest.importorskip("sqlfluff")
 
-from sqlfluff.core import FluffConfig, Linter  # noqa: E402
+from sqlfluff.core import FluffConfig, Linter  # noqa: E402 - after importorskip
 
-from tests.conftest import SHOP  # noqa: E402
-from tests.dbt.mini import Mini  # noqa: E402
+from tests.conftest import SHOP  # noqa: E402 - after importorskip
+from tests.dbt.mini import Mini  # noqa: E402 - after importorskip
 
 GL = "GL01,GL02,GL03,GL04,GL05,GL06"
 
@@ -49,7 +50,7 @@ def catalog(tmp_path):
     return str(p)
 
 
-def lint(sql: str, catalog: str | None = None, dialect: str = "snowflake", rules: str = GL, **rule_cfg):
+def lint(sql: str, catalog: str | None = None, dialect: str = "snowflake", rules: str = GL, **rule_cfg: Any):
     cfg: dict = {"core": {"dialect": dialect, "rules": rules, "warnings": "GL01,GL04,GL06"}, "rules": dict(rule_cfg)}
     if catalog:
         cfg["rules"]["grainlint_catalog"] = catalog
@@ -98,7 +99,8 @@ def test_all_rules_report_at_the_right_positions(catalog):
 def test_informational_rules_are_warnings_and_do_not_fail_the_run(catalog):
     r = lint("select customer_id, count(*) as n from orders group by 1\n", catalog)
     (v,) = viol(r)
-    assert v.rule_code() == "GL01" and v.warning
+    assert v.rule_code() == "GL01"
+    assert v.warning
     assert v.desc() == "Grain: (customer_id)  [GROUP BY]"
     risky = [v for v in viol(lint(SQL, catalog)) if not v.warning]
     assert sorted(v.rule_code() for v in risky) == ["GL02", "GL03", "GL05"]
@@ -123,7 +125,7 @@ def test_without_a_catalog_only_structural_grain_is_known():
 
 
 def test_report_unknown_grain_can_be_turned_off(catalog):
-    cfg = {"grainlint.grain": {"report_unknown_grain": False}}
+    cfg: dict[str, Any] = {"grainlint.grain": {"report_unknown_grain": False}}
     r = lint("select status, amount from orders\n", catalog, **cfg)
     assert found(r) == []
     assert found(lint("select status, amount from orders\n", catalog)) == [("GL01", 1, 1)]
@@ -132,7 +134,8 @@ def test_report_unknown_grain_can_be_turned_off(catalog):
 def test_subqueries_are_annotated_on_request(catalog):
     sql = "select t.customer_id from (select customer_id, count(*) as n from orders group by 1) as t\n"
     assert len(found(lint(sql, catalog))) == 1
-    r = lint(sql, catalog, **{"grainlint.grain": {"report_subqueries": True}})
+    cfg: dict[str, Any] = {"grainlint.grain": {"report_subqueries": True}}
+    r = lint(sql, catalog, **cfg)
     assert [(c, p) for c, _, p in found(r)] == [("GL01", 1), ("GL01", 28)]
 
 
@@ -169,7 +172,8 @@ def test_jinja_templated_source_maps_back_to_source_positions(catalog):
 def test_dialects(dialect, sql, grain):
     r = lint(sql, dialect=dialect)
     msgs = [v.desc() for v in viol(r) if v.rule_code() == "GL01"]
-    assert msgs and msgs[0].startswith(f"Grain: {grain}")
+    assert msgs
+    assert msgs[0].startswith(f"Grain: {grain}")
 
 
 def test_unparsable_sql_does_not_crash_the_linter(catalog):
@@ -179,7 +183,7 @@ def test_unparsable_sql_does_not_crash_the_linter(catalog):
 
 def test_multiple_statements(catalog):
     sql = "select customer_id from customers;\n\nselect status from orders;\n"
-    assert [(c, l) for c, l, _ in found(lint(sql, catalog))] == [("GL01", 1), ("GL01", 3)]
+    assert [(c, line) for c, line, _ in found(lint(sql, catalog))] == [("GL01", 1), ("GL01", 3)]
 
 
 def test_manifest_can_be_used_directly(tmp_path):
@@ -188,7 +192,9 @@ def test_manifest_can_be_used_directly(tmp_path):
     m.unique("raw_orders", "id")
     m.not_null("raw_orders", "id")
     m.model("orders", 'select id as order_id, customer_id, amount from "db"."main"."raw_orders"', deps=["raw_orders"])
-    m.model("per_customer", 'select customer_id, sum(amount) as total from "db"."main"."orders" group by 1', deps=["orders"])
+    m.model(
+        "per_customer", 'select customer_id, sum(amount) as total from "db"."main"."orders" group by 1', deps=["orders"]
+    )
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(m.data))
     sql = "select o.order_id, c.total\nfrom {{ ref('orders') }} as o\nleft join {{ ref('per_customer') }} as c on o.customer_id = c.customer_id\n"
@@ -196,7 +202,7 @@ def test_manifest_can_be_used_directly(tmp_path):
     # the key survives the left join because per_customer is unique on customer_id: both facts are listed
     assert [v.desc() for v in viol(r)] == ["Grain: (order_id)  [GROUP BY, test:raw_orders(id)]"]
     # fully qualified names (what the dbt templater produces) resolve too
-    sql2 = 'select o.order_id from db.main.orders as o inner join db.main.raw_orders as r on o.order_id = r.id\n'
+    sql2 = "select o.order_id from db.main.orders as o inner join db.main.raw_orders as r on o.order_id = r.id\n"
     r2 = lint(sql2, grainlint_manifest=str(path))
     assert [v.rule_code() for v in viol(r2)] == ["GL01", "GL04"]
 
@@ -220,11 +226,17 @@ def test_sqlfluff_cli_end_to_end(tmp_path, catalog):
     (tmp_path / "risky.sql").write_text(SQL)
     (tmp_path / "fine.sql").write_text("select customer_id, count(*) as n from orders group by 1\n")
     exe = [sys.executable, "-m", "sqlfluff"]
-    ok = subprocess.run([*exe, "lint", "fine.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True)
+    ok = subprocess.run(
+        [*exe, "lint", "fine.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
     assert ok.returncode == 0, ok.stdout + ok.stderr  # only a warning-level grain annotation
     (v,) = json.loads(ok.stdout)[0]["violations"]
-    assert v["code"] == "GL01" and v["warning"] and v["description"] == "Grain: (customer_id)  [GROUP BY]"
-    bad = subprocess.run([*exe, "lint", "risky.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True)
+    assert v["code"] == "GL01"
+    assert v["warning"]
+    assert v["description"] == "Grain: (customer_id)  [GROUP BY]"
+    bad = subprocess.run(
+        [*exe, "lint", "risky.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
     assert bad.returncode == 1
     codes = [v["code"] for v in json.loads(bad.stdout)[0]["violations"]]
     assert codes == ["GL01", "GL05", "GL02", "GL01", "GL01", "GL04", "GL04", "GL03"]
@@ -235,8 +247,10 @@ def test_rule_documentation_is_complete():
 
     for rule in RULES:
         doc = rule.__doc__
-        assert "**Anti-pattern**" in doc and "**Best practice**" in doc
-        assert rule.name.startswith("grainlint.") and "grainlint" in rule.groups
+        assert "**Anti-pattern**" in doc
+        assert "**Best practice**" in doc
+        assert rule.name.startswith("grainlint.")
+        assert "grainlint" in rule.groups
 
 
 @pytest.mark.parametrize("grainlint_first", [True, False])

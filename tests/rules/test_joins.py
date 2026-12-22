@@ -5,74 +5,158 @@ import pytest
 # (sql, expected grain, expected join cardinalities in source order)
 INNER = [
     # many-to-one: the lookup side is unique on the join key; left grain survives
-    ("select o.order_id, c.name from orders o join customers c on o.customer_id = c.customer_id",
-     "(order_id)", ["many_to_one"]),
-    ("select o.order_id, c.name from orders o join customers c on c.customer_id = o.customer_id",
-     "(order_id)", ["many_to_one"]),
+    (
+        "select o.order_id, c.name from orders o join customers c on o.customer_id = c.customer_id",
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        "select o.order_id, c.name from orders o join customers c on c.customer_id = o.customer_id",
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # joining on a UNIQUE (lax) column is enough: NULLs never match
     ("select o.order_id from orders o join customers c on o.status = c.email", "(order_id)", ["many_to_one"]),
     # one-to-many: the result takes the grain of the many side
-    ("select o.order_id, i.line_no from orders o join order_items i on o.order_id = i.order_id",
-     "(line_no, order_id)", ["one_to_many"]),
-    ("select o.order_id, p.payment_id from orders o join payments p on p.order_id = o.order_id",
-     "(payment_id)", ["one_to_many"]),
+    (
+        "select o.order_id, i.line_no from orders o join order_items i on o.order_id = i.order_id",
+        "(line_no, order_id)",
+        ["one_to_many"],
+    ),
+    (
+        "select o.order_id, p.payment_id from orders o join payments p on p.order_id = o.order_id",
+        "(payment_id)",
+        ["one_to_many"],
+    ),
     ("select o.amount, p.method from orders o join payments p on p.order_id = o.order_id", "unknown", ["one_to_many"]),
     # many-to-many: only the combination of both keys identifies a row
-    ("select o.order_id, p.payment_id from orders o join payments p on o.customer_id = p.amount",
-     "(order_id, payment_id)", ["many_to_many"]),
+    (
+        "select o.order_id, p.payment_id from orders o join payments p on o.customer_id = p.amount",
+        "(order_id, payment_id)",
+        ["many_to_many"],
+    ),
     ("select o.order_id from orders o join payments p on o.customer_id = p.amount", "unknown", ["many_to_many"]),
     # one-to-one
     ("select a.order_id from orders a join orders b on a.order_id = b.order_id", "(order_id)", ["one_to_one"]),
-    ("select o.order_id, t.q from orders o join (select order_id, sum(qty) q from order_items group by 1) t "
-     "on t.order_id = o.order_id", "(order_id)", ["one_to_one"]),
+    (
+        (
+            "select o.order_id, t.q from orders o join (select order_id, sum(qty) q from order_items group by 1) t "
+            "on t.order_id = o.order_id"
+        ),
+        "(order_id)",
+        ["one_to_one"],
+    ),
     # composite keys: every key column must be pinned by an equality or a constant
-    ("select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and r.currency = o.status",
-     "(order_id)", ["many_to_one"]),
-    ("select o.order_id, r.currency from orders o join daily_rates r on r.day = o.created_at",
-     "(currency, order_id)", ["many_to_many"]),
-    ("select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and r.currency = 'USD'",
-     "(order_id)", ["many_to_one"]),
-    ("select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id and i.line_no = 1",
-     "(order_id)", ["one_to_one"]),
+    (
+        "select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and r.currency = o.status",
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        "select o.order_id, r.currency from orders o join daily_rates r on r.day = o.created_at",
+        "(currency, order_id)",
+        ["many_to_many"],
+    ),
+    (
+        "select o.order_id, r.rate from orders o join daily_rates r on r.day = o.created_at and r.currency = 'USD'",
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        "select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id and i.line_no = 1",
+        "(order_id)",
+        ["one_to_one"],
+    ),
     # USING / NATURAL
     ("select order_id, name from orders join customers using (customer_id)", "(order_id)", ["many_to_one"]),
     ("select payment_id from orders natural join payments", "(payment_id)", ["one_to_many"]),
     # join keys wrapped in expressions
-    ("select o.order_id from orders o join customers c on o.customer_id = cast(c.customer_id as int)",
-     "(order_id)", ["many_to_one"]),
+    (
+        "select o.order_id from orders o join customers c on o.customer_id = cast(c.customer_id as int)",
+        "(order_id)",
+        ["many_to_one"],
+    ),
     ("select o.order_id from orders o join customers c on o.status = lower(c.email)", "unknown", ["many_to_many"]),
     # predicates in WHERE count for comma joins
     ("select o.order_id from orders o, customers c where o.customer_id = c.customer_id", "(order_id)", ["many_to_one"]),
     ("select o.order_id, c.customer_id from orders o, customers c", "(customer_id, order_id)", ["cross"]),
     ("select o.order_id from orders o cross join customers c", "unknown", ["cross"]),
     # cross join with a single-row relation preserves the grain
-    ("select o.order_id, t.m from orders o cross join (select max(amount) m from orders) t", "(order_id)", ["many_to_one"]),
+    (
+        "select o.order_id, t.m from orders o cross join (select max(amount) m from orders) t",
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # ... and so does a single-row relation on the left, attached with ON TRUE (BigQuery's "count the input" idiom)
-    ("select t.n, o.order_id from (select count(*) n from orders) t left join orders o on true", "(order_id)", ["one_to_many"]),
-    ("select t.n, o.order_id from (select count(*) n from orders) t join orders o on o.amount > t.n", "(order_id)", ["one_to_many"]),
+    (
+        "select t.n, o.order_id from (select count(*) n from orders) t left join orders o on true",
+        "(order_id)",
+        ["one_to_many"],
+    ),
+    (
+        "select t.n, o.order_id from (select count(*) n from orders) t join orders o on o.amount > t.n",
+        "(order_id)",
+        ["one_to_many"],
+    ),
     # a flag column of the joined relation makes it unique, in ON or in WHERE
-    ("select o.order_id, e.type from orders o left join (select *, row_number() over (partition by user_id order by ts desc) = 1"
-     " as is_latest from events) e on e.user_id = o.customer_id and e.is_latest", "(order_id)", ["many_to_one"]),
-    ("select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
-     " as is_latest from events) e on e.user_id = o.customer_id where e.is_latest", "(order_id)", ["many_to_one"]),
-    ("select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
-     " as is_latest from events) e on e.user_id = o.customer_id", "unknown", ["unknown"]),
+    (
+        (
+            "select o.order_id, e.type from orders o left join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+            " as is_latest from events) e on e.user_id = o.customer_id and e.is_latest"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+            " as is_latest from events) e on e.user_id = o.customer_id where e.is_latest"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+            " as is_latest from events) e on e.user_id = o.customer_id"
+        ),
+        "unknown",
+        ["unknown"],
+    ),
     # no equality at all
-    ("select o.order_id, r.day, r.currency from orders o join daily_rates r on r.day < o.created_at",
-     "(currency, day, order_id)", ["many_to_many"]),
+    (
+        "select o.order_id, r.day, r.currency from orders o join daily_rates r on r.day < o.created_at",
+        "(currency, day, order_id)",
+        ["many_to_many"],
+    ),
     # multi-way chains
-    ("select i.order_id, i.line_no, p.sku, c.name from order_items i join orders o on o.order_id = i.order_id "
-     "join customers c on c.customer_id = o.customer_id join products p on p.product_id = i.product_id",
-     "(line_no, order_id)", ["many_to_one", "many_to_one", "many_to_one"]),
-    ("select c.customer_id, i.order_id, i.line_no from customers c join orders o on o.customer_id = c.customer_id "
-     "join order_items i on i.order_id = o.order_id", "(line_no, order_id)", ["one_to_many", "one_to_many"]),
+    (
+        (
+            "select i.order_id, i.line_no, p.sku, c.name from order_items i join orders o on o.order_id = i.order_id "
+            "join customers c on c.customer_id = o.customer_id join products p on p.product_id = i.product_id"
+        ),
+        "(line_no, order_id)",
+        ["many_to_one", "many_to_one", "many_to_one"],
+    ),
+    (
+        (
+            "select c.customer_id, i.order_id, i.line_no from customers c join orders o on o.customer_id = c.customer_id "
+            "join order_items i on i.order_id = o.order_id"
+        ),
+        "(line_no, order_id)",
+        ["one_to_many", "one_to_many"],
+    ),
 ]
 
 UNKNOWN = [
     # neither side has a known grain
     ("select a.x from foo a join bar b on a.id = b.id", "unknown", ["unknown"]),
     # left grain unknown, lookup side unique: still safe
-    ("select e.event_id, c.name from events e join customers c on e.user_id = c.customer_id", "unknown", ["many_to_one"]),
+    (
+        "select e.event_id, c.name from events e join customers c on e.user_id = c.customer_id",
+        "unknown",
+        ["many_to_one"],
+    ),
     # left grain unknown, right side provably not unique on the join key: rows multiply
     ("select e.event_id from events e join order_items i on e.user_id = i.order_id", "unknown", ["one_to_many"]),
     # right grain unknown
@@ -81,56 +165,130 @@ UNKNOWN = [
 ]
 
 OUTER = [
-    ("select o.*, c.name from orders o left join customers c on c.customer_id = o.customer_id", "(order_id)", ["many_to_one"]),
-    ("select o.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id",
-     "(line_no, order_id)", ["one_to_many"]),
+    (
+        "select o.*, c.name from orders o left join customers c on c.customer_id = o.customer_id",
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        "select o.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id",
+        "(line_no, order_id)",
+        ["one_to_many"],
+    ),
     # only right-side columns: unmatched orders all show (NULL, NULL), so the key is lax
-    ("select i.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id",
-     "(line_no, order_id)?", ["one_to_many"]),
+    (
+        "select i.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id",
+        "(line_no, order_id)?",
+        ["one_to_many"],
+    ),
     # ...unless NULLs are filtered out again
-    ("select i.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id "
-     "where i.order_id is not null and i.line_no is not null", "(line_no, order_id)", ["one_to_many"]),
+    (
+        (
+            "select i.order_id, i.line_no from orders o left join order_items i on i.order_id = o.order_id "
+            "where i.order_id is not null and i.line_no is not null"
+        ),
+        "(line_no, order_id)",
+        ["one_to_many"],
+    ),
     # the right side's key is nullable after a LEFT JOIN
-    ("select c.customer_id, t.n from (select customer_id, count(*) n from orders group by 1) t "
-     "left join customers c on c.customer_id = t.customer_id", "(customer_id)?", ["one_to_one"]),
+    (
+        (
+            "select c.customer_id, t.n from (select customer_id, count(*) n from orders group by 1) t "
+            "left join customers c on c.customer_id = t.customer_id"
+        ),
+        "(customer_id)?",
+        ["one_to_one"],
+    ),
     # RIGHT JOIN is read from its preserved side
-    ("select o.order_id, c.name from customers c right join orders o on o.customer_id = c.customer_id",
-     "(order_id)", ["many_to_one"]),
-    ("select o.order_id, i.line_no from order_items i right join orders o on o.order_id = i.order_id",
-     "(line_no, order_id)", ["one_to_many"]),
+    (
+        "select o.order_id, c.name from customers c right join orders o on o.customer_id = c.customer_id",
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        "select o.order_id, i.line_no from order_items i right join orders o on o.order_id = i.order_id",
+        "(line_no, order_id)",
+        ["one_to_many"],
+    ),
     # FULL JOIN of two relations keyed on the join column: the merged column is the key
-    ("select coalesce(a.customer_id, b.customer_id) as customer_id, a.n, b.m from "
-     "(select customer_id, count(*) n from orders group by 1) a full join "
-     "(select customer_id, count(*) m from orders group by 1) b on a.customer_id = b.customer_id",
-     "(customer_id)?", ["one_to_one"]),
-    ("select customer_id, a.n, c.name from (select customer_id, count(*) n from orders where customer_id is not null group by 1) a "
-     "full join customers c using (customer_id)", "(customer_id)", ["one_to_one"]),
-    ("select a.customer_id as a_id, c.customer_id as c_id from (select customer_id, count(*) n from orders group by 1) a "
-     "full join customers c on a.customer_id = c.customer_id", "(a_id, c_id) | (a_id)? | (c_id)?", ["one_to_one"]),
+    (
+        (
+            "select coalesce(a.customer_id, b.customer_id) as customer_id, a.n, b.m from "
+            "(select customer_id, count(*) n from orders group by 1) a full join "
+            "(select customer_id, count(*) m from orders group by 1) b on a.customer_id = b.customer_id"
+        ),
+        "(customer_id)?",
+        ["one_to_one"],
+    ),
+    (
+        (
+            "select customer_id, a.n, c.name from (select customer_id, count(*) n from orders where customer_id is not null group by 1) a "
+            "full join customers c using (customer_id)"
+        ),
+        "(customer_id)",
+        ["one_to_one"],
+    ),
+    (
+        (
+            "select a.customer_id as a_id, c.customer_id as c_id from (select customer_id, count(*) n from orders group by 1) a "
+            "full join customers c on a.customer_id = c.customer_id"
+        ),
+        "(a_id, c_id) | (a_id)? | (c_id)?",
+        ["one_to_one"],
+    ),
     # a predicate on the preserved side inside ON does not filter rows
-    ("select o.order_id, c.name from orders o left join customers c on c.customer_id = o.customer_id and o.status = 'x'",
-     "(order_id)", ["many_to_one"]),
+    (
+        "select o.order_id, c.name from orders o left join customers c on c.customer_id = o.customer_id and o.status = 'x'",
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # a predicate on the nullable side inside ON can make it unique
-    ("select o.order_id, i.qty from orders o left join order_items i on i.order_id = o.order_id and i.line_no = 1",
-     "(order_id)", ["one_to_one"]),
+    (
+        "select o.order_id, i.qty from orders o left join order_items i on i.order_id = o.order_id and i.line_no = 1",
+        "(order_id)",
+        ["one_to_one"],
+    ),
 ]
 
 SPECIAL = [
     # anti-join idiom: LEFT JOIN ... WHERE right key IS NULL never multiplies rows
-    ("select o.order_id from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null",
-     "(order_id)", ["anti"]),
-    ("select o.order_id from orders o left join order_items i on i.order_id = o.order_id where i.line_no is null",
-     "(order_id)", ["anti"]),
+    (
+        "select o.order_id from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null",
+        "(order_id)",
+        ["anti"],
+    ),
+    (
+        "select o.order_id from orders o left join order_items i on i.order_id = o.order_id where i.line_no is null",
+        "(order_id)",
+        ["anti"],
+    ),
     # IS NULL on a nullable non-key column proves nothing about matching
-    ("select o.order_id, p.payment_id from orders o left join payments p on p.order_id = o.order_id where p.method is null",
-     "(order_id, payment_id) | (payment_id)?", ["one_to_many"]),
-    ("select o.* from orders o where not exists (select 1 from payments p where p.order_id = o.order_id)", "(order_id)", []),
+    (
+        "select o.order_id, p.payment_id from orders o left join payments p on p.order_id = o.order_id where p.method is null",
+        "(order_id, payment_id) | (payment_id)?",
+        ["one_to_many"],
+    ),
+    (
+        "select o.* from orders o where not exists (select 1 from payments p where p.order_id = o.order_id)",
+        "(order_id)",
+        [],
+    ),
     ("select o.* from orders o where o.customer_id in (select customer_id from customers)", "(order_id)", []),
     # as-of / SCD2 lookup: unique only if validity ranges do not overlap
-    ("select o.order_id, u.plan from orders o left join users_scd u on u.user_id = o.customer_id "
-     "and o.created_at >= u.valid_from and o.created_at < u.valid_to", "unknown", ["range"]),
+    (
+        (
+            "select o.order_id, u.plan from orders o left join users_scd u on u.user_id = o.customer_id "
+            "and o.created_at >= u.valid_from and o.created_at < u.valid_to"
+        ),
+        "unknown",
+        ["range"],
+    ),
     # lateral flatten: the element index/path extends the key
-    ("select o.order_id, f.index, f.value from orders o, lateral flatten(input => o.status) f", "(index, order_id)?", ["explode"]),
+    (
+        "select o.order_id, f.index, f.value from orders o, lateral flatten(input => o.status) f",
+        "(index, order_id)?",
+        ["explode"],
+    ),
     ("select o.order_id, f.path from orders o, lateral flatten(input => o.status) f", "(order_id, path)", ["explode"]),
 ]
 
@@ -160,23 +318,28 @@ def test_join(g, sql, grain, cards):
 def test_join_flags(g):
     a = g("select * from orders o join payments p on p.order_id = o.order_id")
     (j,) = a.joins
-    assert j.fans_out and j.severity == "warning"
-    assert j.left_unique is True and j.right_unique is False
+    assert j.fans_out
+    assert j.severity == "warning"
+    assert j.left_unique is True
+    assert j.right_unique is False
     assert j.on == [("o.order_id", "p.order_id")]
-    assert "p" in j.message and "not unique" in j.message
+    assert "p" in j.message
+    assert "not unique" in j.message
 
 
 def test_many_to_one_is_not_flagged(g):
     a = g("select * from orders o join customers c on c.customer_id = o.customer_id")
     (j,) = a.joins
-    assert not j.fans_out and j.severity == "info"
+    assert not j.fans_out
+    assert j.severity == "info"
     assert j.right_unique is True
 
 
 def test_unknown_join_names_the_side_without_grain(g):
     a = g("select * from orders o join events e on o.customer_id = e.user_id")
     (j,) = a.joins
-    assert j.cardinality == "unknown" and j.severity == "warning"
+    assert j.cardinality == "unknown"
+    assert j.severity == "warning"
     assert "e" in j.message
 
 
@@ -190,40 +353,89 @@ def test_fanout_then_aggregate_of_the_many_side_is_fine(g):
 
 DOUBLE = [
     # a measure of the "one" side summed after the fan-out
-    ("select o.customer_id, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", ["o"]),
+    (
+        "select o.customer_id, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        ["o"],
+    ),
     ("select sum(o.amount) from orders o left join payments p on p.order_id = o.order_id", ["o"]),
     ("select avg(o.amount) from orders o join order_items i on i.order_id = o.order_id", ["o"]),
     ("select sum(o.amount) + sum(i.qty) from orders o join order_items i on i.order_id = o.order_id", ["o"]),
     # chained fan-outs double count the middle table too
-    ("select c.customer_id, sum(o.amount), sum(p.amount) from customers c join orders o on o.customer_id = c.customer_id "
-     "join payments p on p.order_id = o.order_id group by 1", ["o"]),
+    (
+        (
+            "select c.customer_id, sum(o.amount), sum(p.amount) from customers c join orders o on o.customer_id = c.customer_id "
+            "join payments p on p.order_id = o.order_id group by 1"
+        ),
+        ["o"],
+    ),
     # two independent fan-outs from the same parent multiply each other
-    ("select o.order_id, sum(i.qty), sum(p.amount) from orders o join order_items i on i.order_id = o.order_id "
-     "join payments p on p.order_id = o.order_id group by 1", ["i", "p"]),
+    (
+        (
+            "select o.order_id, sum(i.qty), sum(p.amount) from orders o join order_items i on i.order_id = o.order_id "
+            "join payments p on p.order_id = o.order_id group by 1"
+        ),
+        ["i", "p"],
+    ),
     # the lookup side of a many-to-one join is repeated once per fact row
     ("select sum(c.customer_id) from orders o join customers c on c.customer_id = o.customer_id", ["c"]),
-    ("select o.order_id from orders o join order_items i on i.order_id = o.order_id group by 1 having sum(o.amount) > 10", ["o"]),
+    (
+        "select o.order_id from orders o join order_items i on i.order_id = o.order_id group by 1 having sum(o.amount) > 10",
+        ["o"],
+    ),
     # counting the rows of the repeated side counts the copies too
-    ("select o.customer_id, count(o.order_id) from orders o join order_items i on i.order_id = o.order_id group by 1", ["o"]),
-    ("select o.customer_id, count_if(o.amount > 5) from orders o join order_items i on i.order_id = o.order_id group by 1", ["o"]),
-    ("select o.customer_id, count(case when o.status = 'paid' then o.order_id end) from orders o "
-     "join order_items i on i.order_id = o.order_id group by 1", ["o"]),
+    (
+        "select o.customer_id, count(o.order_id) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        ["o"],
+    ),
+    (
+        "select o.customer_id, count_if(o.amount > 5) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        ["o"],
+    ),
+    (
+        (
+            "select o.customer_id, count(case when o.status = 'paid' then o.order_id end) from orders o "
+            "join order_items i on i.order_id = o.order_id group by 1"
+        ),
+        ["o"],
+    ),
     # COUNT(*) counts the joined rows, which is what it says; DISTINCT does not care
-    ("select o.customer_id, count(*), count(1), count(distinct o.order_id) from orders o "
-     "join order_items i on i.order_id = o.order_id group by 1", []),
-    ("select o.customer_id, count(i.line_no) from orders o join order_items i on i.order_id = o.order_id group by 1", []),
+    (
+        (
+            "select o.customer_id, count(*), count(1), count(distinct o.order_id) from orders o "
+            "join order_items i on i.order_id = o.order_id group by 1"
+        ),
+        [],
+    ),
+    (
+        "select o.customer_id, count(i.line_no) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        [],
+    ),
     # not double counting
     ("select sum(i.qty) from orders o join order_items i on i.order_id = o.order_id", []),
     ("select sum(o.amount) from orders o join customers c on c.customer_id = o.customer_id", []),
-    ("select sum(distinct o.amount), max(o.amount), min(o.amount), count(distinct o.order_id) from orders o "
-     "join order_items i on i.order_id = o.order_id", []),
+    (
+        (
+            "select sum(distinct o.amount), max(o.amount), min(o.amount), count(distinct o.order_id) from orders o "
+            "join order_items i on i.order_id = o.order_id"
+        ),
+        [],
+    ),
     ("select sum(o.amount) from orders o join order_items i on i.order_id = o.order_id and i.line_no = 1", []),
     ("select sum(o.amount) from orders o join order_items i on i.order_id = o.order_id where i.line_no = 1", []),
     ("select sum(o.amount * i.qty) from orders o join order_items i on i.order_id = o.order_id", []),
-    ("select sum(o.amount) from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null", []),
-    ("select sum(o.amount) over (partition by o.customer_id) from orders o join order_items i on i.order_id = o.order_id", []),
+    (
+        "select sum(o.amount) from orders o left join payments p on p.order_id = o.order_id where p.payment_id is null",
+        [],
+    ),
+    (
+        "select sum(o.amount) over (partition by o.customer_id) from orders o join order_items i on i.order_id = o.order_id",
+        [],
+    ),
     # grouping by the other side's key: each order appears once per group (date-spine pattern)
-    ("select r.day, r.currency, sum(o.amount) from orders o join daily_rates r on r.day >= o.created_at group by 1, 2", []),
+    (
+        "select r.day, r.currency, sum(o.amount) from orders o join daily_rates r on r.day >= o.created_at group by 1, 2",
+        [],
+    ),
     ("select i.line_no, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", []),
     ("select r.day, sum(o.amount) from orders o join daily_rates r on r.day >= o.created_at group by 1", ["o"]),
     # the fanned-out side has no known grain: nothing can be claimed
@@ -253,7 +465,8 @@ def test_double_counting_message(g):
 def test_join_tables_recorded(g):
     a = g("with o as (select * from orders) select * from o join customers c on c.customer_id = o.customer_id")
     (j,) = a.joins
-    assert j.left_tables == ["orders"] and j.right_tables == ["customers"]
+    assert j.left_tables == ["orders"]
+    assert j.right_tables == ["customers"]
 
 
 def test_join_position_points_at_join_keyword(g):
@@ -294,8 +507,10 @@ def test_a_key_kept_by_an_outer_join_records_what_made_the_other_side_unique(g):
 
 
 def test_an_assumption_behind_the_other_sides_uniqueness_is_not_lost(g):
-    sql = ("select o.order_id from orders o left join "
-           "(select md5(cast(customer_id as varchar)) as k from customers) c on c.k = o.status")
+    sql = (
+        "select o.order_id from orders o left join "
+        "(select md5(cast(customer_id as varchar)) as k from customers) c on c.k = o.status"
+    )
     a = g(sql)
     assert a.grain == "(order_id)"
     assert "assume:hash" in _basis(a)
@@ -308,106 +523,216 @@ def test_an_assumption_behind_the_other_sides_uniqueness_is_not_lost(g):
 # LEAD-built validity ranges: [d, LEAD(d) OVER (PARTITION BY p ORDER BY d)) do not overlap
 LEAD_RANGES = [
     # [valid_from, LEAD(valid_from)) ranges of one user do not overlap: at most one match per order
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
-     "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "(order_id)", ["many_to_one"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o join "
-     "s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "(order_id)", ["many_to_one"]),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+            "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o join "
+            "s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # operands swapped, >= / > spelling, strict lower bound
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
-     "join s on s.user_id = o.customer_id and o.created_at >= s.valid_from and s.nxt > o.created_at",
-     "(order_id)", ["many_to_one"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
-     "join s on s.user_id = o.customer_id and s.valid_from < o.created_at and o.created_at < s.nxt",
-     "(order_id)", ["many_to_one"]),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+            "join s on s.user_id = o.customer_id and o.created_at >= s.valid_from and s.nxt > o.created_at"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+            "join s on s.user_id = o.customer_id and s.valid_from < o.created_at and o.created_at < s.nxt"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # no default: the last range ends in NULL, and `OR nxt IS NULL` makes it open-ended
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
-     "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.nxt is null)",
-     "(order_id)", ["many_to_one"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o join s on s.user_id = "
-     "o.customer_id and o.created_at >= s.valid_from and (s.nxt is null or s.nxt > o.created_at)",
-     "(order_id)", ["many_to_one"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
-     "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "(order_id)", ["many_to_one"]),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+            "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.nxt is null)"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o join s on s.user_id = "
+            "o.customer_id and o.created_at >= s.valid_from and (s.nxt is null or s.nxt > o.created_at)"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+            "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # the partition is pinned by the equality; the ranges come from a GROUP BY (Spellbook's bpt_prices)
-    ("with b as (select customer_id, created_at, sum(amount) as amt from orders group by 1, 2), p as "
-     "(select customer_id, created_at, amt, lead(created_at, 1, date '2100-01-01') over (partition by "
-     "customer_id order by created_at) as next_change from b) select i.order_id, i.line_no, p.amt from "
-     "order_items i join orders o on o.order_id = i.order_id left join p on p.customer_id = o.customer_id "
-     "and p.created_at <= o.created_at and o.created_at < p.next_change",
-     "(line_no, order_id)", ["many_to_one", "many_to_one"]),
+    (
+        (
+            "with b as (select customer_id, created_at, sum(amount) as amt from orders group by 1, 2), p as "
+            "(select customer_id, created_at, amt, lead(created_at, 1, date '2100-01-01') over (partition by "
+            "customer_id order by created_at) as next_change from b) select i.order_id, i.line_no, p.amt from "
+            "order_items i join orders o on o.order_id = i.order_id left join p on p.customer_id = o.customer_id "
+            "and p.created_at <= o.created_at and o.created_at < p.next_change"
+        ),
+        "(line_no, order_id)",
+        ["many_to_one", "many_to_one"],
+    ),
     # a closed upper bound: the boundary day lies in two ranges
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
-     "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at <= s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
-     "join s on s.user_id = o.customer_id and o.created_at between s.valid_from and s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
-     "= o.customer_id and s.valid_from <= o.created_at and (o.created_at <= s.nxt or s.nxt is null)",
-     "unknown", ["range"]),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+            "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at <= s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+            "join s on s.user_id = o.customer_id and o.created_at between s.valid_from and s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+            "= o.customer_id and s.valid_from <= o.created_at and (o.created_at <= s.nxt or s.nxt is null)"
+        ),
+        "unknown",
+        ["range"],
+    ),
     # an offset other than 1, a descending order, other partition or order columns: not consecutive ranges
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 2) over (partition by user_id order "
-     "by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
-     "s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from desc) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
-     "s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by plan order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
-     "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_to) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id = "
-     "o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_to) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
-     "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "unknown", ["range"]),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 2) over (partition by user_id order "
+            "by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
+            "s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from desc) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
+            "s.user_id = o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by plan order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+            "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_to) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id = "
+            "o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_to) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+            "= o.customer_id and s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
     # the partition column is not pinned, or the two bounds test different values
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
-     "s.valid_from <= o.created_at and o.created_at < s.nxt",
-     "unknown", ["many_to_many"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
-     "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
-     "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and current_date < s.nxt",
-     "unknown", ["range"]),
-    ("with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
-     "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
-     "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.valid_from is null)",
-     "unknown", ["range"]),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on "
+            "s.valid_from <= o.created_at and o.created_at < s.nxt"
+        ),
+        "unknown",
+        ["many_to_many"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from, 1, date '2100-01-01') over (partition "
+            "by user_id order by valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left "
+            "join s on s.user_id = o.customer_id and s.valid_from <= o.created_at and current_date < s.nxt"
+        ),
+        "unknown",
+        ["range"],
+    ),
+    (
+        (
+            "with s as (select user_id, valid_from, plan, lead(valid_from) over (partition by user_id order by "
+            "valid_from) as nxt from users_scd) select o.order_id, s.plan from orders o left join s on s.user_id "
+            "= o.customer_id and s.valid_from <= o.created_at and (o.created_at < s.nxt or s.valid_from is null)"
+        ),
+        "unknown",
+        ["range"],
+    ),
     # (partition, order) need not be a key: tied rows get empty ranges [ts, ts), all but the last
-    ("with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts) as nxt from "
-     "events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
-     "<= o.created_at and o.created_at < s.nxt",
-     "(order_id)", ["many_to_one"]),
-    ("with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts nulls last) as nxt "
-     "from events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
-     "<= o.created_at and (o.created_at < s.nxt or s.nxt is null)",
-     "(order_id)", ["many_to_one"]),
+    (
+        (
+            "with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts) as nxt from "
+            "events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
+            "<= o.created_at and o.created_at < s.nxt"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
+    (
+        (
+            "with s as (select user_id, ts, type, lead(ts) over (partition by user_id order by ts nulls last) as nxt "
+            "from events) select o.order_id, s.type from orders o left join s on s.user_id = o.customer_id and s.ts "
+            "<= o.created_at and (o.created_at < s.nxt or s.nxt is null)"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
     # Spellbook's erc4626_prices: grouped by (day, token, decimals), so (token, day) is not a key
-    ("with p as (select date_trunc('day', created_at) as day, customer_id as token, status as decimals, "
-     "max(amount) as price, lead(date_trunc('day', created_at), 1, current_date + interval '1' day) "
-     "over (partition by customer_id order by date_trunc('day', created_at)) as next_change from orders "
-     "group by 1, 2, 3) select o.order_id, p.price from orders o left join p on p.day <= o.created_at "
-     "and o.created_at < p.next_change and p.token = o.customer_id",
-     "(order_id)", ["many_to_one"]),
+    (
+        (
+            "with p as (select date_trunc('day', created_at) as day, customer_id as token, status as decimals, "
+            "max(amount) as price, lead(date_trunc('day', created_at), 1, current_date + interval '1' day) "
+            "over (partition by customer_id order by date_trunc('day', created_at)) as next_change from orders "
+            "group by 1, 2, 3) select o.order_id, p.price from orders o left join p on p.day <= o.created_at "
+            "and o.created_at < p.next_change and p.token = o.customer_id"
+        ),
+        "(order_id)",
+        ["many_to_one"],
+    ),
 ]
 
 
@@ -419,7 +744,8 @@ def test_lead_validity_range_join(g, sql, grain, cards):
 def test_lead_validity_range_is_in_the_proof_and_the_message(g):
     a = g(LEAD_RANGES[0][0], "snowflake")
     (j,) = a.joins
-    assert j.right_unique is True and j.severity == "info"
+    assert j.right_unique is True
+    assert j.severity == "info"
     assert "LEAD validity ranges [s.valid_from, s.nxt) per (s.user_id) do not overlap" in j.message
     (k,) = a.rel.keys
     assert {"LEAD validity range", "declared:users_scd"} <= set(k.basis)
@@ -447,21 +773,42 @@ def test_lead_validity_range_is_lost_when_rows_are_repeated(g):
 
 ABSORBED = [
     # the point of the join: the many side is summed per row of the one side
-    ("select o.order_id, sum(i.qty) q, count(*) n, max(o.amount) m from orders o join order_items i on i.order_id = o.order_id "
-     "group by 1", True),
+    (
+        (
+            "select o.order_id, sum(i.qty) q, count(*) n, max(o.amount) m from orders o join order_items i on i.order_id = o.order_id "
+            "group by 1"
+        ),
+        True,
+    ),
     ("select o.customer_id, sum(i.qty) from orders o join order_items i on i.order_id = o.order_id group by 1", True),
-    ("select o.customer_id, i.product_id, max(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1, 2",
-     True),
+    (
+        "select o.customer_id, i.product_id, max(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1, 2",
+        True,
+    ),
     ("select distinct o.customer_id from orders o join order_items i on i.order_id = o.order_id", False),  # no GROUP BY
     # an additive aggregate reads the repeated side: a warning, with or without a GL05
-    ("select o.customer_id, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
-    ("select o.customer_id, sum(o.amount * i.qty) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
+    (
+        "select o.customer_id, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        False,
+    ),
+    (
+        "select o.customer_id, sum(o.amount * i.qty) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        False,
+    ),
     ("select i.line_no, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
-    ("select o.customer_id, count(o.order_id) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
+    (
+        "select o.customer_id, count(o.order_id) from orders o join order_items i on i.order_id = o.order_id group by 1",
+        False,
+    ),
     # no aggregation in this SELECT: the repeated rows are the result
     ("select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id", False),
-    ("with j as (select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id) "
-     "select order_id, max(qty) from j group by 1", False),
+    (
+        (
+            "with j as (select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id) "
+            "select order_id, max(qty) from j group by 1"
+        ),
+        False,
+    ),
 ]
 
 
@@ -471,5 +818,6 @@ def test_fan_out_absorbed_by_group_by(g, sql, absorbed):
     (j,) = a.joins
     assert j.cardinality == "one_to_many"
     assert j.absorbed is absorbed
-    assert j.fans_out is not absorbed and j.severity == ("info" if absorbed else "warning")
+    assert j.fans_out is not absorbed
+    assert j.severity == ("info" if absorbed else "warning")
     assert ("absorbed by this SELECT's GROUP BY" in j.message) is absorbed

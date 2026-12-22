@@ -41,13 +41,13 @@ GRAINS = [
     ("select o.order_id, p.payment_id from (orders o join payments p on p.order_id = o.order_id)", None, "(payment_id)"),
     ("select o.order_id from (orders o join payments p on p.order_id = o.order_id)", None, "unknown"),
     ("select o.order_id from ((orders o join customers c on c.customer_id = o.customer_id))", None, "(order_id)"),
-    ("select o.order_id, p.payment_id from (orders o join payments p on p.order_id = o.order_id) "
-     "join customers c on c.customer_id = o.customer_id", None, "(payment_id)"),
+    (("select o.order_id, p.payment_id from (orders o join payments p on p.order_id = o.order_id) "
+     "join customers c on c.customer_id = o.customer_id"), None, "(payment_id)"),
     # the right side is itself a join: visible, but nothing is claimed
-    ("select o.order_id, p.payment_id from orders o join (payments p join order_items i on i.order_id = p.order_id) "
-     "on o.order_id = p.order_id", None, "unknown"),
-    ("select o.order_id from orders o left join (payments p join customers c on c.customer_id = p.amount) "
-     "on o.order_id = p.order_id", None, "unknown"),
+    (("select o.order_id, p.payment_id from orders o join (payments p join order_items i on i.order_id = p.order_id) "
+     "on o.order_id = p.order_id"), None, "unknown"),
+    (("select o.order_id from orders o left join (payments p join customers c on c.customer_id = p.amount) "
+     "on o.order_id = p.order_id"), None, "unknown"),
 ]  # fmt: skip
 
 
@@ -78,15 +78,20 @@ def test_subtotals_drop_not_null_dependencies_and_constants(g):
 
 
 def test_from_item_joins_are_classified(g):
-    assert g.cards("from orders o join payments p on p.order_id = o.order_id select o.order_id", "duckdb") == ["one_to_many"]
+    assert g.cards("from orders o join payments p on p.order_id = o.order_id select o.order_id", "duckdb") == [
+        "one_to_many"
+    ]
     assert g.cards("select 1 from (orders o join customers c on c.customer_id = o.customer_id) "
                    "join payments p on p.order_id = o.order_id") == ["many_to_one", "one_to_many"]  # fmt: skip
 
 
 def test_nested_join_is_reported_as_unknown_with_all_its_tables(g):
-    a = g("select * from orders o join (payments p join order_items i on i.order_id = p.order_id) on o.order_id = p.order_id")
+    a = g(
+        "select * from orders o join (payments p join order_items i on i.order_id = p.order_id) on o.order_id = p.order_id"
+    )
     (j,) = a.joins
-    assert j.cardinality == "unknown" and j.severity == "warning"
+    assert j.cardinality == "unknown"
+    assert j.severity == "warning"
     assert j.right == "p, i"
     assert j.right_tables == ["order_items", "payments"]
     assert "parenthesised join" in j.message
@@ -148,4 +153,5 @@ def test_knowing_more_never_proves_less(g):
         for k in blind.analyze(sql).rel.keys:
             if "*" not in k.cols:
                 status = full.rel.key_status(k.cols)
-                assert status is not None and (status[0] == "strict" or not k.strict), sql
+                assert status is not None, sql
+                assert status[0] == "strict" or not k.strict, sql

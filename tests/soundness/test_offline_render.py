@@ -15,9 +15,8 @@ import duckdb
 import pytest
 
 from grainlint.dbt import analyze_manifest
-
-from ..dbt.mini import Mini
-from ..support.oracle import check_relation
+from tests.dbt.mini import Mini
+from tests.support.oracle import check_relation
 
 FILL = """{% macro fill_staging_columns(source_columns, staging_columns) %}
 {%- set source_column_names = source_columns|map(attribute='name')|map('lower')|list -%}
@@ -53,12 +52,12 @@ def staging(package: str, present: tuple[str, ...]) -> tuple[Mini, dict[str, str
     m.macro("fill_staging_columns", FILL, package=package)
     m.macro("union_connections", UNION_CONNECTIONS, package=package)
     m.macro("get_charge_columns", COLUMNS)
-    m.model("stg_charge_tmp", "{{ %s.union_connections('x', 'stripe', 'charge') }}" % package, compiled=False)
-    m.model("stg_charge", """with base as (select * from {{ ref('stg_charge_tmp') }}),
-        fields as (select {{ %s.fill_staging_columns(adapter.get_columns_in_relation(ref('stg_charge_tmp')),
-                                                    get_charge_columns()) }} from base)
+    m.model("stg_charge_tmp", f"{{{{ {package}.union_connections('x', 'stripe', 'charge') }}}}", compiled=False)
+    m.model("stg_charge", f"""with base as (select * from {{{{ ref('stg_charge_tmp') }}}}),
+        fields as (select {{{{ {package}.fill_staging_columns(adapter.get_columns_in_relation(ref('stg_charge_tmp')),
+                                                    get_charge_columns()) }}}} from base)
         select *, row_number() over (partition by customer_id order by amount desc, charge_id) = 1 as is_biggest
-        from fields""" % package, deps=["stg_charge_tmp"], compiled=False)  # fmt: skip
+        from fields""", deps=["stg_charge_tmp"], compiled=False)  # fmt: skip
     m.model("refunds", "select refund_id, charge_id, amount from {{ source('stripe', 'refund') }}", compiled=False)
     m.model("joined", "select r.refund_id, c.charge_id, c.customer_id, c.status from {{ ref('refunds') }} r "
                       "join {{ ref('stg_charge') }} c on c.charge_id = r.charge_id",
@@ -85,7 +84,11 @@ def values() -> tuple[Mini, dict[str, str]]:
     """Values fetched from the database at compile time and pasted into the SQL."""
     m = Mini()
     m.source("stripe", "charge")
-    m.model("recent", MAX_D + "select id, amount from {{ source('stripe', 'charge') }} where amount >= {{ d }}", compiled=False)
+    m.model(
+        "recent",
+        MAX_D + "select id, amount from {{ source('stripe', 'charge') }} where amount >= {{ d }}",
+        compiled=False,
+    )
     m.model("exact", MAX_D + "select id, amount, status from {{ source('stripe', 'charge') }} "
                              "where amount = {{ d }} group by id, amount, status", compiled=False)  # fmt: skip
     m.model("tagged", MAX_D + "select id, '{{ d }}' as tag from {{ ref('exact') }} union all "
@@ -98,8 +101,8 @@ def values() -> tuple[Mini, dict[str, str]]:
     truth = {
         "recent": f"select id, amount from {src} where amount >= 7",
         "exact": f"select id, amount, status from {src} where amount = 7 group by id, amount, status",
-        "tagged": "select id, '7' as tag from \"db\".\"main\".\"exact\" union all select id, '7' as tag from \"db\".\"main\".\"exact\"",
-        "half_tagged": "select id, '7' as tag from \"db\".\"main\".\"exact\" union all select id, '7' as tag from \"db\".\"main\".\"exact\"",
+        "tagged": 'select id, \'7\' as tag from "db"."main"."exact" union all select id, \'7\' as tag from "db"."main"."exact"',
+        "half_tagged": 'select id, \'7\' as tag from "db"."main"."exact" union all select id, \'7\' as tag from "db"."main"."exact"',
         "joined": 'select e.id, r.amount from "db"."main"."exact" e join "db"."main"."recent" r on r.amount = e.amount and r.amount = 7',
     }
     return m, truth
@@ -125,7 +128,10 @@ def database(seed: int) -> duckdb.DuckDBPyConnection:
         return None if rng.random() < 0.1 else rng.randint(1, hi)
 
     for _ in range(rng.randint(8, 40)):
-        con.execute("insert into raw.stripe.charge values (?, ?, ?, ?)", [val(12), val(4), rng.choice([5, 6, 7, 7]), rng.choice(["a", "b", None])])
+        con.execute(
+            "insert into raw.stripe.charge values (?, ?, ?, ?)",
+            [val(12), val(4), rng.choice([5, 6, 7, 7]), rng.choice(["a", "b", None])],
+        )
     for _ in range(rng.randint(8, 40)):
         con.execute("insert into raw.stripe.refund values (?, ?, ?)", [val(30), val(12), val(9)])
     return con
@@ -148,8 +154,12 @@ def test_facts_from_an_offline_render_hold_on_what_dbt_compiles(scenario):
             table = f'"db"."main"."{node.name}"'
             con.execute(f"create table {table} as {sql}")
             violations = check_relation(con, table, res.inferred)
-            assert not violations, f"{scenario} / {node.name} (seed {seed})\ngrain: {res.inferred.describe()}\n" + "\n".join(map(str, violations))
+            assert not violations, (
+                f"{scenario} / {node.name} (seed {seed})\ngrain: {res.inferred.describe()}\n"
+                + "\n".join(map(str, violations))
+            )
             checked += 1
             keyed += bool(res.inferred.keys)
         con.close()
-    assert checked and keyed, "the scenario should prove something, or it checks nothing"
+    assert checked, "the scenario should prove something, or it checks nothing"
+    assert keyed, "the scenario should prove something, or it checks nothing"

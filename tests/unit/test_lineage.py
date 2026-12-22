@@ -24,7 +24,7 @@ def project():
     m.model("items", 'select order_id, line_no, qty from "db"."main"."raw_items"', deps=["raw_items"])
     m.model(
         "order_totals",
-        'select o.order_id, sum(o.amount) as amount, sum(i.qty) as qty\n'
+        "select o.order_id, sum(o.amount) as amount, sum(i.qty) as qty\n"
         'from "db"."main"."orders" o\n'
         'join "db"."main"."items" i on i.order_id = o.order_id\n'
         'left join "db"."main"."raw_notes" n on n.order_id = o.order_id\n'
@@ -44,9 +44,12 @@ def edges(g):
 def test_graph_has_grain_on_every_node_and_cardinality_on_every_edge():
     g = project_lineage(project())
     nodes = {n["name"]: n for n in g["nodes"]}
-    assert nodes["orders"]["grain"] == "(order_id)" and nodes["orders"]["origin"] == "inferred"
-    assert nodes["raw_orders"]["grain"] == "(id)" and nodes["raw_orders"]["origin"] == "tested"
-    assert nodes["raw_notes"]["grain"] == "unknown" and nodes["raw_notes"]["origin"] == "unknown"
+    assert nodes["orders"]["grain"] == "(order_id)"
+    assert nodes["orders"]["origin"] == "inferred"
+    assert nodes["raw_orders"]["grain"] == "(id)"
+    assert nodes["raw_orders"]["origin"] == "tested"
+    assert nodes["raw_notes"]["grain"] == "unknown"
+    assert nodes["raw_notes"]["origin"] == "unknown"
     assert nodes["order_totals"]["grain"] == "(order_id)"
     assert nodes["orders"]["tests"] == {"proven": 1}
     e = edges(g)
@@ -70,27 +73,36 @@ def test_a_later_fan_out_is_not_charged_to_relations_already_joined():
 def test_node_flags_count_findings():
     g = project_lineage(project())
     n = {x["name"]: x for x in g["nodes"]}["order_totals"]
-    assert n["fanout"] == 1 and n["unknown"] == 1 and n["double"] == 1
+    assert n["fanout"] == 1
+    assert n["unknown"] == 1
+    assert n["double"] == 1
     assert "fanout" not in {x["name"]: x for x in g["nodes"]}["item_orders"]
 
 
 def test_edge_class_is_the_worst_cardinality():
     assert edge_class([]) == "from"
     assert edge_class([{"cardinality": "many_to_one"}, {"cardinality": "unknown"}]) == "unknown"
-    assert edge_class([{"cardinality": "unknown"}, {"cardinality": "one_to_many"}, {"cardinality": "one_to_one"}]) == "one_to_many"
+    assert (
+        edge_class([{"cardinality": "unknown"}, {"cardinality": "one_to_many"}, {"cardinality": "one_to_one"}])
+        == "one_to_many"
+    )
     assert edge_class([{"cardinality": "many_to_many"}, {"cardinality": "one_to_many"}]) == "many_to_many"
 
 
 def test_node_detail():
     pa = project()
     d = node_detail(pa.by_name("order_totals"))
-    assert d["grain"] == "(order_id)" and d["sql"].startswith("select o.order_id")
+    assert d["grain"] == "(order_id)"
+    assert d["sql"].startswith("select o.order_id")
     assert [j["cardinality"] for j in d["joins"]] == ["one_to_many", "unknown"]
-    assert [i["line"] for i in d["issues"]] == [1] and "double counts" in d["issues"][0]["message"]
-    assert d["declared"][0]["source"] == "meta.grain" and d["declared"][0]["verdict"] == "proven"
+    assert [i["line"] for i in d["issues"]] == [1]
+    assert "double counts" in d["issues"][0]["message"]
+    assert d["declared"][0]["source"] == "meta.grain"
+    assert d["declared"][0]["verdict"] == "proven"
     assert "model.p." not in d["joins"][0]["message"]  # messages name relations as written
     seed = node_detail(pa.by_name("raw_orders"))
-    assert "sql" not in seed and seed["keys"][0]["columns"] == ["id"]
+    assert "sql" not in seed
+    assert seed["keys"][0]["columns"] == ["id"]
     json.dumps(d)
 
 
@@ -106,20 +118,25 @@ def test_site_data_round_trip(tmp_path):
         entry = write_site_data(pa, str(out), title="Demo", focus="order_totals", shard_bytes=300, compress=compressed)
         ext = ".json.gz" if compressed else ".json"
         graph = read(out / f"graph{ext}", compressed)
-        assert entry["nodes"] == len(graph["nodes"]) == 7 and entry["compressed"] is compressed and entry["focus"] == "order_totals"
+        assert entry["nodes"] == len(graph["nodes"]) == 7
+        assert entry["compressed"] is compressed
+        assert entry["focus"] == "order_totals"
         assert entry["shards"] == graph["shards"] > 1  # small shards: several files
-        assert sorted(p.name for p in out.iterdir()) == sorted([f"graph{ext}", f"catalog{ext}"] + [f"detail-{i}{ext}" for i in range(entry["shards"])])
+        assert sorted(p.name for p in out.iterdir()) == sorted(
+            [f"graph{ext}", f"catalog{ext}"] + [f"detail-{i}{ext}" for i in range(entry["shards"])]
+        )
         seen = {}
         for i in range(entry["shards"]):
             for row in read(out / f"detail-{i}{ext}", compressed):
-                assert graph["nodes"][row["i"]]["s"] == i and graph["nodes"][row["i"]]["name"] == row["name"]
+                assert graph["nodes"][row["i"]]["s"] == i
+                assert graph["nodes"][row["i"]]["name"] == row["name"]
                 seen[row["i"]] = row
         assert sorted(seen) == list(range(7))
         # the catalog is aligned with the nodes and recreates their grains
         catalog = read(out / f"catalog{ext}", compressed)
         assert len(catalog) == 7
-        cat = Catalog.from_dict({name: spec for name, spec in catalog})
-        for (name, _), node in zip(catalog, graph["nodes"]):
+        cat = Catalog.from_dict(dict(catalog))
+        for (name, _), node in zip(catalog, graph["nodes"], strict=True):
             assert cat.lookup(name)[0].describe() == node["grain"]
 
 
@@ -131,4 +148,6 @@ def test_site_data_is_deterministic_and_replaces_old_files(tmp_path):
     write_site_data(pa, str(tmp_path), shard_bytes=300)
     second = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     assert "detail-99.json.gz" not in second
-    assert {k: v for k, v in first.items() if k != "graph.json.gz"} == {k: v for k, v in second.items() if k != "graph.json.gz"}
+    assert {k: v for k, v in first.items() if k != "graph.json.gz"} == {
+        k: v for k, v in second.items() if k != "graph.json.gz"
+    }

@@ -24,8 +24,7 @@ import duckdb
 import pytest
 
 from grainlint import Analyzer, Catalog
-
-from ..support.fuzz import Table, load, random_schema
+from tests.support.fuzz import Table, load, random_schema
 
 KINDS = ["join", "join", "left join", "right join", "full join"]
 
@@ -51,7 +50,9 @@ def refs(alias: str, t: Table) -> list[str]:
 def repeated(con, sql_from: str, by: list[str]) -> int:
     """How many groups of ``by`` (row identities of one side) occur more than once in the join."""
     cols = ", ".join(by)
-    return con.execute(f"select count(*) from (select {cols} {sql_from} group by {cols} having count(*) > 1)").fetchone()[0]
+    return con.execute(
+        f"select count(*) from (select {cols} {sql_from} group by {cols} having count(*) > 1)"
+    ).fetchone()[0]
 
 
 def check_seed(seed: int) -> dict:
@@ -67,6 +68,7 @@ def check_seed(seed: int) -> dict:
         c1 = condition(rng, refs("l", a), refs("r", b))
         chain = f"{a.name} as l {k1} {b.name} as r on {c1}"
         three = rng.random() < 0.5
+        c, c2 = None, ""
         if three:
             c = rng.choice(tables)
             k2 = rng.choice(KINDS)
@@ -89,7 +91,8 @@ def check_seed(seed: int) -> dict:
             # the side whose rows the join keeps, so for a RIGHT JOIN the roles swap.
             far_unique = j.left_unique if j.kind == "right" else j.right_unique
             if j.cardinality == "one_to_one":
-                assert j.right_unique is True and j.left_unique is True, where
+                assert j.right_unique is True, where
+                assert j.left_unique is True, where
             if j.cardinality == "many_to_one" and "single-row" not in j.message:
                 assert far_unique is True, where
                 assert j.severity == "info", where
@@ -101,7 +104,9 @@ def check_seed(seed: int) -> dict:
             if j.right_unique is True:
                 stats["right_unique"] += 1
                 n = repeated(con, sql_from, left_id)
-                assert n == 0, f"{n} left row(s) match several right rows, but the join was called right-unique\n{where}"
+                assert n == 0, (
+                    f"{n} left row(s) match several right rows, but the join was called right-unique\n{where}"
+                )
             if j.left_unique is True:
                 stats["left_unique"] += 1
                 n = repeated(con, sql_from, right_id)
@@ -131,6 +136,8 @@ def test_the_check_can_fail():
         con = duckdb.connect()
         load(con, tables, rng)
         a, b = tables[0], tables[1]
-        hits += bool(repeated(con, f"from {a.name} as l join {b.name} as r on l.{a.cols[0]} = r.{b.cols[-1]}", ["l.rowid"]))
+        hits += bool(
+            repeated(con, f"from {a.name} as l join {b.name} as r on l.{a.cols[0]} = r.{b.cols[-1]}", ["l.rowid"])
+        )
         con.close()
     assert hits >= 10

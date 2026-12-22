@@ -6,10 +6,18 @@ import pytest
 
 from grainlint import Analyzer, Catalog
 from grainlint.analyzer import CARD_LABEL, JoinInfo
-from grainlint.diagnostics import _JOIN_CODE, RULES, Diagnostic, annotate, diagnostics, grain_text, join_diagnostic, key_explanations
+from grainlint.diagnostics import (
+    _JOIN_CODE,
+    RULES,
+    Diagnostic,
+    annotate,
+    diagnostics,
+    grain_text,
+    join_diagnostic,
+    key_explanations,
+)
 from grainlint.sqlparse import parse_one
-
-from ..conftest import SHOP
+from tests.conftest import SHOP
 
 CAT = Catalog.from_dict(SHOP)
 
@@ -38,7 +46,8 @@ def test_diagnostic_format_is_path_line_col_code_message():
     d = Diagnostic("GL02", "warning", "fan-out", 3, 7)
     assert d.format("models/a.sql") == "models/a.sql:3:7: GL02 fan-out"
     assert Diagnostic("GL01", "info", "grain: (a)").format() == "<sql>:0:0: GL01 grain: (a)"
-    assert d.to_dict()["code"] == "GL02" and d.to_dict()["line"] == 3
+    assert d.to_dict()["code"] == "GL02"
+    assert d.to_dict()["line"] == 3
 
 
 def test_grain_diagnostic_points_at_the_select_keyword():
@@ -53,7 +62,11 @@ def test_grain_diagnostic_points_at_the_select_keyword():
 
 def test_fanout_and_double_counting_are_warnings_in_position_order():
     ds = diagnostics(run(FANOUT))
-    assert [(d.code, d.severity, d.line) for d in ds] == [("GL01", "info", 1), ("GL05", "warning", 1), ("GL02", "warning", 3)]
+    assert [(d.code, d.severity, d.line) for d in ds] == [
+        ("GL01", "info", 1),
+        ("GL05", "warning", 1),
+        ("GL02", "warning", 3),
+    ]
     assert ds == sorted(ds, key=lambda d: (d.line, d.col, d.code))
     assert ds[2].message.startswith("fan-out join: i (order_items) is not unique on (i.order_id)")
     assert "amount" in ds[1].message
@@ -72,7 +85,11 @@ def test_safe_joins_are_reported_only_when_verbose():
         ("select * from orders o cross join customers c", "GL02", "warning"),
         ("select * from orders o join events e on e.user_id = o.customer_id", "GL03", "warning"),
         ("select * from customers c join products p on p.sku = c.email", "GL04", "info"),
-        ("select * from events e join users_scd s on s.user_id = e.user_id and e.ts >= s.valid_from and e.ts < s.valid_to", "GL06", "info"),
+        (
+            "select * from events e join users_scd s on s.user_id = e.user_id and e.ts >= s.valid_from and e.ts < s.valid_to",
+            "GL06",
+            "info",
+        ),
     ],
 )
 def test_join_rules(sql, code, severity):
@@ -139,7 +156,7 @@ def test_annotate_inserts_comment_lines_and_keeps_the_sql_valid():
     lines = out.split("\n")
     assert lines[0].startswith("-- grain: (order_id)")
     assert lines[1].startswith("-- !! GL05 ")
-    assert lines[2] == FANOUT.split("\n")[0]
+    assert lines[2] == FANOUT.split("\n", maxsplit=1)[0]
     assert any(x.startswith("-- !! GL02 ") for x in lines)
     assert [x for x in lines if not x.lstrip().startswith("--")] == FANOUT.split("\n")
     parse_one(out)  # comments only: still parses
@@ -151,6 +168,6 @@ def test_annotate_matches_indentation_and_is_stable_when_reapplied_to_the_origin
     assert out[0].startswith("-- grain of a: (order_id)"), "a CTE is annotated where it is named"
     assert out[4].startswith("    -- grain: (payment_id)")
     assert out[7].startswith("    -- !! GL02 ")
-    out = "\n".join(out)
-    assert annotate(sql, run(sql)) == out
-    assert run(out).rel.describe() == run(sql).rel.describe()
+    text = "\n".join(out)
+    assert annotate(sql, run(sql)) == text
+    assert run(text).rel.describe() == run(sql).rel.describe()

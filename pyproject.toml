@@ -15,6 +15,8 @@ dependencies = ["sqlglot>=26"]
 dbt = ["jinja2>=3"]
 sqlfluff = ["sqlfluff>=3"]
 dev = ["pytest", "hypothesis", "duckdb", "jinja2>=3", "sqlfluff>=3", "pyyaml"]
+# the linters, pinned so that CI, pre-commit and local runs agree (mypy also needs the dev extra for the stubs it reads)
+lint = ["ruff==0.17.8", "mypy==2.5.0", "types-PyYAML", "pre-commit"]
 
 [project.scripts]
 grainlint = "grainlint.cli:main"
@@ -39,3 +41,101 @@ markers = [
   "corpus: runs against vendored real-world SQL",
   "realdata: builds a public dbt project on real data and checks grainlint's claims on it (network, dbt-duckdb)",
 ]
+
+# ---------------------------------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["playground/vendor", "playground/node_modules", "tests/fixtures"]
+
+# `ruff format` lays out the code; `# fmt: skip` keeps the hand-aligned tables and signatures
+
+[tool.ruff.lint]
+allowed-confusables = ["∪"]  # set union in docstrings
+# not selected: D (docstrings are written where they help, not per function), FBT (internal
+# helpers take positional flags), EM (messages are formatted where raised), COM and Q (the
+# formatter owns commas and quotes)
+select = [
+  "E", "W",   # pycodestyle
+  "F",        # pyflakes
+  "I",        # isort
+  "N",        # pep8-naming
+  "UP",       # pyupgrade
+  "B",        # bugbear
+  "A",        # builtins shadowing
+  "C4",       # comprehensions
+  "SIM",      # simplify
+  "RUF",      # ruff-specific
+  "PL",       # pylint
+  "PT",       # pytest style
+  "S",        # bandit
+  "PIE", "RET", "PERF", "FURB", "FLY", "RSE", "ISC", "ICN", "PGH", "T10", "T20", "EXE",
+  "TID",      # tidy imports
+  "TC",       # type-checking-only imports
+  "ARG",      # unused arguments
+  "BLE",      # blind except
+  "ERA",      # commented-out code
+  "SLF",      # private member access
+  "TRY",      # exception handling
+  "G", "LOG", "DTZ", "INT", "SLOT", "PYI",
+]
+ignore = [
+  "E501",     # ruff format owns the layout; what it leaves over 120 columns is string literals and `# fmt: skip` tables
+  "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",  # the analyzer is a recursive evaluator over sqlglot's AST: one branch per node kind
+  "PLR2004",  # `len(parts) == 2` and friends read better inline than as named constants
+  "PLC0415",  # optional dependencies (jinja2, yaml, sqlfluff) and CLI start-up time are imported lazily on purpose
+  "TRY003",   # exceptions carry their specific message where they are raised; no exception class per message
+  "N818",     # `_Return` / `_Timeout` are control-flow signals, not errors
+  "A002",     # keyword parameters mirror dbt's and the catalog's field names (`vars`, `type`, `open`) and are passed by name
+  "PERF203",  # try/except in a loop costs nothing from Python 3.11 on, and the loops it flags are tiny
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+# sibling-relative imports inside the package are fine; reaching up with `..` is not
+ban-relative-imports = "parents"
+
+[tool.ruff.lint.isort]
+known-first-party = ["grainlint"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+  "S101",     # pytest asserts
+  "S311",     # fuzzing wants a seeded PRNG, not a cryptographic one
+  "S603",     # tests run dbt / grainlint / node with argument lists they build themselves
+  "S608",     # tests build SQL for DuckDB on purpose
+  "SLF001",   # white-box tests look at internals
+]
+"src/**" = ["PT"]  # `test_*` functions in the package are about dbt tests, not pytest
+"src/grainlint/sqlparse.py" = ["SLF001"]  # extends sqlglot's Parser and drives its token cursor
+"src/grainlint/dbt/render.py" = ["ARG"]  # stand-ins for dbt's Jinja API must accept (and ignore) dbt's full call signatures
+# SQLFluff requires rule classes to be named Rule_<code>, and declares config_keywords as a plain list attribute
+"src/grainlint/sqlfluff_plugin/rules.py" = ["N801", "RUF012"]
+"src/grainlint/cli.py" = ["T201"]  # a CLI prints
+"playground/build.py" = ["T201", "S603"]  # a build script: prints progress, runs npm/pip with fixed argument lists
+# command-line helpers: the fuzz runner, the corpus builder and the debugging helper print their results
+"tests/{support/debug,support/runner,corpus/make_corpus,replay/bench,replay/fixture}.py" = ["T201"]  # command-line tools: they print
+
+[tool.ruff.lint.flake8-pytest-style]
+parametrize-names-type = "csv"
+
+# ---------------------------------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src", "tests", "playground/build.py"]
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "possibly-undefined"]
+
+[[tool.mypy.overrides]]
+# tests: every function body is checked (check_untyped_defs, from strict), but test functions,
+# fixtures and helpers need no annotations, and bare generics are fine
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_untyped_decorators = false
+disallow_any_generics = false
+warn_return_any = false
+# tests reach into Optional results directly (`pa.by_name("m").status`, `st[0]`): a None there
+# fails the test with a clear error, which is what a test wants
+disable_error_code = ["union-attr", "index", "operator"]

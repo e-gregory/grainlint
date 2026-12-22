@@ -20,9 +20,8 @@ import duckdb
 import pytest
 
 from grainlint import Analyzer, Catalog
-
-from ..conftest import SHOP
-from ..support.oracle import check_relation, q
+from tests.conftest import SHOP
+from tests.support.oracle import check_relation, q
 
 RULES = pathlib.Path(__file__).resolve().parent.parent / "rules"
 CAT = Catalog.from_dict(SHOP)
@@ -54,8 +53,12 @@ def check(con, sql: str, a) -> list:
     actual = [r[0] for r in con.execute("select column_name from (describe _raw)").fetchall()]
     keep = [i for i, n in enumerate(names) if n not in names[:i]]
     claimed = list(a.rel.columns)
-    if not a.rel.open and len(keep) == len(claimed) and all(c == names[i] or c.startswith("_col_") for c, i in zip(claimed, keep)):
-        cols = ", ".join(f"{q(actual[i])} as {q(c)}" for c, i in zip(claimed, keep))
+    if (
+        not a.rel.open
+        and len(keep) == len(claimed)
+        and all(c == names[i] or c.startswith("_col_") for c, i in zip(claimed, keep, strict=True))
+    ):
+        cols = ", ".join(f"{q(actual[i])} as {q(c)}" for c, i in zip(claimed, keep, strict=True))
         con.execute(f"create or replace temp table _result as select {cols} from _raw")
     else:
         con.execute("create or replace temp table _result as select * from _raw")

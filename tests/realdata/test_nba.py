@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import duckdb
 import pytest
@@ -28,7 +28,10 @@ from grainlint.dbt import ProjectAnalysis, analyze_manifest, load_manifest
 from tests.support.joincheck import check_ctes, check_joins
 from tests.support.oracle import Violation, check_relation
 
-from .conftest import Build
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from .conftest import Build
 
 pytestmark = [pytest.mark.realdata, pytest.mark.dbt, pytest.mark.slow]
 
@@ -57,7 +60,8 @@ def _renamed_duplicates(v: Violation, rel: RelType) -> bool:
     if v.kind != "columns" or not m:
         return False
     extra = [c.strip("' ") for c in m.group(1).strip("[]").split(",") if c.strip("' ") not in rel.columns]
-    return all(re.fullmatch(r"(.+)_\d+", c) and re.fullmatch(r"(.+)_\d+", c).group(1) in rel.columns for c in extra)  # type: ignore[union-attr]
+    stems = [re.fullmatch(r"(.+)_\d+", c) for c in extra]
+    return all(m is not None and m.group(1) in rel.columns for m in stems)
 
 
 def check(con: duckdb.DuckDBPyConnection, table: str, rel: RelType) -> list[Violation]:

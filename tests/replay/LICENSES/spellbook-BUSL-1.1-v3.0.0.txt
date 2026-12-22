@@ -12,9 +12,9 @@ Licensor:                      Dune Analytics AS
 Licensed Work:        Spellbook 3.0.0
                    	         The Licensed Work is (c) 2023 Dune Analytics AS
 
-Additional Use Grant:   
-    You may make use of the Licensed Work, provided that you may not use the Licensed Work for a Data or Analytics Platform. 
-    
+Additional Use Grant:
+    You may make use of the Licensed Work, provided that you may not use the Licensed Work for a Data or Analytics Platform.
+
     A “Data or Analytics Platform” is an offering that allows third parties (other than your employees and contractors working on your behalf) to access the functionality or outputs of the Licensed Work (including the ability to execute calculations or generate data-based insights), either directly or indirectly through any other tool or program.
 
 Change Date:          Mar 3, 2027
@@ -99,4 +99,3 @@ Notice
 The Business Source License (this document, or the "License") is not an Open
 Source license. However, the Licensed Work will eventually be made available
 under an Open Source License, as stated in this License.
-

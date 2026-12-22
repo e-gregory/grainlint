@@ -15,15 +15,18 @@ keys, NOT NULLs and dependencies with the oracle used for random data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import duckdb
 from sqlglot import exp
 
-from grainlint import Analysis
 from grainlint.sqlparse import parse, position
 
 from .oracle import Violation, check_relation
+
+if TYPE_CHECKING:
+    import duckdb
+
+    from grainlint import Analysis
 
 
 @dataclass
@@ -39,12 +42,11 @@ class JoinCheck:
         return f"{self.scope} line {self.line} join {self.right}: {self.claim} {'holds' if self.holds else 'FAILS'} ({self.detail})"
 
 
-def _root(sql: str, dialect: str) -> exp.Expression:
-    trees: list[exp.Expression] = [t for t in parse(sql, dialect) if t is not None]
-    return trees[-1]
+def _root(sql: str, dialect: str) -> exp.Expr:
+    return parse(sql, dialect)[-1]
 
 
-def _joins_by_start(root: exp.Expression) -> dict[int, exp.Join]:
+def _joins_by_start(root: exp.Expr) -> dict[int, exp.Join]:
     out: dict[int, exp.Join] = {}
     for j in root.find_all(exp.Join):
         pos = position(j) if "start" in j.meta else position(j.this)
@@ -53,12 +55,12 @@ def _joins_by_start(root: exp.Expression) -> dict[int, exp.Join]:
     return out
 
 
-def _count(con: duckdb.DuckDBPyConnection, query: exp.Expression, dialect: str) -> int:
+def _count(con: duckdb.DuckDBPyConnection, query: exp.Expr, dialect: str) -> int:
     row = con.execute(query.sql(dialect)).fetchone()
     return int(row[0]) if row else 0
 
 
-def _with_ctes(select: exp.Select, root: exp.Expression) -> exp.Select:
+def _with_ctes(select: exp.Select, root: exp.Expr) -> exp.Select:
     ctes = root.args.get("with_")
     if ctes is not None and select is not root:
         select.set("with_", ctes.copy())

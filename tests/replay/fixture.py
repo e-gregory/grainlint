@@ -16,10 +16,12 @@ import gzip
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from grainlint.dbt.manifest import _project_vars, test_fact
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ROW = re.compile(r"^\s*,?\s*\(.*\)\s*,?\s*(--.*)?$")

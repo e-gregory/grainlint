@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import datetime as dt
 import random
+from typing import TYPE_CHECKING
 
-import duckdb
+if TYPE_CHECKING:
+    import duckdb
 
 TEXT = {
     "status": ["paid", "open", "shipped", "USD", "EUR", "a@x.io", "b@x.io"],

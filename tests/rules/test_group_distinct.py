@@ -14,8 +14,14 @@ CASES = [
     ("select count(*) n from events", "(single row)"),
     # grouping by an expression: the projected expression is the key
     ("select date_trunc('day', created_at) as day, count(*) n from orders group by 1", "(day)"),
-    ("select date_trunc('day', created_at) as day, count(*) n from orders group by date_trunc('day', created_at)", "(day)"),
-    ("select customer_id, date_trunc('day', created_at) as day, sum(amount) from orders group by 1, 2", "(customer_id, day)"),
+    (
+        "select date_trunc('day', created_at) as day, count(*) n from orders group by date_trunc('day', created_at)",
+        "(day)",
+    ),
+    (
+        "select customer_id, date_trunc('day', created_at) as day, sum(amount) from orders group by 1, 2",
+        "(customer_id, day)",
+    ),
     # a grouping column that is not projected: the key is lost
     ("select count(*) n from orders group by customer_id", "unknown"),
     ("select customer_id, count(*) n from orders group by customer_id, status", "unknown"),
@@ -33,8 +39,10 @@ CASES = [
     ("select o.* from orders o group by all", "(order_id)"),
     ("select * from some_unknown_table group by all", "(all columns)"),
     ("select *, count(*) n from events group by all", "(event_id, n, ts, type, user_id)"),
-    ("select c.* from (select user_id, type from events union all select user_id, type from events) c group by all",
-     "(type, user_id)"),
+    (
+        "select c.* from (select user_id, type from events union all select user_id, type from events) c group by all",
+        "(type, user_id)",
+    ),
     # ROLLUP / CUBE / GROUPING SETS add subtotal rows: no key
     ("select customer_id, status, count(*) n from orders group by rollup (customer_id, status)", "unknown"),
     ("select customer_id, status, count(*) n from orders group by cube (customer_id, status)", "unknown"),
@@ -61,8 +69,10 @@ DISTINCT = [
     ("select distinct order_id, amount from orders", "(order_id)"),
     ("select distinct order_id, line_no, qty from order_items", "(line_no, order_id)"),
     # DISTINCT ON keeps one row per ON expression (PostgreSQL / DuckDB)
-    ("select distinct on (customer_id) customer_id, order_id from orders order by customer_id, created_at desc",
-     "(customer_id) | (order_id)"),
+    (
+        "select distinct on (customer_id) customer_id, order_id from orders order by customer_id, created_at desc",
+        "(customer_id) | (order_id)",
+    ),
     ("select distinct on (user_id) user_id, ts from events order by user_id, ts desc", "(user_id)"),
     ("select distinct on (user_id) ts, type from events order by user_id, ts desc", "unknown"),
     # DISTINCT inside an aggregate is unrelated to row grain
@@ -80,13 +90,15 @@ def test_group_key_is_strict_even_for_nullable_columns(g):
     # GROUP BY treats NULLs as one group, so the key holds including the NULL group
     rel = g("select customer_id, count(*) n from orders group by 1").rel
     (k,) = rel.keys
-    assert k.strict and k.basis == frozenset(["GROUP BY"])
+    assert k.strict
+    assert k.basis == frozenset(["GROUP BY"])
     assert "customer_id" not in rel.props.notnull
 
 
 def test_count_is_never_null_but_sum_can_be(g):
     rel = g("select customer_id, count(*) n, sum(amount) s from orders group by 1").rel
-    assert "n" in rel.props.notnull and "s" not in rel.props.notnull
+    assert "n" in rel.props.notnull
+    assert "s" not in rel.props.notnull
 
 
 def test_group_columns_determine_aggregates(g):

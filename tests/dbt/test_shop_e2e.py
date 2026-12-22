@@ -117,7 +117,7 @@ def test_wider_than_grain_test_is_reported(pa):
 
 
 def test_misannotated_grain_is_reported(pa, con):
-    (r, d), = pa.declared_issues()
+    ((r, d),) = pa.declared_issues()
     assert (r.name, d.source, d.columns, d.verdict) == ("customer_payments", "meta.grain", ("customer_id",), "unproven")
     assert "(payment_id)" in d.detail
     # and the declared grain really is wrong in the data
@@ -157,8 +157,11 @@ def test_incremental_model_key_survives_two_runs(pa, con):
     r = pa.by_name("daily_activity")
     assert r.node.materialized == "incremental"
     (t,) = r.tests
-    assert t.verdict == "proven" and "incremental merge on unique_key" in t.basis
-    n, d = con.execute(f"select count(*), count(distinct (user_id, activity_date)) from {r.node.relation_name}").fetchone()
+    assert t.verdict == "proven"
+    assert "incremental merge on unique_key" in t.basis
+    n, d = con.execute(
+        f"select count(*), count(distinct (user_id, activity_date)) from {r.node.relation_name}"
+    ).fetchone()
     assert n == d > 0
 
 
@@ -171,7 +174,10 @@ def test_offline_render_matches_dbt_compile(shop_build, pa):
     assert {r.name: r.grain for r in pb.models()} == {r.name: r.grain for r in pa.models()}
     assert {r.name for r in pb.models() if r.sql_origin == "rendered"} == set(GRAINS)
     assert {r.name for r in pa.models() if r.sql_origin == "compiled"} == set(GRAINS)
-    verdicts = lambda p: sorted((r.name, t.test.columns, t.verdict) for r in p.models() for t in r.tests)  # noqa: E731
+
+    def verdicts(p):
+        return sorted((r.name, t.test.columns, t.verdict) for r in p.models() for t in r.tests)
+
     assert verdicts(pb) == verdicts(pa)
 
 
@@ -179,7 +185,11 @@ def test_catalog_export_roundtrip(pa):
     from grainlint import Catalog, analyze
 
     cat = Catalog.from_dict(pa.catalog().to_dict())
-    a = analyze("select c.customer_id, o.order_count from stg_customers c join customer_orders o using (customer_id)", cat, "duckdb")
+    a = analyze(
+        "select c.customer_id, o.order_count from stg_customers c join customer_orders o using (customer_id)",
+        cat,
+        "duckdb",
+    )
     assert (a.grain, [j.cardinality for j in a.joins]) == ("(customer_id)", ["one_to_one"])
 
 
@@ -199,5 +209,8 @@ def test_playground_lineage_data_for_the_shop_is_current(shop_build):
         pytest.skip("playground data not generated")
     old = json.loads(gzip.decompress(committed.read_bytes()))
     new = project_lineage(analyze_manifest(str(shop_build.manifest)))
-    strip = lambda g: ([{k: v for k, v in n.items() if k != "s"} for n in g["nodes"]], g["edges"])  # noqa: E731
+
+    def strip(g):
+        return [{k: v for k, v in n.items() if k != "s"} for n in g["nodes"]], g["edges"]
+
     assert strip(json.loads(json.dumps(new))) == strip(old)

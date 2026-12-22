@@ -23,9 +23,9 @@ WITH baseline_clients AS (
   FROM
     `moz-fx-data-shared-prod.fenix.baseline_clients_daily`
   WHERE
-    
+
       submission_date = @submission_date
-    
+
     AND client_id IS NOT NULL
 ),
 first_seen AS (
@@ -56,9 +56,9 @@ activations AS (
   FROM
     `moz-fx-data-shared-prod.fenix.new_profile_activation`
   WHERE
-    
+
       submission_date = @submission_date
-    
+
   GROUP BY
     client_id
 ),
@@ -87,9 +87,9 @@ first_session_ping_min_seq AS (
       WHERE
         ping_info.seq IS NOT NULL
         AND
-        
+
           DATE(submission_timestamp) = @submission_date
-        
+
     )
   WHERE
     RANK = 1 -- Pings are sent in sequence, this guarantees that the first one is returned.
@@ -162,9 +162,9 @@ first_session_ping AS (
       AND fenix_first_session.sample_id = first_session_ping_min_seq.sample_id
     )
   WHERE
-    
+
       DATE(submission_timestamp) = @submission_date
-    
+
     AND (first_session_ping_min_seq.client_id IS NOT NULL OR ping_info.seq IS NULL)
   GROUP BY
     client_id
@@ -222,9 +222,9 @@ metrics_ping AS (
   FROM
     `moz-fx-data-shared-prod.fenix.metrics` AS fenix_metrics
   WHERE
-    
+
       DATE(submission_timestamp) = @submission_date
-    
+
   GROUP BY
     client_id
 ),
@@ -420,9 +420,9 @@ _previous AS (
   FROM
     `moz-fx-data-shared-prod.fenix_derived.firefox_android_clients_v1`
   WHERE
-    
+
       first_seen_date < @submission_date
-    
+
 )
 SELECT
   client_id,

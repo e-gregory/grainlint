@@ -29,16 +29,24 @@ relation has at most one row.
 
 from __future__ import annotations
 
+import heapq
 from dataclasses import dataclass, field, replace
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, TypeAlias
 
-Cols = frozenset
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
+
+Cols: TypeAlias = frozenset[str]
 
 #: Marker for "every column of the relation" used by DISTINCT over a relation
 #: whose column list is not fully known.
 ALL = "*"
 
 MAX_KEYS = 12
+
+#: FD positions by determinant column, determinant columns by ``alias.*`` wildcard, FDs with an
+#: empty determinant, and the size of each FD's determinant
+_FDIndex: TypeAlias = tuple[dict[str, list[int]], dict[str, list[str]], list[int], list[int]]
 
 
 def _wild(col: str) -> str | None:
@@ -61,7 +69,7 @@ class FD:
     nn_rhs: bool = False
     basis: Cols = frozenset()
 
-    def rename(self, m: Mapping[str, str]) -> "FD":
+    def rename(self, m: Mapping[str, str]) -> FD:
         return FD(
             frozenset(m.get(c, c) for c in self.lhs),
             frozenset(m.get(c, c) for c in self.rhs),
@@ -77,7 +85,7 @@ class Key:
     strict: bool = True
     basis: Cols = frozenset()
 
-    def rename(self, m: Mapping[str, str]) -> "Key":
+    def rename(self, m: Mapping[str, str]) -> Key:
         return Key(frozenset(m.get(c, c) for c in self.cols), self.strict, self.basis)
 
     def __str__(self) -> str:  # pragma: no cover - debugging aid
@@ -106,7 +114,7 @@ class Cond:
     key: Key | None = None
     fd: FD | None = None
 
-    def rename(self, m: Mapping[str, str]) -> "Cond":
+    def rename(self, m: Mapping[str, str]) -> Cond:
         return Cond(
             m.get(self.term, self.term),
             self.op,
@@ -144,8 +152,10 @@ class Range:
     hi: str
     basis: Cols = frozenset()
 
-    def rename(self, m: Mapping[str, str]) -> "Range":
-        return Range(frozenset(m.get(c, c) for c in self.part), m.get(self.lo, self.lo), m.get(self.hi, self.hi), self.basis)
+    def rename(self, m: Mapping[str, str]) -> Range:
+        return Range(
+            frozenset(m.get(c, c) for c in self.part), m.get(self.lo, self.lo), m.get(self.hi, self.hi), self.basis
+        )
 
     def terms(self) -> Cols:
         return self.part | {self.lo, self.hi}
@@ -154,7 +164,7 @@ class Range:
 class Closure:
     """Result of an attribute-closure computation, with provenance."""
 
-    __slots__ = ("cols", "nn", "via", "seed")
+    __slots__ = ("cols", "nn", "seed", "via")
 
     def __init__(self, seed: Iterable[str], nn: Iterable[str]):
         self.seed = frozenset(seed)
@@ -207,9 +217,9 @@ class Props:
     ranges: tuple[Range, ...] = ()
 
     # ------------------------------------------------------------------ closure
-    def _index(self):
+    def _index(self) -> _FDIndex:
         """FDs indexed by determinant column, for a linear-time closure."""
-        idx = self.__dict__.get("_idx")
+        idx: _FDIndex | None = self.__dict__.get("_idx")
         if idx is None:
             by_col: dict[str, list[int]] = {}
             by_wild: dict[str, list[str]] = {}
@@ -240,7 +250,10 @@ class Props:
         need = list(counts)
         cols, nn, via = cl.cols, cl.nn, cl.via
         satisfied: set[str] = set()
+        # FDs fire lowest index first, so the result (and which FD explains each column) does not
+        # depend on set iteration order, which varies with PYTHONHASHSEED
         ready: list[int] = list(empty)
+        heapq.heapify(ready)
         waiting: list[int] = []  # lax FDs whose determinant is present but not known non-NULL
         late_nn: list[int] = []  # fired FDs whose nn_rhs could not be applied yet
 
@@ -250,7 +263,7 @@ class Props:
                 for i in by_col[tok]:
                     need[i] -= 1
                     if need[i] == 0:
-                        ready.append(i)
+                        heapq.heappush(ready, i)
             if tok in by_wild:
                 for c in by_wild[tok]:
                     if c not in satisfied:
@@ -258,12 +271,12 @@ class Props:
                         for i in by_col[c]:
                             need[i] -= 1
                             if need[i] == 0:
-                                ready.append(i)
+                                heapq.heappush(ready, i)
 
         for tok in list(cols):
             mark(tok)
         while ready:
-            i = ready.pop()
+            i = heapq.heappop(ready)
             fd = fds[i]
             lhs_nn = fd.lhs <= nn
             if fd.lax and not lhs_nn:
@@ -280,37 +293,37 @@ class Props:
                     if not fd.rhs <= nn:
                         nn |= fd.rhs
                         if waiting:
-                            ready.extend(waiting)
+                            for j in waiting:
+                                heapq.heappush(ready, j)
                             waiting = []
                         if late_nn:
-                            ready.extend(late_nn)
+                            for j in late_nn:
+                                heapq.heappush(ready, j)
                             late_nn = []
                 else:
                     late_nn.append(i)
         return cl
 
     # ------------------------------------------------------------- key queries
-    def _covering(self, cl: Closure, lax: bool) -> Key | None:
+    def _covering(self, cl: Closure) -> Key | None:
+        """The smallest key that ``cl`` determines and that is non-NULL in it (a lax query assumes that in ``cl``)."""
         best: Key | None = None
         for k in self.keys:
-            if ALL in k.cols:
+            if ALL in k.cols or not cl.has_all(k.cols):
                 continue
-            if not cl.has_all(k.cols):
-                continue
-            if k.strict or all(c in cl.nn for c in k.cols):
-                if best is None or len(k.cols) < len(best.cols):
-                    best = k
+            if (k.strict or all(c in cl.nn for c in k.cols)) and (best is None or len(k.cols) < len(best.cols)):
+                best = k
         return best
 
     def key_status(self, cols: Iterable[str]) -> tuple[str, Cols] | None:
         """Is ``cols`` a key?  Returns ``("strict"|"lax", basis)`` or ``None``."""
         cols = frozenset(cols)
         cl = self.closure(cols)
-        k = self._covering(cl, lax=False)
+        k = self._covering(cl)
         if k is not None:
             return "strict", k.basis | cl.explain(k.cols)
         cl = self.closure(cols, assume_nn=cols)
-        k = self._covering(cl, lax=True)
+        k = self._covering(cl)
         if k is not None:
             return "lax", k.basis | cl.explain(k.cols)
         return None
@@ -355,7 +368,7 @@ class Props:
             fds = rest
         return [c for c in pool if c in need]
 
-    def _minimize(self, pool: Sequence[str], base: Key, lax: bool, order: Sequence[str]) -> Cols | None:
+    def minimize(self, pool: Sequence[str], base: Key, lax: bool, order: Sequence[str]) -> Cols | None:
         def ok(xs: Sequence[str]) -> bool:
             cl = self.closure(xs, assume_nn=xs if lax else ())
             if not cl.has_all(base.cols):
@@ -394,14 +407,15 @@ class Props:
                 orders = (out_base[::-1] + in_base[::-1], in_base + out_base[::-1])
                 got = False
                 for order in orders:
-                    cols = self._minimize(pool, base, lax, order)
+                    cols = self.minimize(pool, base, lax, order)
                     if cols is None:
                         break
                     got = True
                     cl = self.closure(cols, assume_nn=cols if lax else ())
                     strict = not lax
                     if lax and all(c in self.notnull for c in cols):
-                        strict = self.key_status(cols)[0] == "strict"  # type: ignore[index]
+                        status = self.key_status(cols)
+                        strict = status is not None and status[0] == "strict"
                     add(cols, strict, base.basis | cl.explain(base.cols))
                 if got and not lax and not any_lax_fd:
                     break  # without lax dependencies the lax pass cannot find anything smaller
@@ -457,27 +471,27 @@ class Props:
         return keys[:limit]
 
     # ---------------------------------------------------------------- builders
-    def with_keys(self, keys: Iterable[Key]) -> "Props":
+    def with_keys(self, keys: Iterable[Key]) -> Props:
         return replace(self, keys=tuple(_prune(list(self.keys) + list(keys))))
 
-    def with_fds(self, fds: Iterable[FD]) -> "Props":
+    def with_fds(self, fds: Iterable[FD]) -> Props:
         new = tuple(fd for fd in fds if fd.rhs - fd.lhs)
         return replace(self, fds=self.fds + new) if new else self
 
-    def with_notnull(self, cols: Iterable[str]) -> "Props":
+    def with_notnull(self, cols: Iterable[str]) -> Props:
         nn = self.notnull | frozenset(cols)
         if nn == self.notnull:
             return self
         return replace(self, notnull=nn, keys=tuple(_upgrade(self.keys, nn)))
 
-    def with_const(self, col: str, value: str | None, basis: Cols = frozenset()) -> "Props":
+    def with_const(self, col: str, value: str | None, basis: Cols = frozenset()) -> Props:
         consts = dict(self.consts)
         if value is not None:
             consts[col] = value
         p = replace(self, consts=consts)
         return p.with_fds([FD(frozenset(), frozenset([col]), basis=basis)])
 
-    def rename(self, m: Mapping[str, str]) -> "Props":
+    def rename(self, m: Mapping[str, str]) -> Props:
         return Props(
             tuple(k.rename(m) for k in self.keys),
             tuple(fd.rename(m) for fd in self.fds),
@@ -497,7 +511,7 @@ class Props:
             out.append(FD(k.cols, rhs - k.cols, lax=lax, basis=k.basis))
         return out
 
-    def activate(self, term: str, op: str, value: str | None) -> "Props":
+    def activate(self, term: str, op: str, value: str | None) -> Props:
         """Apply the facts guarded by ``term <op> value`` (a filter was seen)."""
         if not self.conds:
             return self
@@ -516,13 +530,13 @@ class Props:
         return p.with_keys(keys).with_fds(fds)
 
     # -------------------------------------------------------------- projection
-    def project(self, visible: Sequence[str], all_key: bool = False) -> "Props":
+    def project(self, visible: Sequence[str], all_key: bool = False) -> Props:
         """Restrict to ``visible`` columns, re-deriving keys and FDs."""
         vis = list(dict.fromkeys(visible))
         vis_set = frozenset(vis)
         keys = self.candidate_keys(vis)
         if all_key:
-            keys = _prune(keys + [Key(vis_set, True, frozenset(["DISTINCT"]))])
+            keys = _prune([*keys, Key(vis_set, True, frozenset(["DISTINCT"]))])
         fds: dict[tuple[Cols, bool], FD] = {}
 
         def add_fd(lhs: Cols, lax: bool) -> None:
@@ -555,7 +569,7 @@ class Props:
         for fd in self.fds:
             if len(fd.lhs) > 1 and fd.lhs <= vis_set:
                 seen_lhs.add(fd.lhs - const_cols)
-        for lhs in seen_lhs:
+        for lhs in sorted(seen_lhs, key=sorted):  # sorted: FD order must not depend on the hash seed
             if not lhs:
                 continue
             add_fd(lhs, False)
@@ -576,8 +590,9 @@ def _upgrade(keys: Iterable[Key], notnull: Cols) -> list[Key]:
     out = []
     for k in keys:
         if not k.strict and k.cols <= notnull and ALL not in k.cols:
-            k = Key(k.cols, True, k.basis)
-        out.append(k)
+            out.append(Key(k.cols, True, k.basis))
+        else:
+            out.append(k)
     return _prune(out)
 
 

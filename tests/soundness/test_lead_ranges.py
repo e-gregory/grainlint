@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import random
+from typing import Any
 
 import duckdb
 import pytest
@@ -55,11 +56,11 @@ def load(con, rng: random.Random, unique: bool) -> None:
     con.execute("create or replace table l (id integer, p integer, v integer, x integer)")
     pnull = rng.choice([0.0, 0.15, 0.3])
     seen: set = set()
-    rows = []
+    rows: list[tuple[int | None, ...]] = []
     for _ in range(rng.randint(5, 30)):
-        row = tuple(None if rng.random() < pnull else rng.randint(0, 4) for _ in range(2)) + (rng.randint(0, 6),)
+        row = (*(None if rng.random() < pnull else rng.randint(0, 4) for _ in range(2)), rng.randint(0, 6))
         if not unique and rows and rng.random() < 0.3:
-            row = rows[-1][:2] + (rng.randint(0, 6),)  # a tie on (p, d), NULLs included
+            row = (*rows[-1][:2], rng.randint(0, 6))  # a tie on (p, d), NULLs included
         if unique and row[:2] in seen:
             continue
         seen.add(row[:2])
@@ -74,7 +75,10 @@ def load(con, rng: random.Random, unique: bool) -> None:
 def test_lead_range_claims_hold_on_data(seed):
     rng = random.Random(seed)
     unique = seed % 3 != 0
-    spec = {"r": {"columns": ["p", "d", "x"]}, "l": {"columns": ["id", "p", "v", "x"], "primary_key": ["id"]}}
+    spec: dict[str, dict[str, Any]] = {
+        "r": {"columns": ["p", "d", "x"]},
+        "l": {"columns": ["id", "p", "v", "x"], "primary_key": ["id"]},
+    }
     if unique:
         spec["r"]["keys"] = [["p", "d"]]
     an = Analyzer(Catalog.from_dict(spec), "duckdb")
@@ -91,8 +95,12 @@ def test_lead_range_claims_hold_on_data(seed):
             if j.right_unique is not True:
                 continue
             claims += 1
-            n = con.execute(f"{cte} select count(*) from (select l.id from l join s on {cond} group by l.id having count(*) > 1)").fetchone()[0]
-            assert n == 0, f"{n} rows of l match several ranges, but the join was called right-unique\n{sql}\n{j.message}"
+            n = con.execute(
+                f"{cte} select count(*) from (select l.id from l join s on {cond} group by l.id having count(*) > 1)"
+            ).fetchone()[0]
+            assert n == 0, (
+                f"{n} rows of l match several ranges, but the join was called right-unique\n{sql}\n{j.message}"
+            )
             if kind == "left join":
                 assert "(id)" in a.grain.split(" | "), (sql, a.grain)
     con.close()
@@ -105,6 +113,10 @@ def test_a_closed_upper_bound_does_match_two_ranges():
     con.execute("create table r as select * from (values (1, 1, 0), (1, 2, 0)) t(p, d, x)")
     con.execute("create table l as select * from (values (0, 1, 2, 0)) t(id, p, v, x)")
     cte = "with s as (select p, d, x, lead(d, 1, 1000) over (partition by p order by d) as hi from r)"
-    closed = con.execute(f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v <= s.hi").fetchone()[0]
-    half_open = con.execute(f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v < s.hi").fetchone()[0]
+    closed = con.execute(f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v <= s.hi").fetchone()[
+        0
+    ]
+    half_open = con.execute(
+        f"{cte} select count(*) from l join s on s.p = l.p and s.d <= l.v and l.v < s.hi"
+    ).fetchone()[0]
     assert (closed, half_open) == (2, 1)

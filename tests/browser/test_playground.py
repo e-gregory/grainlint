@@ -11,6 +11,7 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -24,6 +25,8 @@ pytestmark = pytest.mark.browser
 
 def _build_module():
     spec = importlib.util.spec_from_file_location("playground_build", PLAYGROUND / "build.py")
+    assert spec is not None
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -36,11 +39,11 @@ def site():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    if subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode != 0:
+    if subprocess.run([node, "-e", "require('playwright')"], capture_output=True, check=False).returncode != 0:
         pytest.skip("Playwright is not installed for node")
     build = _build_module()
     # vendor/ must hold this checkout's code, or the browser would test something else
-    subprocess.run([os.sys.executable, str(PLAYGROUND / "build.py"), "python"], check=True, capture_output=True)
+    subprocess.run([sys.executable, str(PLAYGROUND / "build.py"), "python"], check=True, capture_output=True)
     httpd = build.serve(PLAYGROUND, port=0)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -52,6 +55,6 @@ def test_playground_end_to_end(site):
     node, url = site
     p = subprocess.run(
         [node, "--test", "--test-concurrency=1", str(Path(__file__).with_name("playground.test.js"))],
-        env=dict(os.environ, PLAYGROUND_URL=url), capture_output=True, text=True, timeout=900,
+        env=dict(os.environ, PLAYGROUND_URL=url), capture_output=True, text=True, timeout=900, check=False,
     )  # fmt: skip
     assert p.returncode == 0, p.stdout[-6000:] + p.stderr[-2000:]
