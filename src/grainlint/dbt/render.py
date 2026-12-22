@@ -4,9 +4,20 @@
 warehouse connection).  Everything needed to render most models is in the
 manifest though: the model's Jinja, every macro's source, and the resolved
 relation names.  This module is a small, dependency-light stand-in for dbt's
-compiler: there is no database, so ``run_query`` and friends return an empty
-result, and macros that build SQL from query results render a best-effort
-skeleton (or fail with :class:`RenderError`, which the caller reports).
+compiler.  There is no database, so anything a macro asks one (``run_query``,
+``adapter.get_columns_in_relation``, ``adapter.get_relation``, ...) gets an
+*unknown* answer (:class:`_Unknown`, :class:`_UnknownList`) rather than an empty
+one.  The rule the caller enforces: **an answer nobody gave must not create
+facts**.
+
+* An unknown answer pasted into the SQL as a value renders as
+  :data:`~grainlint.analyzer.DB_VALUE`, a constant of unknown value.
+* An unknown answer that decides the *shape* of the SQL (a loop over the
+  columns of a relation, ``{% if relation is none %}``) is recorded in
+  :attr:`Renderer.db_shape`; nothing is inferred from such a render.
+* A few widely used macros have stand-ins that do not need the answer and can
+  only claim less than the real SQL (``dbt_utils.star`` gives ``*``,
+  ``fivetran_utils.fill_staging_columns`` selects every column by name).
 
 It is deliberately forgiving: anything it cannot render raises
 :class:`RenderError` and the model is reported as "not analysed".
@@ -27,6 +38,9 @@ try:  # pragma: no cover - exercised implicitly
     import jinja2.sandbox
 except ImportError:  # pragma: no cover
     jinja2 = None  # type: ignore[assignment]
+
+
+from ..analyzer import DB_VALUE
 
 
 class RenderError(Exception):
@@ -129,8 +143,22 @@ def _noop(*_: Any, **__: Any) -> Any:
     return None
 
 
-class _NoResult:
-    """Stands in for the result of a query that was never run: empty, falsy, and safe to poke at."""
+class _Unknown:
+    """An answer only the database has: the result of a query that was never run.
+
+    Used as a *value* (``where loaded_at > '{{ max_loaded_at }}'``) it renders as
+    :data:`~grainlint.analyzer.DB_VALUE`, which the analyzer reads as a constant whose value it
+    does not know.  Used to decide the *shape* of the SQL (iterated, measured, tested,
+    compared: ``{% for c in columns %}``, ``{% if rows %}``) it behaves as empty, and the use
+    is recorded: SQL whose shape rests on an answer nobody gave is not evidence of anything.
+    """
+
+    def __init__(self, renderer: "Renderer", call: str):
+        self.__dict__["_r"] = renderer
+        self.__dict__["_call"] = call
+
+    def _shape(self) -> None:
+        self._r.db_shape.add(self._call)
 
     def __getattr__(self, item: str) -> Any:
         if item.startswith("__"):
@@ -144,16 +172,123 @@ class _NoResult:
         return self
 
     def __iter__(self):
+        self._shape()
         return iter(())
 
     def __len__(self) -> int:
+        self._shape()
         return 0
 
     def __bool__(self) -> bool:
+        self._shape()
         return False
 
+    def __contains__(self, item: Any) -> bool:
+        self._shape()
+        return False
+
+    def __eq__(self, other: object) -> bool:
+        self._shape()
+        return False
+
+    def __ne__(self, other: object) -> bool:
+        self._shape()
+        return True
+
+    def _compare(self, other: object) -> bool:
+        self._shape()
+        return False
+
+    __lt__ = __le__ = __gt__ = __ge__ = _compare
+
+    def __hash__(self) -> int:
+        return id(self)
+
+    def __int__(self) -> int:
+        self._shape()
+        return 0
+
+    def __float__(self) -> float:
+        self._shape()
+        return 0.0
+
+    def _same(self, *_: Any) -> Any:
+        return self
+
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __truediv__ = __rtruediv__ = _same
+    __floordiv__ = __rfloordiv__ = __mod__ = __neg__ = _same
+
     def __str__(self) -> str:
-        return ""
+        # numbered: two values the database would have given are not known to be equal
+        self._r.db_values += 1
+        return f"{DB_VALUE}{self._r.db_values}"
+
+
+class _UnknownList(list):
+    """A list only the database knows (the columns of a relation, the values of a column).
+
+    It stands in as empty, or as the caller's ``default``, and records that the SQL's shape
+    depends on it as soon as anything loops over it, measures it or searches it.  One element
+    (``values[0]``) is an unknown value.
+    """
+
+    def __init__(self, renderer: "Renderer", call: str, items: Any = ()):
+        super().__init__(items or ())
+        self._r = renderer
+        self._call = call
+
+    def _shape(self) -> None:
+        self._r.db_shape.add(self._call)
+
+    def __iter__(self):
+        self._shape()
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        self._shape()
+        return super().__len__()
+
+    def __contains__(self, item: Any) -> bool:
+        self._shape()
+        return super().__contains__(item)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, slice):
+            return _UnknownList(self._r, self._call, super().__getitem__(key))
+        return _Unknown(self._r, self._call)  # one of the values: unknown, but only a value
+
+    def __eq__(self, other: object) -> bool:
+        self._shape()
+        return super().__eq__(other)
+
+    def __ne__(self, other: object) -> bool:
+        self._shape()
+        return super().__ne__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        self._shape()
+        return super().__str__()
+
+
+class _Adapter(_Obj):
+    """``adapter``: what is not implemented here is a question for the database."""
+
+    def __init__(self, renderer: "Renderer", **kw: Any):
+        super().__init__(**kw)
+        self.__dict__["_r"] = renderer
+
+    def __getattr__(self, item: str) -> Any:
+        if item.startswith("__"):
+            raise AttributeError(item)
+        r = self.__dict__["_r"]
+
+        def ask(*_: Any, **__: Any) -> Any:
+            r.db_calls.add(item)
+            return _Unknown(r, item)
+
+        return ask
 
 
 class _Column:
@@ -227,6 +362,16 @@ class _Namespace:
         return getattr(self, item)
 
 
+#: Macros that render ``select * from <relation>`` (or a UNION ALL of such) when
+#: ``adapter.get_relation`` finds the relation, and an empty relation when it does not.  Inside
+#: them the relation is taken to exist: an empty relation satisfies every key, so reading the
+#: named relation instead can only claim less.
+_READS_RELATION_IF_PRESENT = {("fivetran_utils", "union_connections"), ("fivetran_utils", "union_data")}
+
+#: Macros that query the database to write a WHERE predicate (a pruning range for a MERGE).
+#: Offline they render as ``1=1``.
+_PREDICATES = {("fsc_utils", "dynamic_range_predicate")}
+
 _MACRO_RE = re.compile(r"{%-?\s*macro\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
@@ -262,12 +407,15 @@ class _Macro:
         if self.r.depth > 200:
             self.r.depth = 0
             raise RenderError("macro recursion too deep")
+        assume = (self.package, self.name) in _READS_RELATION_IF_PRESENT
+        self.r.assume_exists += assume
         try:
             return fn(*args, **kwargs)
         except _Return as ret:
             return ret.value
         finally:
             self.r.depth -= 1
+            self.r.assume_exists -= assume
 
 
 class Renderer:
@@ -277,7 +425,8 @@ class Renderer:
                  project_name: str = "", vars: Mapping[str, Any] | None = None, target: Mapping[str, Any] | None = None,
                  resolve_ref: Callable[..., Relation] | None = None, resolve_source: Callable[..., Relation] | None = None,
                  env_vars: Mapping[str, str] | None = None, graph: Mapping[str, Any] | None = None,
-                 execute: bool = True, columns_for: Callable[[Any], list[str]] | None = None):  # fmt: skip
+                 execute: bool = True, columns_for: Callable[[Any], list[str]] | None = None,
+                 relations_exist: bool = False):  # fmt: skip
         if jinja2 is None:  # pragma: no cover
             raise RenderError("jinja2 is required to render models without compiled_code (pip install grainlint[dbt])")
         self.adapter_type = adapter_type
@@ -293,9 +442,20 @@ class Renderer:
         self.columns_for = columns_for or (lambda rel: [])
         #: what the last render asked of the database; when the result does not parse, this explains why
         self.db_calls: set[str] = set()
+        #: the questions whose (unknown) answer decided the shape of the last render's SQL
+        self.db_shape: set[str] = set()
+        #: > 0 while inside a macro of :data:`_READS_RELATION_IF_PRESENT`
+        self.assume_exists = 0
+        #: answer ``adapter.get_relation`` with "it exists" (the caller's explicit assumption)
+        self.relations_exist = relations_exist
+        #: database questions the last render answered by assumption
+        self.db_assumed: set[str] = set()
+        #: unknown values pasted into the last render's SQL (each gets its own number)
+        self.db_values = 0
         self.graph = graph or {}
         self.env = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"], autoescape=False)
         self.env.filters.update(as_bool=lambda x: x, as_native=lambda x: x, as_number=lambda x: x, as_text=lambda x: x)
+        self._render_mode: dict[str, Any] = {"is_incremental": lambda: self.incremental, "should_full_refresh": lambda: False}
         self.packages: dict[str, dict[str, _Macro]] = {}
         for m in macros.values():
             sql = m.get("macro_sql") or ""
@@ -317,6 +477,9 @@ class Renderer:
         g = self._pkg_globals.get(package)
         if g is None:
             g = dict(self.packages.get(package, {}))
+            # whether a render is the incremental one is decided here, not by asking the database
+            # whether the target exists: a project's own is_incremental() macro must not shadow it
+            g.update(self._render_mode)
             self._pkg_globals[package] = g
         return g
 
@@ -377,27 +540,46 @@ class Renderer:
         def raise_error(msg: str = "", *_: Any, **__: Any) -> None:
             raise RenderError(f"compiler error raised by macro: {msg}")
 
-        def db(name: str, result: Callable[..., Any]) -> Callable[..., Any]:
-            def call(*a: Any, **k: Any) -> Any:
-                self.db_calls.add(name)
-                return result(*a, **k)
+        def unknown(name: str) -> _Unknown:
+            self.db_calls.add(name)
+            return _Unknown(self, name)
 
-            return call
+        def unknown_list(name: str, items: Any = ()) -> _UnknownList:
+            self.db_calls.add(name)
+            return _UnknownList(self, name, items if isinstance(items, (list, tuple)) else ())
+
+        self._unknown, self._unknown_list = unknown, unknown_list
 
         def get_columns_in_relation(relation: Any = None, *_: Any, **__: Any) -> list[_Column]:
             cols = self.columns_for(relation) if relation is not None else []
             if not cols:
-                self.db_calls.add("get_columns_in_relation")
+                return unknown_list("get_columns_in_relation")
             return [_Column(c) for c in cols]
 
-        adapter = _Obj(
+        def get_relation(database: Any = None, schema: Any = None, identifier: Any = None, *_: Any, **__: Any) -> Any:
+            if self.assume_exists:
+                return Relation(database, schema, identifier)
+            if self.relations_exist:
+                self.db_assumed.add("get_relation")
+                return Relation(database, schema, identifier, type="table")
+            # "does this relation exist?" is a question for the database, and the SQL written for
+            # the answer "no" says nothing about the SQL dbt compiles when it does
+            self.db_calls.add("get_relation")
+            self.db_shape.add("get_relation")
+            return None
+
+        adapter = _Adapter(
+            self,
             dispatch=self._dispatch,
             type=lambda: self.adapter_type,
             quote=lambda x: f'"{x}"',
+            quote_as_configured=lambda x, *a, **k: x,
             get_columns_in_relation=get_columns_in_relation,
-            get_relation=lambda *a, **k: None,
-            get_missing_columns=lambda *a, **k: [],
-            list_relations_without_caching=lambda *a, **k: [],
+            get_relation=get_relation,
+            get_missing_columns=lambda *a, **k: unknown_list("get_missing_columns"),
+            list_relations_without_caching=lambda *a, **k: unknown_list("list_relations_without_caching"),
+            list_relations=lambda *a, **k: unknown_list("list_relations"),
+            list_schemas=lambda *a, **k: unknown_list("list_schemas"),
             Relation=Relation,
         )
 
@@ -436,16 +618,15 @@ class Renderer:
                 "adapter": adapter,
                 "target": self.target,
                 "execute": self.execute,
-                "is_incremental": lambda: self.incremental,
-                "should_full_refresh": lambda: False,
+                **self._render_mode,
                 "flags": _Obj(FULL_REFRESH=False, WHICH="compile", STORE_FAILURES=False, full_refresh=False),
                 "exceptions": _Obj(raise_compiler_error=raise_error, raise_not_implemented=raise_error, warn=_noop,
                                    raise_database_error=raise_error),  # fmt: skip
                 "log": lambda *a, **k: "",
                 "print": lambda *a, **k: "",
-                "run_query": db("run_query", lambda *a, **k: _NoResult()),
+                "run_query": lambda *a, **k: unknown("run_query"),
                 "statement": statement,
-                "load_result": db("run_query", lambda *a, **k: _NoResult()),
+                "load_result": lambda *a, **k: unknown("run_query"),
                 "store_result": lambda *a, **k: "",
                 "modules": _Obj(datetime=datetime, re=re, itertools=itertools),
                 "run_started_at": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
@@ -500,23 +681,68 @@ class Renderer:
             ns = self.env.globals["dbt_utils"]
             ns._macros["union_relations"] = union_relations
             ns._macros["star"] = star_wrapper
-            ns._macros["get_relations_by_pattern"] = lambda *a, **k: []
-            ns._macros["get_relations_by_prefix"] = lambda *a, **k: []
-            def tracked(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
-                def call(*a: Any, **k: Any) -> Any:
-                    self.db_calls.add(name)
-                    return fn(*a, **k)
-
-                return call
-
-            ns._macros["get_query_results_as_dict"] = tracked("get_query_results_as_dict", lambda *a, **k: _NoResult())
-            ns._macros["get_column_values"] = tracked(
-                "get_column_values", lambda *a, default=None, **k: default if default is not None else [])
-            ns._macros["get_single_value"] = tracked("get_single_value", lambda *a, default=None, **k: default)
+            ns._macros["get_relations_by_pattern"] = lambda *a, **k: self._unknown_list("get_relations_by_pattern")
+            ns._macros["get_relations_by_prefix"] = lambda *a, **k: self._unknown_list("get_relations_by_prefix")
+            ns._macros["get_query_results_as_dict"] = lambda *a, **k: self._unknown("get_query_results_as_dict")
+            # the values are the database's to give: the caller's ``default`` stands in, but a loop over
+            # it (a pivot, one UNION branch per value) is a shape nobody confirmed
+            ns._macros["get_column_values"] = lambda *a, default=None, **k: self._unknown_list("get_column_values", default)
+            ns._macros["get_single_value"] = lambda *a, **k: self._unknown("get_single_value")
             for name in ("_is_relation", "_is_ephemeral"):
                 ns._macros[name] = _noop
                 self.package_globals("dbt_utils")[name] = _noop
             self.package_globals("dbt_utils").update(union_relations=union_relations, star=star_wrapper)
+
+        if "fivetran_utils" in self.packages:
+            self._fivetran_macros(union_relations)
+        for package, name in _PREDICATES:
+            if name in self.packages.get(package, {}):
+                # the rows the predicate would have removed stay: every key, dependency and NOT NULL
+                # fact of the unfiltered rows also holds for the filtered ones
+                self.env.globals[package]._macros[name] = lambda *a, **k: "1=1"
+                self.package_globals(package)[name] = lambda *a, **k: "1=1"
+
+    def _fivetran_macros(self, union_relations: Callable[..., str]) -> None:
+        """Stand-ins for the fivetran_utils macros every Fivetran staging model is built from.
+
+        Without a database ``fill_staging_columns`` finds no source column and renders *every*
+        column as ``cast(null as <type>)``: constants, which collapse each grain downstream to a
+        single row.  The stand-in selects each expected column by name.  A column that is in
+        fact absent, and so a NULL constant in the compiled SQL, is then read as an ordinary
+        column, about which nothing is claimed.
+        """
+        ns = self.env.globals["fivetran_utils"]
+        original = ns._macros.get("fill_staging_columns")
+        bq = self.adapter_type in ("bigquery", "spark", "databricks")
+
+        def quoted(col: Any) -> str:
+            name = str(col.get("name") if hasattr(col, "get") else col)
+            if hasattr(col, "get") and col.get("quote"):
+                return f"`{name}`" if bq else f'"{name.upper() if self.adapter_type == "snowflake" else name}"'
+            return name
+
+        def fill_staging_columns(source_columns: Any = (), staging_columns: Any = ()) -> str:
+            if not isinstance(source_columns, _UnknownList) and original is not None:
+                return original(source_columns, staging_columns)
+            out = []
+            for col in staging_columns or []:
+                alias = col.get("alias") if hasattr(col, "get") and col.get("alias") else None
+                out.append(f"\n    {quoted(col)} as {alias or quoted(col)}")
+            return ",".join(out)
+
+        def union_custom(relations: Any = (), aliases: Any = None, column_override: Any = None, include: Any = (),
+                         exclude: Any = (), source_column_name: str | None = "_dbt_source_relation",
+                         where: str | None = None) -> str:  # fmt: skip
+            return union_relations(relations, source_column_name=source_column_name, where=where)
+
+        def union_plain(relations: Any = (), aliases: Any = None, column_override: Any = None, include: Any = (),
+                        exclude: Any = (), source_column_name: str | None = None) -> str:  # fmt: skip
+            return union_relations(relations, source_column_name=source_column_name)
+
+        for name, fn in (("fill_staging_columns", fill_staging_columns), ("union_relations_custom", union_custom),
+                         ("default__union_relations_custom", union_custom), ("union_relations", union_plain)):  # fmt: skip
+            ns._macros[name] = fn
+            self.package_globals("fivetran_utils")[name] = fn
 
     def _render_value(self, value: Any, depth: int = 0) -> Any:
         """Render Jinja inside a ``dbt_project.yml`` var, as dbt does when it loads the project.
@@ -551,7 +777,11 @@ class Renderer:
         g["database"] = (this.database if this else None) or self.target.database
         self.incremental = incremental
         self.depth = 0
+        self.assume_exists = 0
         self.db_calls = set()
+        self.db_shape = set()
+        self.db_assumed = set()
+        self.db_values = 0
         # a package's models call that package's macros without a prefix
         pkg_globals = self.package_globals(package) if package and package != self.project_name else None
         try:

@@ -168,3 +168,23 @@ def test_merge_key_built_from_nullable_concat_is_flagged(g):
     assert d is not None and d.code == "GL08" and d.severity == "warning"
     assert "unique_id" in d.message and "MERGE" in d.message
     assert nullable_key(a.rel, ["order_id"]) is None
+
+
+# dbt_utils.generate_surrogate_key on Trino: lower(to_hex(md5(to_utf8(...)))).  sqlglot reads md5() as a
+# binary digest and lower(to_hex()) as one function; to_utf8 is exactly injective.
+TRINO_SK = ("lower(to_hex(md5(to_utf8(cast(coalesce(cast(order_id as varchar), '_dbt_utils_surrogate_key_null_') || '-' || "
+            "coalesce(cast(line_no as varchar), '_dbt_utils_surrogate_key_null_') as varchar)))))")
+TRINO = [
+    (f"select {TRINO_SK} as sk, qty from order_items", "(sk)"),
+    ("select to_hex(md5(to_utf8(cast(order_id as varchar)))) as sk from orders", "(sk)"),
+    ("select to_hex(sha1(to_utf8(cast(order_id as varchar)))) as sk from orders", "(sk)"),
+    ("select to_utf8(cast(order_id as varchar)) as b from orders", "(b)"),
+    # a hash that leaves part of the key out identifies nothing
+    ("select lower(to_hex(md5(to_utf8(cast(order_id as varchar))))) as sk, qty from order_items", "unknown"),
+]
+
+
+@pytest.mark.parametrize("sql,expected", TRINO)
+def test_surrogate_keys_on_trino(g, sql, expected):
+    assert g.grain(sql, "trino") == expected
+    assert g.grain(sql, "trino", options=Options.strict()) == "unknown"

@@ -68,7 +68,8 @@ Useful options for `sql`:
 | `--catalog grains.json` | known tables and their keys (JSON or YAML) |
 | `--manifest target/manifest.json` | take table grains from a dbt project |
 | `--format text\|json\|annotate` | `annotate` prints the SQL back with the grain as comments |
-| `--strict` | use no injectivity assumptions (see below) |
+| `--strict` | use no assumptions (see below) |
+| `--conventions dune` | assume the keys a naming convention gives undeclared tables (see below) |
 | `--fail-on fanout` | exit 1 on a kind of finding: `fanout`, `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
 | `-v` | also report grain-preserving joins |
 
@@ -101,6 +102,10 @@ The bracket after a key is its *basis*: the facts the proof used, such as `[ROW_
 | GL07 | something the analysis could not see |
 | GL08 | a declared merge key (`unique_key`) may be NULL, so a MERGE re-inserts those rows |
 
+A fan-out whose repeated rows the same SELECT groups away, with no `SUM`, `AVG` or `COUNT(x)`
+reading them, is *absorbed*: shown as information, not as a warning. `GL05` covers `SUM`,
+`AVG`, `COUNT(x)` and `COUNTIF`; `COUNT(*)` and anything `DISTINCT` are left alone.
+
 A fan-out is judged against the keys grainlint knows. If a table has a second key that no
 test or constraint declares, a join on it is reported as a fan-out until it is declared.
 
@@ -109,6 +114,37 @@ key that needs one: a hash of a key does not collide (`assume:hash`), a cast kee
 distinct (`assume:cast`), `a || '-' || b` keeps pairs distinct (`assume:concat`), and
 `COALESCE(x, '<sentinel>')` does not collide with a real value (`assume:coalesce`). They are
 what makes `dbt_utils.generate_surrogate_key` traceable. `--strict` turns them off.
+
+**Convention packs.** A raw table has no test, so its grain is unknown and every join to it is
+a `GL03`. Often the platform fixes the key by convention. A pack states such rules once, and
+`--conventions <pack>` (or `vars: {grainlint: {conventions: [dune]}}` in `dbt_project.yml`)
+assumes them:
+
+```yaml
+# conventions.yml             grainlint dbt --conventions conventions.yml
+rules:
+  - match: "raw_*.*_events"   # glob on <schema or dbt source name>.<table>
+    unique: [[event_id]]      # unique where non-NULL, like a dbt unique test
+    keys: [[batch, line_no]]  # unique with NULL counted as a value
+    depends: {event_id: [occurred_at]}       # for rows whose event_id is not NULL
+  - match: "*"
+    scope: any                # every relation with these columns, CTEs included
+    derived: {order_date: [order_month]}     # computed from it: holds for NULL too
+```
+
+The built-in pack `dune` covers Dune's decoded tables: `<project>_<chain>.<Contract>_evt_<Event>`
+is one row per `(evt_tx_hash, evt_index)`, `…_call_<function>` per `(call_tx_hash,
+call_trace_address)`, `<chain>.logs` per `(tx_hash, index)`, `<chain>.traces` per `(tx_hash,
+trace_address)`, Solana `instruction_calls` and decoded calls per `(tx_id,
+outer_instruction_index, inner_instruction_index)`; the block columns of a row follow from its
+transaction, and `block_month` from `block_date` from `block_time`. With it a join to such a
+table on the transaction alone is a `GL02` fan-out instead of a `GL03`, and a join on its whole
+key is many-to-one. A join on columns the convention says nothing about (a pool address) stays
+`GL03`: the row identity of a raw table tells nothing about its other columns.
+
+These are assumptions about data grainlint cannot see, not proofs. A key or dependency taken
+from a pack carries `convention:<pack>` in its basis, a test proven with its help lists it
+among its assumptions, and `--strict` ignores every pack. No pack is used unless named.
 
 ## dbt
 
@@ -129,11 +165,23 @@ package macros); a compiled manifest is used as it is. Jinja inside `dbt_project
 rendered too, as dbt does (`"{{ env_var('START', '2024-01-01') }}"`).
 
 There is no database, so a macro that asks one (`run_query`, `dbt_utils.get_column_values`,
-`adapter.get_columns_in_relation` on a relation whose columns are not documented) gets an
-empty answer. When that leaves SQL that does not parse, the model is reported as
-`needs-database` rather than as a parse error: run `dbt compile` and point grainlint at that
-manifest to analyse it. Documented columns (from the YAML) answer
-`get_columns_in_relation`.
+`adapter.get_relation`, `adapter.get_columns_in_relation` on a relation whose columns are not
+documented) gets an answer nobody gave. The rule is that such an answer never creates a fact:
+
+* pasted into the SQL as a **value** (`where loaded_at > '{{ max_loaded_at }}'`) it is read as
+  a constant whose value is not known;
+* used to decide the **shape** of the SQL (a loop over the columns of a relation, a pivot over
+  the values of a column, `{% if relation is none %}`) it makes the model `needs-database`:
+  nothing is inferred from that render, and its grain is unknown to its children. Run
+  `dbt compile` and point grainlint at that manifest to analyse it. A render that does not
+  parse because of such a lookup is reported the same way, rather than as a parse error.
+
+Documented columns (from the YAML) answer `get_columns_in_relation`. The macros every
+Fivetran package builds its staging models from (`fivetran_utils.fill_staging_columns`,
+`union_connections`, `union_data`) have stand-ins that need no answer: each expected column
+is selected by name from the source table. `--assume-relations-exist` answers
+`adapter.get_relation` with "it exists", which is what `dbt compile` finds in a loaded
+warehouse; models rendered that way say so in their notes.
 
 Tests switched off with `enabled: false` are not facts, so the grains they assert are
 unknown; the report warns when a project has any. `--use-disabled-tests` takes them as facts.
@@ -148,9 +196,30 @@ Each `unique` test gets a verdict:
 | `unproven` | the test is doing real work. Keep it |
 | `conditional` | has a `where` filter; not evaluated |
 
+"Proven" follows the DAG: the proof may rest on the grain inferred from the SQL of an upstream
+table, which holds as long as every row in that table was written by that SQL. A manual insert
+or a backfill breaks it, and the downstream test is then the only check left. With
+`--conservative-tests` a test counts as redundant only when its proof needs no such table: the
+model's own SQL, upstream views, and upstream tests that still run.
+
 A proven test can also be flagged *wider than needed* when a subset of its columns is already
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
 grain and reported when they are coarser or wider than what the query produces.
+
+A declared key that nothing proves is `unknown` and not reported: most incremental models read
+tables without a declared key. It is reported as `unproven` when the query shows how a
+duplicate arises:
+
+* the query contains a fan-out join;
+* its rows are one per some finer identity whose columns are not selected, and nothing
+  (`GROUP BY`, `DISTINCT`, `ROW_NUMBER() = 1`) reduces them: `select 'mine' as project,
+  tx_hash, evt_index from all_trades`, when `all_trades` is unique on `(project, tx_hash,
+  evt_index)`;
+* the key holds within each branch of a `UNION ALL`, but no column tells the branches apart
+  (a `ROW_NUMBER()` computed per branch and used as the key after the union).
+
+A merge `unique_key` with a column that is a literal NULL in some branch (or that a convention
+pack marks as nullable) is reported as `nullable` (`GL08`): a MERGE never matches a NULL key.
 
 `docs/findings-gitlab.md` is what this found on GitLab's public dbt project (3,529 models).
 

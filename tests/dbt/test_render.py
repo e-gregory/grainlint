@@ -99,11 +99,21 @@ def test_is_incremental_branches():
     assert r.render(raw) == "select * from t"  # the flag does not leak into the next render
 
 
-def test_queries_at_compile_time_yield_an_empty_result():
+def test_queries_at_compile_time_yield_an_unknown_result():
     r = renderer()
     raw = """{% set res = run_query('select 1') %}{% if execute %}{% for row in res.rows %}{{ row[0] }},{% endfor %}{% endif %}
 select '{{ res.columns[0].values()[0] }}' as v, {{ res | length }} as n"""
-    assert one_line(r.render(raw)) == "select '' as v, 0 as n"
+    # as a value the result is a placeholder; looping over it and measuring it shaped the SQL
+    assert one_line(r.render(raw)) == "select '__grainlint_db_value__1' as v, 0 as n"
+    assert r.db_calls == {"run_query"} and r.db_shape == {"run_query"}
+
+
+def test_a_query_result_used_only_as_a_value_does_not_shape_the_sql():
+    r = renderer()
+    raw = "{% set d = run_query('select max(d) from t').columns[0].values()[0] %}select * from t where d > '{{ d }}' and e > {{ d }}"
+    assert r.render(raw) == "select * from t where d > '__grainlint_db_value__1' and e > __grainlint_db_value__2"
+    assert r.db_calls == {"run_query"} and r.db_shape == set()
+    assert r.render("select 1") == "select 1" and r.db_calls == set()  # nothing leaks into the next render
 
 
 def test_statement_blocks_and_load_result():

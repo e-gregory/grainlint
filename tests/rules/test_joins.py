@@ -47,6 +47,16 @@ INNER = [
     ("select o.order_id from orders o cross join customers c", "unknown", ["cross"]),
     # cross join with a single-row relation preserves the grain
     ("select o.order_id, t.m from orders o cross join (select max(amount) m from orders) t", "(order_id)", ["many_to_one"]),
+    # ... and so does a single-row relation on the left, attached with ON TRUE (BigQuery's "count the input" idiom)
+    ("select t.n, o.order_id from (select count(*) n from orders) t left join orders o on true", "(order_id)", ["one_to_many"]),
+    ("select t.n, o.order_id from (select count(*) n from orders) t join orders o on o.amount > t.n", "(order_id)", ["one_to_many"]),
+    # a flag column of the joined relation makes it unique, in ON or in WHERE
+    ("select o.order_id, e.type from orders o left join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+     " as is_latest from events) e on e.user_id = o.customer_id and e.is_latest", "(order_id)", ["many_to_one"]),
+    ("select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+     " as is_latest from events) e on e.user_id = o.customer_id where e.is_latest", "(order_id)", ["many_to_one"]),
+    ("select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+     " as is_latest from events) e on e.user_id = o.customer_id", "unknown", ["unknown"]),
     # no equality at all
     ("select o.order_id, r.day, r.currency from orders o join daily_rates r on r.day < o.created_at",
      "(currency, day, order_id)", ["many_to_many"]),
@@ -193,6 +203,15 @@ DOUBLE = [
     # the lookup side of a many-to-one join is repeated once per fact row
     ("select sum(c.customer_id) from orders o join customers c on c.customer_id = o.customer_id", ["c"]),
     ("select o.order_id from orders o join order_items i on i.order_id = o.order_id group by 1 having sum(o.amount) > 10", ["o"]),
+    # counting the rows of the repeated side counts the copies too
+    ("select o.customer_id, count(o.order_id) from orders o join order_items i on i.order_id = o.order_id group by 1", ["o"]),
+    ("select o.customer_id, count_if(o.amount > 5) from orders o join order_items i on i.order_id = o.order_id group by 1", ["o"]),
+    ("select o.customer_id, count(case when o.status = 'paid' then o.order_id end) from orders o "
+     "join order_items i on i.order_id = o.order_id group by 1", ["o"]),
+    # COUNT(*) counts the joined rows, which is what it says; DISTINCT does not care
+    ("select o.customer_id, count(*), count(1), count(distinct o.order_id) from orders o "
+     "join order_items i on i.order_id = o.order_id group by 1", []),
+    ("select o.customer_id, count(i.line_no) from orders o join order_items i on i.order_id = o.order_id group by 1", []),
     # not double counting
     ("select sum(i.qty) from orders o join order_items i on i.order_id = o.order_id", []),
     ("select sum(o.amount) from orders o join customers c on c.customer_id = o.customer_id", []),
@@ -424,3 +443,33 @@ def test_lead_validity_range_is_lost_when_rows_are_repeated(g):
         "and o.created_at < t.nxt"
     )
     assert g.cards(sql, "snowflake")[-1] != "many_to_one"
+
+
+ABSORBED = [
+    # the point of the join: the many side is summed per row of the one side
+    ("select o.order_id, sum(i.qty) q, count(*) n, max(o.amount) m from orders o join order_items i on i.order_id = o.order_id "
+     "group by 1", True),
+    ("select o.customer_id, sum(i.qty) from orders o join order_items i on i.order_id = o.order_id group by 1", True),
+    ("select o.customer_id, i.product_id, max(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1, 2",
+     True),
+    ("select distinct o.customer_id from orders o join order_items i on i.order_id = o.order_id", False),  # no GROUP BY
+    # an additive aggregate reads the repeated side: a warning, with or without a GL05
+    ("select o.customer_id, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
+    ("select o.customer_id, sum(o.amount * i.qty) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
+    ("select i.line_no, sum(o.amount) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
+    ("select o.customer_id, count(o.order_id) from orders o join order_items i on i.order_id = o.order_id group by 1", False),
+    # no aggregation in this SELECT: the repeated rows are the result
+    ("select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id", False),
+    ("with j as (select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id) "
+     "select order_id, max(qty) from j group by 1", False),
+]
+
+
+@pytest.mark.parametrize("sql,absorbed", ABSORBED)
+def test_fan_out_absorbed_by_group_by(g, sql, absorbed):
+    a = g(sql)
+    (j,) = a.joins
+    assert j.cardinality == "one_to_many"
+    assert j.absorbed is absorbed
+    assert j.fans_out is not absorbed and j.severity == ("info" if absorbed else "warning")
+    assert ("absorbed by this SELECT's GROUP BY" in j.message) is absorbed
