@@ -67,6 +67,7 @@ def _analyze(analyze_manifest, manifest, args: argparse.Namespace, variables):
         trust_constraints=getattr(args, "trust_constraints", False),
         assume_relations_exist=getattr(args, "assume_relations_exist", False),
         conventions=getattr(args, "conventions", None) or None,
+        conservative_tests=getattr(args, "conservative_tests", False),
     )  # fmt: skip
 
 
@@ -223,6 +224,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-trust-unique-key", action="store_true",
                         help="do not take an incremental model's unique_key as the table's key unless the SQL proves it")  # fmt: skip
         sp.add_argument("--trust-constraints", action="store_true", help="treat model contract constraints as facts")
+        sp.add_argument("--conservative-tests", action="store_true",
+                        help="count a unique test as redundant only when its proof rests on upstream tests, "
+                             "not on the grain inferred from the SQL of an upstream table")  # fmt: skip
         sp.add_argument("--assume-relations-exist", action="store_true",
                         help="offline rendering: answer adapter.get_relation with 'it exists' instead of reporting "
                              "the model as needs-database")  # fmt: skip

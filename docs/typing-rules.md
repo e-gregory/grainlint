@@ -319,6 +319,14 @@ taken as facts for *downstream* models; for the model itself each test gets a ve
 | `unproven` | the analysis cannot derive it. The test is doing real work |
 | `conditional` | the test has a `where` filter and was not evaluated |
 
+**Conservative mode** (`--conservative-tests`). The induction over the DAG treats the grain
+inferred for an upstream model as a fact. For a view or an ephemeral model that is exact: it
+is its SQL. For a table, an incremental model or a snapshot it assumes that every stored row
+was written by that SQL. In conservative mode each model is typed a second time against a
+catalog in which stored relations carry only the facts their own tests assert (no inferred
+key, and no `unique_key`). A `proven` test is `independent` when that second typing proves it
+too, and only independent tests are listed as redundant.
+
 A proven test may also be marked **wider than needed**: a strict subset of its columns is
 already a key, so the test would keep passing after the real key had broken.
 
