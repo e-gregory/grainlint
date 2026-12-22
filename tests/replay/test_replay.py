@@ -3,24 +3,41 @@ versions may not gain warnings. See ``bench.py`` for the verdicts and ``README.m
 
 After an intended change, ``python -m tests.replay --update`` rewrites ``expected.json``; the
 scorecard is printed at the end of the pytest run.
+
+The whole benchmark takes about 30 s on four cores and several minutes on a two-core CI runner,
+and CI runs the fast tests on three Pythons. So under CI only Python 3.12 runs it whole; the
+others run the *quick* subset: the default configuration, without the five cases that type a
+large upstream project. ``GRAINLINT_REPLAY=full`` or ``quick`` overrides the choice.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import sys
 
 import pytest
 
 from . import bench
 
 CASES = bench.load_cases()
+FULL = os.environ.get("GRAINLINT_REPLAY") == "full" or (
+    os.environ.get("GRAINLINT_REPLAY") != "quick" and (not os.environ.get("CI") or sys.version_info[:2] == (3, 12))
+)
 
 
 @pytest.fixture(scope="module")
 def results() -> dict[str, dict[str, bench.Result]]:
-    res = bench.run_all(CASES)
-    bench.LAST_SCORECARD.append(bench.scorecard(res))
+    if FULL:
+        res = bench.run_all(CASES)
+        bench.LAST_SCORECARD.append(bench.scorecard(res))
+    else:
+        quick = [c for c in CASES if c.id not in bench.HEAVY]
+        res = bench.run_all(quick, ["default"])
+        bench.LAST_SCORECARD.append(
+            f"quick subset: {len(quick)} of {len(CASES)} cases, default configuration only "
+            "(the full scorecard: python -m tests.replay)\n"
+        )
     return res
 
 

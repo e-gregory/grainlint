@@ -47,6 +47,11 @@ Spellbook cases). `test_replay.py` fails when a verdict drops (caught to partial
 partial to missed) or a case gains post-fix alarms, and also when a case improves without
 `expected.json` being updated, so that an improvement cannot be lost again unnoticed.
 
+In CI the fast tests run on three Pythons on two-core runners, where the whole benchmark takes
+minutes. There only Python 3.12 runs it whole; the others run a quick subset (default
+configuration, without the five cases that type a large upstream project, about 3 s).
+`GRAINLINT_REPLAY=full|quick` overrides this; locally the whole benchmark runs.
+
 ## Tuned and held-out cases
 
 The 58 *tuned* cases were collected and scored before grainlint's real-world fixes

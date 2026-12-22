@@ -276,6 +276,8 @@ def _run_unit(unit: tuple[Case, str]) -> Result:
 
 #: rough seconds per case (whole upstream projects to type), to schedule the slow ones first
 _COST = {"sb_9371": 14, "sb_8749": 8, "sb_9555": 8, "sb_10047": 4, "sb_9928": 2, "sb_7083": 1}
+#: the cases left out of the quick subset (see test_replay.py)
+HEAVY = frozenset(c for c, s in _COST.items() if s >= 2)
 
 
 # --------------------------------------------------------------------------- report
