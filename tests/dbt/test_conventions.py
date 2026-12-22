@@ -39,7 +39,8 @@ def test_without_a_pack_raw_tables_have_no_grain():
 
 def test_a_pack_gives_sources_their_keys_and_says_so():
     pa = analyze_manifest(project().data, conventions=["dune"])
-    assert pa.conventions == ["dune"] and pa.to_dict()["conventions"] == ["dune"]
+    assert pa.conventions == ["dune"]
+    assert pa.to_dict()["conventions"] == ["dune"]
     src = pa.by_name("dex_ethereum.Pair_evt_Swap")
     assert src.grain == "(evt_index, evt_tx_hash)?"
     trades = pa.by_name("trades")
@@ -49,18 +50,23 @@ def test_a_pack_gives_sources_their_keys_and_says_so():
     (t,) = trades.tests
     assert t.verdict == "unproven"  # unique_combination_of_columns also counts NULL keys; the convention is lax
     (j,) = pa.by_name("with_calls").joins
-    assert j.cardinality == "many_to_many" and j.fans_out
+    assert j.cardinality == "many_to_many"
+    assert j.fans_out
     assert "(c.call_trace_address, c.call_tx_hash)?" in j.message
 
 
 def test_a_test_proven_by_convention_lists_the_assumption():
     m = project()
     m.unique("trades", "evt_index")  # not implied
-    m.model("one_per_log", f"select evt_tx_hash, evt_index from {SWAP} where evt_tx_hash is not null and evt_index is not null")
+    m.model(
+        "one_per_log",
+        f"select evt_tx_hash, evt_index from {SWAP} where evt_tx_hash is not null and evt_index is not null",
+    )
     m.combo("one_per_log", ["evt_tx_hash", "evt_index"])
     pa = analyze_manifest(m.data, conventions=["dune"])
     (t,) = pa.by_name("one_per_log").tests
-    assert t.verdict == "proven" and t.assumptions == ["convention:dune"]
+    assert t.verdict == "proven"
+    assert t.assumptions == ["convention:dune"]
     assert pa.redundant_tests(include_assumed=False) == []
     assert pa.summary()["unique_tests_proven_without_assumptions"] == 0
 

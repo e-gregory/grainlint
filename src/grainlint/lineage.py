@@ -11,10 +11,12 @@ from __future__ import annotations
 import gzip
 import json
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .dbt.project import ModelResult, ProjectAnalysis
 from .relation import key_to_dict
+
+if TYPE_CHECKING:
+    from .dbt.project import ModelResult, ProjectAnalysis
 
 #: worst first: the class of an edge is the worst cardinality among the joins that use it
 EDGE_ORDER = ["many_to_many", "cross", "one_to_many", "unknown", "range", "explode", "one_to_one", "many_to_one", "semi", "anti"]  # fmt: skip
@@ -74,9 +76,9 @@ def project_lineage(pa: ProjectAnalysis) -> dict[str, Any]:
         unk = sum(1 for j in r.joins if j.cardinality == "unknown")
         dbl = sum(1 for x in issues if x.code == "fanout-aggregate")
         bad = sum(1 for d in r.declared if d.verdict in ("coarser", "narrower", "unproven"))
-        for key, val in (("fanout", fan), ("unknown", unk), ("double", dbl), ("misdeclared", bad)):
-            if val:
-                n[key] = val
+        n.update(
+            {key: val for key, val in (("fanout", fan), ("unknown", unk), ("double", dbl), ("misdeclared", bad)) if val}
+        )
         if tests:
             n["tests"] = tests
         nodes.append(n)
@@ -102,7 +104,7 @@ def node_detail(r: ModelResult) -> dict[str, Any]:
         "joins": [{"line": j.line, "kind": j.kind, "cardinality": j.cardinality, "message": j.message, "severity": j.severity}
                   for j in r.joins],
         "issues": [{"code": i.code, "line": i.line, "message": i.message, "severity": i.severity}
-                   for i in (r.analysis.issues if r.analysis else []) if i.code in ("fanout-aggregate",)],
+                   for i in (r.analysis.issues if r.analysis else []) if i.code == "fanout-aggregate"],
         "notes": list(r.notes), "per_run_only": r.per_run_only,
     }  # fmt: skip
     if r.error:
@@ -163,7 +165,5 @@ def write_site_data(pa: ProjectAnalysis, outdir: str, *, title: str | None = Non
         "title": title or pa.manifest.project_name, "project": pa.manifest.project_name, "adapter": pa.manifest.adapter_type,
         "nodes": len(graph["nodes"]), "edges": len(graph["edges"]), "shards": shards, "compressed": compress, "summary": s,
     }  # fmt: skip
-    for k, v in (("source", source), ("license", license), ("focus", focus)):
-        if v:
-            entry[k] = v
+    entry.update({k: v for k, v in (("source", source), ("license", license), ("focus", focus)) if v})
     return entry

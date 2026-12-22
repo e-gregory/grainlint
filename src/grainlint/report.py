@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .dbt.project import ModelResult, ProjectAnalysis
 from .relation import format_key
+
+if TYPE_CHECKING:
+    from .dbt.project import ModelResult, ProjectAnalysis
 
 __all__ = ["project_markdown", "project_text"]
 
@@ -26,13 +28,19 @@ def project_text(pa: ProjectAnalysis) -> str:
     cross = f", {c['cross']} cross" if c.get("cross") else ""
     lines = [
         f"{pa.manifest.project_name or 'project'}: {s['models']} models, {s['analysed']} analysed in {s['seconds']}s",
-        f"  grain known for {s['grain_known']} models ({s['grain_inferred']} inferred from SQL, "
-        f"{s['grain_origin'].get('tested', 0)} from tests, {s['grain_origin'].get('declared', 0)} declared)",
-        f"  unique tests: {s['unique_tests']} total, {s['unique_tests_proven']} already proven by static analysis "
-        f"({s['unique_tests_proven_without_assumptions']} without any assumption), "
-        f"{s['unique_tests_implied_by_sibling']} implied by another test",
-        f"  joins: {s['joins']} total, {fan} fan-out{cross}, {c.get('unknown', 0)} unknown granularity, "
-        f"{c.get('many_to_one', 0)} many-to-one, {c.get('one_to_one', 0)} one-to-one",
+        (
+            f"  grain known for {s['grain_known']} models ({s['grain_inferred']} inferred from SQL, "
+            f"{s['grain_origin'].get('tested', 0)} from tests, {s['grain_origin'].get('declared', 0)} declared)"
+        ),
+        (
+            f"  unique tests: {s['unique_tests']} total, {s['unique_tests_proven']} already proven by static analysis "
+            f"({s['unique_tests_proven_without_assumptions']} without any assumption), "
+            f"{s['unique_tests_implied_by_sibling']} implied by another test"
+        ),
+        (
+            f"  joins: {s['joins']} total, {fan} fan-out{cross}, {c.get('unknown', 0)} unknown granularity, "
+            f"{c.get('many_to_one', 0)} many-to-one, {c.get('one_to_one', 0)} one-to-one"
+        ),
         f"  declared unique_key checks: {s['declared_checked']} checked, {s['declared_issues']} not proven or mismatched",
         f"  double-counting aggregates: {len(pa.double_counts())}",
     ]
@@ -69,7 +77,7 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
         "",
     ]  # fmt: skip
     if s.get("unique_tests_disabled"):
-        out += [f"> **Warning:** {_disabled_warning(s['unique_tests_disabled']).strip()[len('warning: '):]}", ""]
+        out += [f"> **Warning:** {_disabled_warning(s['unique_tests_disabled']).strip()[len('warning: ') :]}", ""]
 
     def section(title: str, rows: list[str], total: int, blurb: str) -> None:
         out.append(f"## {title} ({total})")
@@ -92,7 +100,7 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
 
     wide = [(r, t) for r in pa.models() for t in r.tests if t.narrower]
     rows = [f"- `{r.name}`: test on ({', '.join(t.test.columns)}) but ({', '.join(t.narrower)}) alone is already unique"
-            for r, t in wide]  # fmt: skip
+            for r, t in wide if t.narrower]  # fmt: skip
     section("Unique tests on a wider key than the grain", rows, len(wide),
             "The tested column combination contains a smaller key, so the test is weaker than the model's real grain.")  # fmt: skip
 

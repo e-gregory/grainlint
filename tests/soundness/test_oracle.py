@@ -13,15 +13,14 @@ import pytest
 
 from grainlint import Catalog, RelType
 from grainlint.props import ALL, FD, Key, Props
-
-from ..conftest import SHOP
-from ..support.fuzz import load, random_schema
-from ..support.oracle import check_relation
+from tests.conftest import SHOP
+from tests.support.fuzz import load, random_schema
+from tests.support.oracle import check_relation
 
 F = frozenset
 
 
-@pytest.fixture()
+@pytest.fixture
 def con():
     c = duckdb.connect()
     c.execute("create table t (a integer, b integer, c integer)")
@@ -51,17 +50,22 @@ def test_true_claims_pass(con):
 @pytest.mark.parametrize(
     "props, kind",
     [
-        (dict(keys=(Key(F(["a"])),)), "key"),                      # a = 4 twice
-        (dict(keys=(Key(F(["b"]), strict=False),)), "key"),        # b = 10 twice among non-NULLs
-        (dict(keys=(Key(F(["a", "c"])),)), "key"),
-        (dict(keys=(Key(F()),)), "key"),                           # not a single row
-        (dict(keys=(Key(F(["missing"])),)), "key"),
-        (dict(notnull=F(["b"])), "notnull"),
-        (dict(consts={"a": "1"}), "const"),
-        (dict(fds=(FD(F(["a"]), F(["b"])),)), "fd"),               # a = 4 maps to NULL and 20
-        (dict(fds=(FD(F(), F(["a"])),)), "fd"),
-        (dict(fds=(FD(F(["a"]), F(["c"]), nn_rhs=True), FD(F(["c"]), F(["b"]), nn_rhs=True)),), "fd"),
-        (dict(fds=(FD(F(["c"]), F(["b"]), lax=True),)), "fd"),
+        ({"keys": (Key(F(["a"])),)}, "key"),  # a = 4 twice
+        ({"keys": (Key(F(["b"]), strict=False),)}, "key"),  # b = 10 twice among non-NULLs
+        ({"keys": (Key(F(["a", "c"])),)}, "key"),
+        ({"keys": (Key(F()),)}, "key"),  # not a single row
+        ({"keys": (Key(F(["missing"])),)}, "key"),
+        ({"notnull": F(["b"])}, "notnull"),
+        ({"consts": {"a": "1"}}, "const"),
+        ({"fds": (FD(F(["a"]), F(["b"])),)}, "fd"),  # a = 4 maps to NULL and 20
+        ({"fds": (FD(F(), F(["a"])),)}, "fd"),
+        (
+            {
+                "fds": (FD(F(["a"]), F(["c"]), nn_rhs=True), FD(F(["c"]), F(["b"]), nn_rhs=True)),
+            },
+            "fd",
+        ),
+        ({"fds": (FD(F(["c"]), F(["b"]), lax=True),)}, "fd"),
     ],
 )
 def test_false_claims_are_caught(con, props, kind):
@@ -114,7 +118,12 @@ def test_shop_data_satisfies_the_shop_catalog_and_is_not_trivial(shop_dbs):
     # the data must be able to refute plausible but undeclared keys
     refuted = 0
     for con in shop_dbs:
-        for name, cols in (("orders", ["customer_id"]), ("order_items", ["order_id"]), ("payments", ["order_id"]), ("events", ["event_id"])):
+        for name, cols in (
+            ("orders", ["customer_id"]),
+            ("order_items", ["order_id"]),
+            ("payments", ["order_id"]),
+            ("events", ["event_id"]),
+        ):
             wrong = RelType(tuple(SHOP[name]["columns"]), False, Props(keys=(Key(F(cols)),)))
             refuted += bool(check_relation(con, name, wrong))
     assert refuted >= 12

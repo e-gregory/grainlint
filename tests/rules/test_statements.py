@@ -65,14 +65,16 @@ def test_parse_error_is_reported_not_raised():
     a = analyze("select order_id,\nfrom orders where (")
     assert a.error
     (i,) = a.issues
-    assert i.code == "parse-error" and i.line is not None
+    assert i.code == "parse-error"
+    assert i.line is not None
     assert a.grain == "unknown"
 
 
 def test_empty_and_comment_only_input():
     for sql in ("", "   ", "-- nothing here\n"):
         a = analyze(sql)
-        assert a.grain == "unknown" and a.selects == []
+        assert a.grain == "unknown"
+        assert a.selects == []
 
 
 def test_catalog_dict_shorthand():
@@ -90,13 +92,15 @@ def test_qualified_table_names_resolve_by_suffix():
 
 def test_identifier_case_is_normalised():
     cat = {"Orders": {"columns": ["Order_ID"], "primary_key": ["ORDER_ID"]}}
-    assert analyze('select ORDER_ID from ORDERS', catalog=cat, dialect="snowflake").grain == "(order_id)"
+    assert analyze("select ORDER_ID from ORDERS", catalog=cat, dialect="snowflake").grain == "(order_id)"
 
 
 def test_to_dict_is_json_serialisable():
     import json
 
-    a = analyze("select o.order_id from orders o join c on c.id = o.c_id", catalog={"orders": {"primary_key": ["order_id"]}})
+    a = analyze(
+        "select o.order_id from orders o join c on c.id = o.c_id", catalog={"orders": {"primary_key": ["order_id"]}}
+    )
     d = json.loads(json.dumps(a.to_dict()))
     assert d["grain"] == "unknown"
     assert d["selects"][0]["joins"][0]["cardinality"] == "unknown"

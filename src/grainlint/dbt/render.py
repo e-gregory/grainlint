@@ -25,22 +25,25 @@ It is deliberately forgiving: anything it cannot render raises
 
 from __future__ import annotations
 
-import datetime
+import datetime  # noqa: ICN001 - dbt's Jinja context exposes the module itself as modules.datetime
 import itertools
 import json
 import os
 import re
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 try:  # pragma: no cover - exercised implicitly
     import jinja2
     import jinja2.ext
     import jinja2.sandbox
 except ImportError:  # pragma: no cover
-    jinja2 = None  # type: ignore[assignment]
+    jinja2 = None  # type: ignore[assignment]  # optional dependency: Renderer checks for it first
 
 
-from ..analyzer import DB_VALUE
+from grainlint.analyzer import DB_VALUE
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
 
 
 class RenderError(Exception):
@@ -88,18 +91,24 @@ class Relation:
 
     render = __str__
 
-    def include(self, database: bool = True, schema: bool = True, identifier: bool = True) -> "Relation":
-        parts = [p for p, keep in ((self.database, database), (self.schema, schema), (self.identifier, identifier)) if keep and p]
+    def include(self, database: bool = True, schema: bool = True, identifier: bool = True) -> Relation:
+        parts = [
+            p
+            for p, keep in ((self.database, database), (self.schema, schema), (self.identifier, identifier))
+            if keep and p
+        ]
         return Relation(self.database if database else None, self.schema if schema else None,
                         self.identifier if identifier else None, ".".join(parts))  # fmt: skip
 
-    def quote(self, **_: Any) -> "Relation":
+    def quote(self, **_: Any) -> Relation:
         return self
 
-    def replace_path(self, **kw: Any) -> "Relation":
-        return Relation(kw.get("database", self.database), kw.get("schema", self.schema), kw.get("identifier", self.identifier))
+    def replace_path(self, **kw: Any) -> Relation:
+        return Relation(
+            kw.get("database", self.database), kw.get("schema", self.schema), kw.get("identifier", self.identifier)
+        )
 
-    def incorporate(self, **_: Any) -> "Relation":
+    def incorporate(self, **_: Any) -> Relation:
         return self
 
     is_table = True
@@ -153,7 +162,7 @@ class _Unknown:
     is recorded: SQL whose shape rests on an answer nobody gave is not evidence of anything.
     """
 
-    def __init__(self, renderer: "Renderer", call: str):
+    def __init__(self, renderer: Renderer, call: str):
         self.__dict__["_r"] = renderer
         self.__dict__["_call"] = call
 
@@ -171,7 +180,7 @@ class _Unknown:
     def __call__(self, *_: Any, **__: Any) -> Any:
         return self
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         self._shape()
         return iter(())
 
@@ -224,7 +233,7 @@ class _Unknown:
         return f"{DB_VALUE}{self._r.db_values}"
 
 
-class _UnknownList(list):
+class _UnknownList(list[Any]):
     """A list only the database knows (the columns of a relation, the values of a column).
 
     It stands in as empty, or as the caller's ``default``, and records that the SQL's shape
@@ -232,7 +241,7 @@ class _UnknownList(list):
     (``values[0]``) is an unknown value.
     """
 
-    def __init__(self, renderer: "Renderer", call: str, items: Any = ()):
+    def __init__(self, renderer: Renderer, call: str, items: Any = ()):
         super().__init__(items or ())
         self._r = renderer
         self._call = call
@@ -240,7 +249,7 @@ class _UnknownList(list):
     def _shape(self) -> None:
         self._r.db_shape.add(self._call)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         self._shape()
         return super().__iter__()
 
@@ -265,7 +274,7 @@ class _UnknownList(list):
         self._shape()
         return super().__ne__(other)
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None
 
     def __str__(self) -> str:
         self._shape()
@@ -275,7 +284,7 @@ class _UnknownList(list):
 class _Adapter(_Obj):
     """``adapter``: what is not implemented here is a question for the database."""
 
-    def __init__(self, renderer: "Renderer", **kw: Any):
+    def __init__(self, renderer: Renderer, **kw: Any):
         super().__init__(**kw)
         self.__dict__["_r"] = renderer
 
@@ -340,7 +349,7 @@ class _Config:
 
 
 class _Namespace:
-    def __init__(self, name: str, macros: dict[str, Callable]):
+    def __init__(self, name: str, macros: dict[str, Callable[..., Any]]):
         self._name = name
         self._macros = macros
 
@@ -361,6 +370,9 @@ class _Namespace:
     def __getitem__(self, item: str) -> Any:
         return getattr(self, item)
 
+    def __setitem__(self, item: str, macro: Callable[..., Any]) -> None:
+        self._macros[item] = macro
+
 
 #: Macros that render ``select * from <relation>`` (or a UNION ALL of such) when
 #: ``adapter.get_relation`` finds the relation, and an empty relation when it does not.  Inside
@@ -378,7 +390,7 @@ _MACRO_RE = re.compile(r"{%-?\s*macro\s+([A-Za-z_][A-Za-z0-9_]*)")
 class _Macro:
     """Lazily compiled dbt macro; turns dbt's ``return()`` into a Python return."""
 
-    def __init__(self, renderer: "Renderer", package: str, name: str, sql: str):
+    def __init__(self, renderer: Renderer, package: str, name: str, sql: str):
         self.r = renderer
         self.package = package
         self.name = name
@@ -455,7 +467,10 @@ class Renderer:
         self.graph = graph or {}
         self.env = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"], autoescape=False)
         self.env.filters.update(as_bool=lambda x: x, as_native=lambda x: x, as_number=lambda x: x, as_text=lambda x: x)
-        self._render_mode: dict[str, Any] = {"is_incremental": lambda: self.incremental, "should_full_refresh": lambda: False}
+        self._render_mode: dict[str, Any] = {
+            "is_incremental": lambda: self.incremental,
+            "should_full_refresh": lambda: False,
+        }
         self.packages: dict[str, dict[str, _Macro]] = {}
         for m in macros.values():
             sql = m.get("macro_sql") or ""
@@ -463,8 +478,10 @@ class Renderer:
             found = _MACRO_RE.search(sql)
             if not found or found.group(1) != name:
                 continue  # tests, materializations, docs blocks
-            self.packages.setdefault(m.get("package_name") or "", {})[name] = _Macro(self, m.get("package_name") or "", name, sql)
-        self.internal = [p for p in self.packages if p == "dbt" or p.startswith("dbt_") and p[4:] in _ADAPTER_CHAIN]
+            self.packages.setdefault(m.get("package_name") or "", {})[name] = _Macro(
+                self, m.get("package_name") or "", name, sql
+            )
+        self.internal = [p for p in self.packages if p == "dbt" or (p.startswith("dbt_") and p[4:] in _ADAPTER_CHAIN)]
         self._pkg_globals: dict[str, dict[str, Any]] = {}
         tgt = {"name": "prod", "schema": "analytics", "database": "analytics", "type": adapter_type, "profile_name": "default",
                "threads": 1, "warehouse": "wh", "user": "user", "role": "role", "account": "account"}  # fmt: skip
@@ -485,20 +502,22 @@ class Renderer:
 
     def _lookup(self, name: str, package: str | None = None) -> _Macro | None:
         order = [package] if package else []
-        order += [self.project_name] + self.internal
+        order += [self.project_name, *self.internal]
         for p in order:
             m = self.packages.get(p or "", {}).get(name)
             if m is not None:
                 return m
         return None
 
-    def _dispatch(self, macro_name: str, macro_namespace: str | None = None, packages: Any = None) -> Callable:
+    def _dispatch(
+        self, macro_name: str, macro_namespace: str | None = None, packages: Any = None
+    ) -> Callable[..., Any]:
         if macro_namespace is None and "." in macro_name:
             macro_namespace, macro_name = macro_name.split(".", 1)
         search = [macro_namespace] if macro_namespace else []
-        search += [self.project_name] + self.internal
+        search += [self.project_name, *self.internal]
         if macro_namespace == "dbt":
-            search = [self.project_name] + self.internal
+            search = [self.project_name, *self.internal]
         for prefix in _ADAPTER_CHAIN.get(self.adapter_type, [self.adapter_type, "default"]):
             for p in search:
                 m = self.packages.get(p or "", {}).get(f"{prefix}__{macro_name}")
@@ -596,7 +615,7 @@ class Renderer:
         def fromjson(s: str, default: Any = None) -> Any:
             try:
                 return json.loads(s)
-            except Exception:
+            except Exception:  # noqa: BLE001 - dbt's fromjson returns the default on any failure
                 return default
 
         def fromyaml(s: str, default: Any = None) -> Any:
@@ -604,7 +623,7 @@ class Renderer:
                 import yaml
 
                 return yaml.safe_load(s)
-            except Exception:
+            except Exception:  # noqa: BLE001 - dbt's fromyaml returns the default on any failure
                 return default
 
         g.update(
@@ -620,8 +639,12 @@ class Renderer:
                 "execute": self.execute,
                 **self._render_mode,
                 "flags": _Obj(FULL_REFRESH=False, WHICH="compile", STORE_FAILURES=False, full_refresh=False),
-                "exceptions": _Obj(raise_compiler_error=raise_error, raise_not_implemented=raise_error, warn=_noop,
-                                   raise_database_error=raise_error),  # fmt: skip
+                "exceptions": _Obj(
+                    raise_compiler_error=raise_error,
+                    raise_not_implemented=raise_error,
+                    warn=_noop,
+                    raise_database_error=raise_error,
+                ),
                 "log": lambda *a, **k: "",
                 "print": lambda *a, **k: "",
                 "run_query": lambda *a, **k: unknown("run_query"),
@@ -639,14 +662,27 @@ class Renderer:
                 "toyaml": lambda v, *a, **k: json.dumps(v, default=str),
                 "set": lambda v=(), default=None: set(v),
                 "set_strict": lambda v=(): set(v),
-                "zip": lambda *a, default=None: list(zip(*a)),
-                "zip_strict": lambda *a: list(zip(*a)),
+                "zip": lambda *a, default=None: list(zip(*a, strict=False)),
+                "zip_strict": lambda *a: list(zip(*a, strict=False)),  # dbt's "strict" is about errors, not lengths
                 "local_md5": lambda s: __import__("hashlib").md5(str(s).encode()).hexdigest(),
-                "api": _Obj(Relation=_Obj(create=lambda database=None, schema=None, identifier=None, **k: Relation(database, schema, identifier)),
-                            Column=_Obj(translate_type=lambda t: t, string_type=lambda n=None: "varchar",
-                                        numeric_type=lambda *a: "numeric")),  # fmt: skip
-                "graph": _Obj(nodes=self.graph.get("nodes") or {}, sources=self.graph.get("sources") or {},
-                              exposures=self.graph.get("exposures") or {}, metrics=self.graph.get("metrics") or {}),
+                "api": _Obj(
+                    Relation=_Obj(
+                        create=lambda database=None, schema=None, identifier=None, **k: Relation(
+                            database, schema, identifier
+                        )
+                    ),
+                    Column=_Obj(
+                        translate_type=lambda t: t,
+                        string_type=lambda n=None: "varchar",
+                        numeric_type=lambda *a: "numeric",
+                    ),
+                ),
+                "graph": _Obj(
+                    nodes=self.graph.get("nodes") or {},
+                    sources=self.graph.get("sources") or {},
+                    exposures=self.graph.get("exposures") or {},
+                    metrics=self.graph.get("metrics") or {},
+                ),
                 "selected_resources": [],
                 "thread_id": "main",
                 "context": _Obj(),
@@ -664,7 +700,7 @@ class Renderer:
             for rel in relations or []:
                 head = f"cast('{rel}' as varchar) as {source_column_name}, " if source_column_name else ""
                 cond = f" where {where}" if where else ""
-                parts.append(f"(select {head}* from {rel}{cond})")
+                parts.append(f"(select {head}* from {rel}{cond})")  # noqa: S608 - rendered SQL to analyse, never executed
             return "\n union all \n".join(parts)
 
         def star(from_: Any = None, relation_alias: Any = False, except_: Any = (), prefix: str = "", suffix: str = "",
@@ -675,21 +711,21 @@ class Renderer:
         def star_wrapper(*args: Any, **kwargs: Any) -> str:
             kwargs.pop("from", None)
             kwargs.pop("except", None)
-            return star(None, **{k: v for k, v in kwargs.items() if k in ("relation_alias",)})
+            return star(None, **{k: v for k, v in kwargs.items() if k == "relation_alias"})
 
         if "dbt_utils" in self.packages:
-            ns = self.env.globals["dbt_utils"]
-            ns._macros["union_relations"] = union_relations
-            ns._macros["star"] = star_wrapper
-            ns._macros["get_relations_by_pattern"] = lambda *a, **k: self._unknown_list("get_relations_by_pattern")
-            ns._macros["get_relations_by_prefix"] = lambda *a, **k: self._unknown_list("get_relations_by_prefix")
-            ns._macros["get_query_results_as_dict"] = lambda *a, **k: self._unknown("get_query_results_as_dict")
+            ns = self._namespace("dbt_utils")
+            ns["union_relations"] = union_relations
+            ns["star"] = star_wrapper
+            ns["get_relations_by_pattern"] = lambda *a, **k: self._unknown_list("get_relations_by_pattern")
+            ns["get_relations_by_prefix"] = lambda *a, **k: self._unknown_list("get_relations_by_prefix")
+            ns["get_query_results_as_dict"] = lambda *a, **k: self._unknown("get_query_results_as_dict")
             # the values are the database's to give: the caller's ``default`` stands in, but a loop over
             # it (a pivot, one UNION branch per value) is a shape nobody confirmed
-            ns._macros["get_column_values"] = lambda *a, default=None, **k: self._unknown_list("get_column_values", default)
-            ns._macros["get_single_value"] = lambda *a, **k: self._unknown("get_single_value")
+            ns["get_column_values"] = lambda *a, default=None, **k: self._unknown_list("get_column_values", default)
+            ns["get_single_value"] = lambda *a, **k: self._unknown("get_single_value")
             for name in ("_is_relation", "_is_ephemeral"):
-                ns._macros[name] = _noop
+                ns[name] = _noop
                 self.package_globals("dbt_utils")[name] = _noop
             self.package_globals("dbt_utils").update(union_relations=union_relations, star=star_wrapper)
 
@@ -699,8 +735,12 @@ class Renderer:
             if name in self.packages.get(package, {}):
                 # the rows the predicate would have removed stay: every key, dependency and NOT NULL
                 # fact of the unfiltered rows also holds for the filtered ones
-                self.env.globals[package]._macros[name] = lambda *a, **k: "1=1"
+                self._namespace(package)[name] = lambda *a, **k: "1=1"
                 self.package_globals(package)[name] = lambda *a, **k: "1=1"
+
+    def _namespace(self, package: str) -> _Namespace:
+        """The Jinja global holding ``package``'s macros (installed by ``_install_globals``)."""
+        return cast("_Namespace", self.env.globals[package])
 
     def _fivetran_macros(self, union_relations: Callable[..., str]) -> None:
         """Stand-ins for the fivetran_utils macros every Fivetran staging model is built from.
@@ -711,8 +751,8 @@ class Renderer:
         fact absent, and so a NULL constant in the compiled SQL, is then read as an ordinary
         column, about which nothing is claimed.
         """
-        ns = self.env.globals["fivetran_utils"]
-        original = ns._macros.get("fill_staging_columns")
+        ns = self._namespace("fivetran_utils")
+        original = ns.get("fill_staging_columns")
         bq = self.adapter_type in ("bigquery", "spark", "databricks")
 
         def quoted(col: Any) -> str:
@@ -721,7 +761,9 @@ class Renderer:
                 return f"`{name}`" if bq else f'"{name.upper() if self.adapter_type == "snowflake" else name}"'
             return name
 
-        def fill_staging_columns(source_columns: Any = (), staging_columns: Any = ()) -> str:
+        def fill_staging_columns(
+            source_columns: Any = (), staging_columns: Any = ()
+        ) -> Any:  # the package macro's result
             if not isinstance(source_columns, _UnknownList) and original is not None:
                 return original(source_columns, staging_columns)
             out = []
@@ -741,7 +783,7 @@ class Renderer:
 
         for name, fn in (("fill_staging_columns", fill_staging_columns), ("union_relations_custom", union_custom),
                          ("default__union_relations_custom", union_custom), ("union_relations", union_plain)):  # fmt: skip
-            ns._macros[name] = fn
+            ns[name] = fn
             self.package_globals("fivetran_utils")[name] = fn
 
     def _render_value(self, value: Any, depth: int = 0) -> Any:
@@ -755,7 +797,7 @@ class Renderer:
         if isinstance(value, str) and ("{{" in value or "{%" in value):
             try:
                 return self.env.from_string(value).render()
-            except Exception:  # an unrenderable var stays as written, like any other unknown
+            except Exception:  # noqa: BLE001 - an unrenderable var stays as written, like any other unknown
                 return value
         if isinstance(value, list):
             return [self._render_value(v, depth + 1) for v in value]

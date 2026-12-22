@@ -15,12 +15,18 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .analyzer import Analyzer, Options
 from .diagnostics import annotate, diagnostics
 from .relation import Catalog
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from .dbt import Manifest, ProjectAnalysis
 
 FAIL_CHOICES = ("fanout", "unknown-join", "double-count", "unknown-grain", "redundant-test", "declared", "error")
 
@@ -46,7 +52,7 @@ def _options(args: argparse.Namespace) -> Options:
     return Options.strict() if args.strict else Options()
 
 
-def _project(args: argparse.Namespace):
+def _project(args: argparse.Namespace) -> ProjectAnalysis:
     from .dbt import analyze_manifest, load_manifest
 
     path = args.manifest or os.path.join(args.project_dir or ".", "target", "manifest.json")
@@ -60,7 +66,12 @@ def _project(args: argparse.Namespace):
         raise SystemExit(str(e)) from e
 
 
-def _analyze(analyze_manifest, manifest, args: argparse.Namespace, variables):
+def _analyze(
+    analyze_manifest: Callable[..., ProjectAnalysis],
+    manifest: Manifest,
+    args: argparse.Namespace,
+    variables: dict[str, Any] | None,
+) -> ProjectAnalysis:
     return analyze_manifest(
         manifest, options=_options(args), vars=variables, select=getattr(args, "select", None) or None,
         trust_unique_key=not getattr(args, "no_trust_unique_key", False),
@@ -102,7 +113,7 @@ def cmd_sql(args: argparse.Namespace) -> int:
     results: list[dict[str, Any]] = []
     failed = False
     for path in files:
-        sql = sys.stdin.read() if path == "-" else open(path, encoding="utf-8").read()
+        sql = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         name = "<stdin>" if path == "-" else path
         a = an.analyze(sql, name=os.path.splitext(os.path.basename(name))[0] or "query")
         diags = diagnostics(a, verbose=args.verbose)
@@ -124,8 +135,8 @@ def cmd_sql(args: argparse.Namespace) -> int:
                 print(f"-- {name}")
             print(annotate(sql, a, verbose=args.verbose))
         else:
-            for d in diags:
-                print(d.format(name))
+            for diag in diags:
+                print(diag.format(name))
     if args.format == "json":
         print(json.dumps(results if len(results) != 1 else results[0], indent=2))
     return 1 if failed else 0
@@ -157,12 +168,12 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         or ("unknown-join" in fail and c.get("unknown"))
         or ("double-count" in fail and pa.double_counts())
         or ("declared" in fail and pa.declared_issues())
-        or ("error" in fail and any(r.status not in ("ok",) for r in pa.models()))
+        or ("error" in fail and any(r.status != "ok" for r in pa.models()))
     )
     return 1 if failed else 0
 
 
-def _show(pa, what: Sequence[str], limit: int) -> str:
+def _show(pa: ProjectAnalysis, what: Sequence[str], limit: int) -> str:
     out: list[str] = []
 
     def block(title: str, rows: list[str]) -> None:
@@ -172,7 +183,10 @@ def _show(pa, what: Sequence[str], limit: int) -> str:
             out.append(f"  ... {len(rows) - limit} more (raise --limit)")
 
     if "grain" in what:
-        block("grain per model", [f"{r.name}: {r.grain if r.status == 'ok' else r.status}  [{r.grain_origin}]" for r in pa.models()])
+        block(
+            "grain per model",
+            [f"{r.name}: {r.grain if r.status == 'ok' else r.status}  [{r.grain_origin}]" for r in pa.models()],
+        )
     if "redundant-tests" in what:
         block("unique tests already proven by the SQL", [
             f"{r.name}: {t.test.name} ({', '.join(t.test.columns)})  [{', '.join(t.basis)}]" for r, t in pa.redundant_tests()
@@ -193,12 +207,13 @@ def _show(pa, what: Sequence[str], limit: int) -> str:
 
 def cmd_catalog(args: argparse.Namespace) -> int:
     pa = _project(args)
-    data = {"dialect": pa.manifest.dialect, "relations": pa.catalog().to_dict()}
+    relations = pa.catalog().to_dict()
+    data = {"dialect": pa.manifest.dialect, "relations": relations}
     text = json.dumps(data, indent=1)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
-        print(f"wrote {args.output} ({len(data['relations'])} relations)", file=sys.stderr)
+        print(f"wrote {args.output} ({len(relations)} relations)", file=sys.stderr)
     else:
         print(text)
     return 0
@@ -215,7 +230,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--conventions", action="append", metavar="PACK",
                         help="assume the keys a naming convention gives undeclared tables: a built-in pack (dune) "
                              "or a YAML/JSON file of rules; repeatable")  # fmt: skip
-        sp.add_argument("--fail-on", action="append", choices=FAIL_CHOICES, help="exit 1 when this kind of finding exists")
+        sp.add_argument(
+            "--fail-on", action="append", choices=FAIL_CHOICES, help="exit 1 when this kind of finding exists"
+        )
 
     def dbt_args(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--manifest", help="path to manifest.json (default: <project-dir>/target/manifest.json)")
@@ -255,7 +272,9 @@ def build_parser() -> argparse.ArgumentParser:
     common(d)
     d.set_defaults(func=cmd_dbt)
 
-    c = sub.add_parser("catalog", help="export every model's grain as a catalog file (for the SQLFluff plugin / editor)")
+    c = sub.add_parser(
+        "catalog", help="export every model's grain as a catalog file (for the SQLFluff plugin / editor)"
+    )
     dbt_args(c)
     c.add_argument("-o", "--output")
     c.add_argument("--strict", action="store_true")

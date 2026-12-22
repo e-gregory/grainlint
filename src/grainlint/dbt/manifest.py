@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any
 
-from ..relation import norm
+from grainlint.relation import norm
 
 _IDENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_$]*$|^"[^"]+"$|^`[^`]+`$')
 
@@ -116,12 +117,23 @@ def test_fact(node: Mapping[str, Any], ignore_enabled: bool = False) -> TestFact
     error_if = str(cfg.get("error_if") or "!= 0").replace(" ", "")
     enforced = (severity == "error" and error_if in ("!=0", ">0", ">=1") and not cfg.get("limit")
                 and (ignore_enabled or cfg.get("enabled", True)))  # fmt: skip
-    common = dict(unique_id=node["unique_id"], name=full, where=cfg.get("where"), severity=severity, enforced=bool(enforced))
+    common = {
+        "unique_id": node["unique_id"],
+        "name": full,
+        "where": cfg.get("where"),
+        "severity": severity,
+        "enforced": bool(enforced),
+    }
     col = kw.get("column_name") or node.get("column_name")
-    if full in ("unique", "dbt_expectations.expect_column_values_to_be_unique", "dbt_constraints.unique_key", "elementary.unique"):
+    if full in (
+        "unique",
+        "dbt_expectations.expect_column_values_to_be_unique",
+        "dbt_constraints.unique_key",
+        "elementary.unique",
+    ):
         cols = _columns_arg(kw.get("column_names")) or _columns_arg(col)
         return TestFact(kind="unique", columns=cols, **common) if cols else None
-    if full == "not_null" or full == "dbt_expectations.expect_column_values_to_not_be_null":
+    if full in {"not_null", "dbt_expectations.expect_column_values_to_not_be_null"}:
         cols = _columns_arg(col)
         return TestFact(kind="not_null", columns=cols, **common) if cols else None
     # dbt_utils, or a project-local copy. Not variants such as incremental_unique_combination_of_columns:
@@ -213,11 +225,13 @@ class Manifest:
     def _attach_tests(self, data: Mapping[str, Any]) -> None:
         tests = [(n, False) for n in (data.get("nodes") or {}).values()]
         # dbt moves disabled nodes out of "nodes" into "disabled": {unique_id: [node, ...]}
-        tests += [(n, True) for group in (data.get("disabled") or {}).values() for n in (group or []) if isinstance(n, dict)]
-        for n, disabled in tests:
+        tests += [
+            (n, True) for group in (data.get("disabled") or {}).values() for n in (group or []) if isinstance(n, dict)
+        ]
+        for n, in_disabled in tests:
             if n.get("resource_type") != "test":
                 continue
-            disabled = disabled or (n.get("config") or {}).get("enabled") is False
+            disabled = in_disabled or (n.get("config") or {}).get("enabled") is False
             fact = test_fact(n, ignore_enabled=True) if disabled else test_fact(n)
             if fact is None:
                 continue
@@ -239,11 +253,11 @@ class Manifest:
         return [n for n in self.nodes.values() if n.resource_type in ("model", "snapshot", "seed")]
 
     def resolve_ref(self, current: Node | None, *args: Any, **kwargs: Any) -> Node | None:
-        args = [a for a in args if isinstance(a, str)]
-        if not args:
+        names = [a for a in args if isinstance(a, str)]
+        if not names:
             return None
-        name = args[-1]
-        package = args[0] if len(args) > 1 else None
+        name = names[-1]
+        package = names[0] if len(names) > 1 else None
         version = kwargs.get("version", kwargs.get("v"))
         cands = self._by_name.get(name, [])
         if current is not None:
@@ -306,7 +320,7 @@ def _project_vars(project_dir: str | None, project_name: str) -> dict[str, Any]:
 
         with open(path, encoding="utf-8") as fh:
             doc = yaml.safe_load(fh) or {}
-    except Exception:
+    except Exception:  # noqa: BLE001 - dbt_project.yml vars are optional: any unreadable file means none
         return {}
     out: dict[str, Any] = {}
     raw = doc.get("vars") or {}
@@ -320,7 +334,7 @@ def _project_vars(project_dir: str | None, project_name: str) -> dict[str, Any]:
     return out
 
 
-def load_manifest(path_or_data: str | os.PathLike | Mapping[str, Any], project_dir: str | None = None,
+def load_manifest(path_or_data: str | os.PathLike[str] | Mapping[str, Any], project_dir: str | None = None,
                   use_disabled_tests: bool = False) -> Manifest:  # fmt: skip
     if isinstance(path_or_data, Mapping):
         return Manifest(path_or_data, project_dir, use_disabled_tests)

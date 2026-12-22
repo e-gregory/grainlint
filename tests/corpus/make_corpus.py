@@ -15,9 +15,12 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+from typing import TYPE_CHECKING
 
 from grainlint.dbt import analyze_manifest
-from grainlint.dbt.project import ModelResult
+
+if TYPE_CHECKING:
+    from grainlint.dbt.project import ModelResult
 
 PER_CATEGORY = 6
 MAX_SQL = 9_000
@@ -33,9 +36,11 @@ def categories(r: ModelResult) -> list[str]:
     out = []
     if any(i.code == "fanout-aggregate" for i in a.issues):
         out.append("double-counting")
-    for card in ("unknown", "one_to_one", "many_to_many", "one_to_many", "range", "explode", "anti", "cross"):
-        if card in cards:
-            out.append(f"join-{card}")
+    out.extend(
+        f"join-{card}"
+        for card in ("unknown", "one_to_one", "many_to_many", "one_to_many", "range", "explode", "anti", "cross")
+        if card in cards
+    )
     if "ROW_NUMBER" in basis:
         out.append("dedupe-row-number")
     if "DISTINCT" in basis:

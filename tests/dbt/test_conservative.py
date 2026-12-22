@@ -28,7 +28,7 @@ def project(upstream: str, tested: bool = False) -> Mini:
             materialized=upstream)  # fmt: skip
     m.unique("per_customer", "customer_id")
     if not tested:  # the test exists but is switched off: the only evidence of the key is the SQL
-        m.data["nodes"][[u for u in m.data["nodes"] if u.startswith("test.")][0]]["config"]["enabled"] = False
+        m.data["nodes"][next(u for u in m.data["nodes"] if u.startswith("test."))]["config"]["enabled"] = False
     m.model("report", 'select customer_id, amount * 2 as double from "db"."main"."per_customer"', deps=["per_customer"])
     m.unique("report", "customer_id")
     return m
@@ -41,7 +41,8 @@ def verdict(pa, model="report"):
 
 def test_by_default_an_upstream_tables_inferred_grain_is_a_proof():
     pa = analyze_manifest(project("table").data)
-    assert verdict(pa).verdict == "proven" and verdict(pa).independent is None
+    assert verdict(pa).verdict == "proven"
+    assert verdict(pa).independent is None
     assert [r.name for r, _ in pa.redundant_tests()] == ["report"]
     assert pa.summary()["unique_tests_proven_from_tests_alone"] is None
 
@@ -49,10 +50,12 @@ def test_by_default_an_upstream_tables_inferred_grain_is_a_proof():
 def test_conservative_mode_does_not_count_a_proof_through_an_upstream_table():
     pa = analyze_manifest(project("table").data, conservative_tests=True)
     t = verdict(pa)
-    assert t.verdict == "proven" and t.independent is False
+    assert t.verdict == "proven"
+    assert t.independent is False
     assert "upstream table" in t.note
     assert pa.redundant_tests() == []
-    assert pa.summary()["unique_tests_proven"] == 1 and pa.summary()["unique_tests_proven_from_tests_alone"] == 0
+    assert pa.summary()["unique_tests_proven"] == 1
+    assert pa.summary()["unique_tests_proven_from_tests_alone"] == 0
 
 
 def test_an_upstream_test_that_runs_makes_the_proof_independent():
@@ -72,12 +75,19 @@ def test_an_upstream_view_is_its_sql():
 def test_an_upstream_incremental_unique_key_is_a_claim_not_a_test():
     m = Mini()
     m.seed("raw_orders", ["id", "customer_id", "amount"])
-    m.model("inc", f"select id, customer_id from {RAW}", deps=["raw_orders"], materialized="incremental", config={"unique_key": "id"})
+    m.model(
+        "inc",
+        f"select id, customer_id from {RAW}",
+        deps=["raw_orders"],
+        materialized="incremental",
+        config={"unique_key": "id"},
+    )
     m.model("report", 'select id from "db"."main"."inc"', deps=["inc"])
     m.unique("report", "id")
     assert verdict(analyze_manifest(m.data)).verdict == "proven"
     pa = analyze_manifest(m.data, conservative_tests=True)
-    assert verdict(pa).independent is False and pa.redundant_tests() == []
+    assert verdict(pa).independent is False
+    assert pa.redundant_tests() == []
 
 
 def test_cli_flag(tmp_path, capsys):
@@ -87,5 +97,19 @@ def test_cli_flag(tmp_path, capsys):
     path.write_text(json.dumps(project("table").data))
     assert main(["dbt", "--manifest", str(path), "--show", "redundant-tests", "--fail-on", "redundant-test"]) == 1
     assert "report: unique (customer_id)" in capsys.readouterr().out
-    assert main(["dbt", "--manifest", str(path), "--show", "redundant-tests", "--fail-on", "redundant-test", "--conservative-tests"]) == 0
+    assert (
+        main(
+            [
+                "dbt",
+                "--manifest",
+                str(path),
+                "--show",
+                "redundant-tests",
+                "--fail-on",
+                "redundant-test",
+                "--conservative-tests",
+            ]
+        )
+        == 0
+    )
     assert "report: unique" not in capsys.readouterr().out

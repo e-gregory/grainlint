@@ -69,8 +69,11 @@ def test_a_macro_that_falls_back_to_null_columns_creates_no_facts():
     pa = analyze_manifest(project("p").data)
     stg = pa.by_name("stg_charge")
     assert stg.status == "needs-database"
-    assert "get_columns_in_relation" in stg.error and "dbt compile" in stg.error
-    assert not stg.inferred.keys and not stg.inferred.props.consts and stg.analysis is None
+    assert "get_columns_in_relation" in stg.error
+    assert "dbt compile" in stg.error
+    assert not stg.inferred.keys
+    assert not stg.inferred.props.consts
+    assert stg.analysis is None
     joined = pa.by_name("joined")
     assert joined.status == "ok"
     # before: charge_id was the constant NULL, the grain "(single row)" and the test "proven"
@@ -83,7 +86,8 @@ def test_fivetran_fill_staging_columns_selects_the_columns_by_name():
     stg = pa.by_name("stg_charge")
     assert stg.status == "ok", stg.error
     assert "cast(null" not in stg.sql
-    assert "id as charge_id" in stg.sql and '"group" as charge_group' in stg.sql
+    assert "id as charge_id" in stg.sql
+    assert '"group" as charge_group' in stg.sql
     assert stg.inferred.columns == ("charge_id", "customer_id", "amount", "charge_group", "is_biggest")
     assert not stg.inferred.props.consts
     assert pa.by_name("joined").inferred.describe() == "unknown"
@@ -95,7 +99,8 @@ def test_fivetran_fill_staging_columns_with_documented_columns_runs_the_real_mac
     m.data["nodes"][m.uid("stg_charge_tmp")]["columns"] = {c: {"name": c} for c in ("id", "amount")}
     stg = analyze_manifest(m.data).by_name("stg_charge")
     assert stg.status == "ok", stg.error
-    assert "id as charge_id" in stg.sql and "cast(null as varchar) as customer_id" in stg.sql
+    assert "id as charge_id" in stg.sql
+    assert "cast(null as varchar) as customer_id" in stg.sql
 
 
 UNION_CONNECTIONS = """{% macro union_connections(connection_dictionary, single_source_name, single_table_name) %}
@@ -119,7 +124,8 @@ def test_does_the_relation_exist_is_a_question_for_the_database():
     pa = analyze_manifest(m.data)
     tmp = pa.by_name("tmp")
     # before: the "relation is missing" branch was rendered, and LIMIT 0 made everything one row
-    assert tmp.status == "needs-database" and "get_relation" in tmp.error
+    assert tmp.status == "needs-database"
+    assert "get_relation" in tmp.error
     assert pa.by_name("m").grain == "unknown"
 
 
@@ -130,7 +136,8 @@ def test_fivetran_union_connections_reads_the_source():
     m.model("tmp", "{{ fivetran_utils.union_connections('x', 'stripe', 'charge') }}", compiled=False)
     tmp = analyze_manifest(m.data).by_name("tmp")
     assert tmp.status == "ok", tmp.error
-    assert 'from "raw"."stripe"."charge" as source_table' in tmp.sql and "limit 0" not in tmp.sql
+    assert 'from "raw"."stripe"."charge" as source_table' in tmp.sql
+    assert "limit 0" not in tmp.sql
     assert tmp.grain == "unknown"
 
 
@@ -147,9 +154,11 @@ def test_a_value_from_the_database_is_a_constant_nobody_knows():
                            "select id, '{{ d }}' as tag from {{ ref('m') }}", deps=["m"], compiled=False)  # fmt: skip
     pa = analyze_manifest(m.data)
     r = pa.by_name("m")
-    assert r.status == "ok" and r.grain == "(id)"
+    assert r.status == "ok"
+    assert r.grain == "(id)"
     assert "__grainlint_db_value__" in r.sql
-    assert pa.by_name("u").status == "ok" and pa.by_name("u").grain == "unknown"
+    assert pa.by_name("u").status == "ok"
+    assert pa.by_name("u").grain == "unknown"
     assert pa.by_name("lit").grain == "unknown"
 
 
@@ -160,19 +169,25 @@ def test_a_value_from_the_database_equated_with_a_column_is_no_literal():
                  "select id, d from {{ source('raw', 'events') }} where d = '{{ d }}' group by id, d", compiled=False)  # fmt: skip
     r = analyze_manifest(m.data).by_name("m")
     # d holds one value in this run, whatever it is; it is not the constant '' any more
-    assert r.status == "ok" and r.grain == "(id)"
+    assert r.status == "ok"
+    assert r.grain == "(id)"
     assert not r.inferred.props.consts
 
 
 def test_values_listed_by_the_database_shape_the_sql():
     m = Mini()
     m.source("raw", "events")
-    m.macro("get_column_values", "{% macro get_column_values(table, column, default=none) %}{% endmacro %}", package="dbt_utils")
+    m.macro(
+        "get_column_values",
+        "{% macro get_column_values(table, column, default=none) %}{% endmacro %}",
+        package="dbt_utils",
+    )
     m.model("pivot", "select id {% for k in dbt_utils.get_column_values(source('raw', 'events'), 'kind', default=['a']) %}"
                      ", sum(case when kind = '{{ k }}' then 1 end) as n_{{ k }}{% endfor %} "
                      "from {{ source('raw', 'events') }} group by id", compiled=False)  # fmt: skip
     r = analyze_manifest(m.data).by_name("pivot")
-    assert r.status == "needs-database" and "get_column_values" in r.error
+    assert r.status == "needs-database"
+    assert "get_column_values" in r.error
     assert "n_a" in r.sql  # the caller's default still renders, for the reader
 
 
@@ -192,27 +207,36 @@ def test_other_adapter_methods_are_questions_too():
     m = Mini()
     m.model("m", "select {% if adapter.check_schema_exists('db', 's') %}1{% else %}2{% endif %} as x", compiled=False)
     r = analyze_manifest(m.data).by_name("m")
-    assert r.status == "needs-database" and "check_schema_exists" in r.error
+    assert r.status == "needs-database"
+    assert "check_schema_exists" in r.error
 
 
 def test_compiled_sql_is_not_second_guessed():
     m = Mini()
     m.model("m", "select 1 as x", compiled=True)
-    m.data["nodes"][m.uid("m")]["raw_code"] = "{% for c in adapter.get_columns_in_relation(this) %}{% endfor %}select 1 as x"
+    m.data["nodes"][m.uid("m")]["raw_code"] = (
+        "{% for c in adapter.get_columns_in_relation(this) %}{% endfor %}select 1 as x"
+    )
     r = analyze_manifest(m.data).by_name("m")
-    assert r.status == "ok" and r.grain == "(single row)"
+    assert r.status == "ok"
+    assert r.grain == "(single row)"
 
 
 def test_one_value_of_a_list_from_the_database_is_a_value():
     m = Mini()
     m.source("raw", "events")
-    m.macro("get_column_values", "{% macro get_column_values(table, column, default=none) %}{% endmacro %}", package="dbt_utils")
+    m.macro(
+        "get_column_values",
+        "{% macro get_column_values(table, column, default=none) %}{% endmacro %}",
+        package="dbt_utils",
+    )
     m.model("latest", "{% set ts = dbt_utils.get_column_values(source('raw', 'events'), 'ts') %}"
                       "select id, max(x) as x from {{ source('raw', 'events') }} where ts = '{{ ts[0] }}' group by id",
             compiled=False)  # fmt: skip
     r = analyze_manifest(m.data).by_name("latest")
     assert r.status == "ok", r.error
-    assert "ts = '__grainlint_db_value__1'" in r.sql and r.grain == "(id)"
+    assert "ts = '__grainlint_db_value__1'" in r.sql
+    assert r.grain == "(id)"
 
 
 def test_a_projects_own_is_incremental_macro_does_not_ask_the_database():
@@ -226,7 +250,9 @@ def test_a_projects_own_is_incremental_macro_does_not_ask_the_database():
     m.model("m", "{{ events() }}", compiled=False, materialized="incremental", config={"unique_key": "id"})
     r = analyze_manifest(m.data).by_name("m")
     assert r.status == "ok", r.error
-    assert "where x > 1" not in r.sql and r.inferred.describe() == "(id)" and not r.notes
+    assert "where x > 1" not in r.sql
+    assert r.inferred.describe() == "(id)"
+    assert not r.notes
 
 
 def test_relations_can_be_assumed_to_exist():
@@ -235,7 +261,8 @@ def test_relations_can_be_assumed_to_exist():
     m.macro("union_connections", UNION_CONNECTIONS)
     m.model("tmp", "{{ union_connections('x', 'stripe', 'charge') }}", compiled=False)
     tmp = analyze_manifest(m.data, assume_relations_exist=True).by_name("tmp")
-    assert tmp.status == "ok" and "limit 0" not in tmp.sql
+    assert tmp.status == "ok"
+    assert "limit 0" not in tmp.sql
     assert any("--assume-relations-exist" in n for n in tmp.notes)
 
 
@@ -250,4 +277,5 @@ def test_a_predicate_computed_from_the_data_is_left_out():
                  "where {{ fsc_utils.dynamic_range_predicate('t', 'd') }} group by id", compiled=False)  # fmt: skip
     r = analyze_manifest(m.data).by_name("m")
     assert r.status == "ok", r.error
-    assert "where 1=1 group by id" in r.sql and r.grain == "(id)"
+    assert "where 1=1 group by id" in r.sql
+    assert r.grain == "(id)"

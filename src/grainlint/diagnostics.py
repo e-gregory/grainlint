@@ -23,10 +23,14 @@ Many-to-one and semi/anti joins never multiply rows; they are available as
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any
 
-from .analyzer import Analysis, JoinInfo, SelectInfo
 from .relation import RelType, display_order, format_key
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .analyzer import Analysis, JoinInfo, SelectInfo
 
 RULES = {
     "GL00": "Join that preserves the grain (many-to-one, semi/anti)",
@@ -80,7 +84,7 @@ def grain_text(s: SelectInfo, why: bool = True) -> str:
     return text
 
 
-def _basis(bases: Iterable[frozenset]) -> str:
+def _basis(bases: Iterable[frozenset[str]]) -> str:
     labels: list[str] = []
     for b in bases:
         for x in sorted(b):
@@ -103,11 +107,16 @@ def diagnostics(a: Analysis, *, verbose: bool = False, subqueries: bool = False)
     out: list[Diagnostic] = []
     if a.error:
         i = a.issues[0] if a.issues else None
-        return [Diagnostic("GL07", "warning", f"not analysed: {a.error}", i.line if i else 1, i.col if i else 1, kind="error")]
+        return [
+            Diagnostic(
+                "GL07", "warning", f"not analysed: {a.error}", i.line if i else 1, i.col if i else 1, kind="error"
+            )
+        ]
     for s in a.selects:
-        if s.kind in ("cte", "final", "statement") or subqueries or (s.kind == "branch" and verbose):
-            if s.line is not None:
-                out.append(Diagnostic("GL01", "info", grain_text(s), s.line, s.col, s.start, s.end, "grain", s.name))
+        if (s.kind in ("cte", "final", "statement") or subqueries or (s.kind == "branch" and verbose)) and (
+            s.line is not None
+        ):
+            out.append(Diagnostic("GL01", "info", grain_text(s), s.line, s.col, s.start, s.end, "grain", s.name))
         for j in s.joins:
             d = join_diagnostic(j)
             if d.code != "GL00" or verbose:
@@ -121,8 +130,15 @@ def diagnostics(a: Analysis, *, verbose: bool = False, subqueries: bool = False)
     return out
 
 
-def nullable_key(rel: RelType, cols: Iterable[str], *, source: str = "unique_key", line: int | None = None,
-                 col: int | None = None, scope: str = "") -> Diagnostic | None:
+def nullable_key(
+    rel: RelType,
+    cols: Iterable[str],
+    *,
+    source: str = "unique_key",
+    line: int | None = None,
+    col: int | None = None,
+    scope: str = "",
+) -> Diagnostic | None:
     """GL08 when a declared merge key (an incremental ``unique_key``, a surrogate key) may be NULL.
 
     ``rel`` is the grain of the query that produces the rows.  A MERGE matches keys with

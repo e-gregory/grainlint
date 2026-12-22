@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-import random
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-import duckdb
+if TYPE_CHECKING:
+    import random
+
+    import duckdb
 
 
 @dataclass
 class Table:
     name: str
     cols: list[str]
-    pk: list[list[str]] = field(default_factory=list)      # strict + not null
+    pk: list[list[str]] = field(default_factory=list)  # strict + not null
     strict: list[list[str]] = field(default_factory=list)  # strict, nullable
     unique: list[list[str]] = field(default_factory=list)  # lax
     not_null: list[str] = field(default_factory=list)
@@ -131,7 +134,7 @@ class QueryGen:
         names = [self.fresh("u") for _ in range(width)]
         disc = op == "union all" and rng.random() < 0.7
         for b in range(2 if op in ("except", "intersect") else n):
-            sql, cols = self.select(depth - 1, width=width, names=names)
+            sql, _cols = self.select(depth - 1, width=width, names=names)
             if disc:
                 lit = b if rng.random() < 0.9 else 0
                 sql = f"select {lit} as src, * from ({sql})"
@@ -272,15 +275,20 @@ class QueryGen:
             return self._tail(sql), list(cols)
         if mode == "global":
             n = width or rng.randint(1, 2)
-            aggs = [rng.choice([f"count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})"]) for _ in range(n)]
+            aggs = [rng.choice(["count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})"]) for _ in range(n)]
             o = outs(n)
-            return f"select {', '.join(f'{a} as {x}' for a, x in zip(aggs, o))} {sql_from}{where}", o
+            return f"select {', '.join(f'{a} as {x}' for a, x in zip(aggs, o, strict=True))} {sql_from}{where}", o
         if mode == "group":
             gn = rng.randint(1, 3)
             gexprs = [self.expr(refs) if rng.random() < 0.3 else rng.choice(refs) for _ in range(gn)]
             shown = [g for g in gexprs if rng.random() < 0.85]
             an = rng.randint(0, 2)
-            aggs = [rng.choice(["count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})", f"min({rng.choice(refs)})"]) for _ in range(an)]
+            aggs = [
+                rng.choice(
+                    ["count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})", f"min({rng.choice(refs)})"]
+                )
+                for _ in range(an)
+            ]
             items = shown + aggs
             if width is not None:
                 while len(items) < width:
@@ -301,7 +309,7 @@ class QueryGen:
                 gby = "grouping sets (" + ", ".join(f"({g})" for g in gexprs) + rng.choice(["", ", ()"]) + ")"
             else:
                 gby = ", ".join(gexprs)
-            sql = f"select {', '.join(f'{e} as {x}' for e, x in zip(items, o))} {sql_from}{where} group by {gby}{having}"
+            sql = f"select {', '.join(f'{e} as {x}' for e, x in zip(items, o, strict=True))} {sql_from}{where} group by {gby}{having}"
             return self._tail(sql), o
         if mode == "window":
             pn = rng.randint(0, 2)
@@ -313,7 +321,7 @@ class QueryGen:
             items = [rng.choice(refs) if rng.random() < 0.75 else self.expr(refs) for _ in range(n)]
             items += [p for p in parts if rng.random() < 0.7]
             o = outs(len(items))
-            proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o))
+            proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o, strict=True))
             cmp = rng.choice(["= 1", "= 1", "= 1", "<= 1", "< 2", "= 2"])
             if rng.random() < 0.5:
                 glue = " and " if where else " where "
@@ -324,9 +332,13 @@ class QueryGen:
             keep = [x for x in o if rng.random() < 0.9] or o[:1]
             if rng.random() < 0.3:
                 # a boolean "is the first row of its partition" flag, filtered (or not) by the outer query
-                flag = rng.choice([f"{fn} over {over} {cmp}", f"case when {fn} over {over} {cmp} then true else false end"])
+                flag = rng.choice(
+                    [f"{fn} over {over} {cmp}", f"case when {fn} over {over} {cmp} then true else false end"]
+                )
                 inner = f"select {proj}, {flag} as flag {sql_from}{where}"
-                test = rng.choice(["flag", "flag", "flag = true", "flag is true", "not flag", "flag = false", "flag or flag is null"])
+                test = rng.choice(
+                    ["flag", "flag", "flag = true", "flag is true", "not flag", "flag = false", "flag or flag is null"]
+                )
                 return f"select {', '.join(keep)} from ({inner}) as {a} where {test}", keep
             inner = f"select {proj}, {fn} over {over} as rn {sql_from}{where}"
             return f"select {', '.join(keep)} from ({inner}) as {a} where rn {cmp}", keep
@@ -342,9 +354,11 @@ class QueryGen:
             items[rng.randrange(n)] = f"{fn} over ({part})"
         if rng.random() < 0.06:
             # a set-returning function in the SELECT list repeats the row
-            items[rng.randrange(n)] = rng.choice(["unnest([1, 2, 2])", f"unnest([{rng.choice(refs)}, {rng.choice(refs)}])"])
+            items[rng.randrange(n)] = rng.choice(
+                ["unnest([1, 2, 2])", f"unnest([{rng.choice(refs)}, {rng.choice(refs)}])"]
+            )
         o = outs(n)
-        proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o))
+        proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o, strict=True))
         if mode == "plain" and rng.random() < 0.05:
             return f"{sql_from} select {proj}{where}", o  # DuckDB's FROM-first form
         sql = f"select {'distinct ' if mode == 'distinct' else ''}{proj} {sql_from}{where}"

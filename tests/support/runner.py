@@ -40,7 +40,7 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
         stats["queries"] += 1
         try:
             a = an.analyze(sql)
-        except Exception:
+        except Exception:  # noqa: BLE001 - any crash is a finding, reported with its seed
             fails.append(f"seed {seed}: analyzer crashed\n{sql}\n{traceback.format_exc()}")
             continue
         if a.error:
@@ -72,7 +72,10 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
                 stats["engine_bug"] = stats.get("engine_bug", 0) + 1
                 continue
             ddl = "; ".join(f"{t.name}{t.spec() or '(undeclared ' + str(t.cols) + ')'}" for t in tables)
-            fails.append(f"seed {seed}: UNSOUND\n  schema: {ddl}\n  sql: {sql}\n  grain: {a.grain}\n  " + "\n  ".join(map(str, vs)))
+            fails.append(
+                f"seed {seed}: UNSOUND\n  schema: {ddl}\n  sql: {sql}\n  grain: {a.grain}\n  "
+                + "\n  ".join(map(str, vs))
+            )
     con.close()
     return fails, stats
 
