@@ -225,19 +225,21 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                      select: Iterable[str] | None = None, trust_unique_key: bool = True,
                      trust_constraints: bool = False, env_vars: Mapping[str, str] | None = None,
                      progress: Callable[[int, int], None] | None = None,
-                     use_disabled_tests: bool = False) -> ProjectAnalysis:  # fmt: skip
+                     use_disabled_tests: bool = False, assume_relations_exist: bool = False) -> ProjectAnalysis:  # fmt: skip
     """Infer grain for every model of a dbt project.
 
     ``trust_unique_key``  treat an incremental model's ``unique_key`` as a key of the
                           stored table even when the batch query is not provably unique on it
     ``trust_constraints`` treat (usually unenforced) ``primary_key`` / ``unique`` model
                           constraints as facts rather than as claims to verify
+    ``assume_relations_exist``  when rendering offline, answer ``adapter.get_relation`` with "the
+                          relation exists" instead of reporting the model as ``needs-database``
     """
     if not isinstance(manifest, Manifest):
         manifest = load_manifest(manifest, project_dir, use_disabled_tests)
     t0 = time.time()
     pa = ProjectAnalysis(manifest)
-    ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints)
+    ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints, assume_relations_exist)
     wanted = set(select) if select else None
     order = manifest.order()
     for uid, n in manifest.nodes.items():
@@ -256,12 +258,14 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
 
 class _Context:
     def __init__(self, manifest: Manifest, options: Options | None, vars: Mapping[str, Any] | None,
-                 env_vars: Mapping[str, str] | None, trust_unique_key: bool, trust_constraints: bool):  # fmt: skip
+                 env_vars: Mapping[str, str] | None, trust_unique_key: bool, trust_constraints: bool,
+                 assume_relations_exist: bool = False):  # fmt: skip
         self.m = manifest
         self.options = options or Options()
         self.catalog = Catalog()
         self.trust_unique_key = trust_unique_key
         self.trust_constraints = trust_constraints
+        self.assume_relations_exist = assume_relations_exist
         self.current: Node | None = None
         self._renderer: Renderer | None = None
         self._vars = {**manifest.vars, **dict(vars or {})}
@@ -275,7 +279,7 @@ class _Context:
             self._renderer = Renderer(
                 self.m.macros, adapter_type=self.m.adapter_type, project_name=self.m.project_name, vars=self._vars,
                 resolve_ref=self._ref, resolve_source=self._source, env_vars=self._env_vars, graph=self.m.raw,
-                columns_for=self._columns_for,
+                columns_for=self._columns_for, relations_exist=self.assume_relations_exist,
             )  # fmt: skip
         return self._renderer
 
@@ -393,6 +397,19 @@ class _Context:
             res.status, res.error = "render-error", str(e)[:300]
             return RelType(tuple(node.columns), True, Props())
         res.sql, res.sql_origin = sql, origin
+        rendered = origin == "rendered" and self._renderer is not None
+        calls = set(self.renderer.db_calls) if rendered else set()
+        shape = sorted(self.renderer.db_shape) if rendered else []
+        if shape:
+            # the SQL was shaped by an answer the database never gave (the columns of a relation,
+            # whether it exists): whatever it would prove says nothing about what dbt compiles
+            res.status = "needs-database"
+            res.error = (f"rendering needs a database ({', '.join(shape)}): the shape of the SQL depends on the "
+                         "answer, so nothing is inferred from this offline render. Run `dbt compile` and point "
+                         "grainlint at that manifest to analyse this model")  # fmt: skip
+            return RelType(tuple(node.columns), True, Props())
+        if rendered and self.renderer.db_assumed:
+            res.notes.append("rendered assuming the relations it looks up exist (--assume-relations-exist)")
         an = Analyzer(self.catalog, self.m.dialect, self.options)
         try:
             a = an.analyze(sql, name=node.name)
@@ -402,7 +419,6 @@ class _Context:
         res.analysis = a
         if a.error:
             res.status, res.error = "parse-error", a.error[:300]
-            calls = self.renderer.db_calls if origin == "rendered" and self._renderer is not None else set()
             if calls:
                 # the SQL is incomplete because a macro needed query results, not because it is invalid
                 res.status = "needs-database"
@@ -414,6 +430,8 @@ class _Context:
             # the grain must hold for the incremental branch of the query too
             try:
                 sql2, _ = self._sql(node, incremental=True)
+                if self.renderer.db_shape:
+                    raise RenderError(f"needs a database ({', '.join(sorted(self.renderer.db_shape))})")
                 a2 = Analyzer(self.catalog, self.m.dialect, self.options).analyze(sql2, name=node.name)
                 if a2.error:
                     raise RenderError(a2.error)

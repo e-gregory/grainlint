@@ -58,6 +58,7 @@ def _project(args: argparse.Namespace):
         manifest, options=_options(args), vars=variables, select=getattr(args, "select", None) or None,
         trust_unique_key=not getattr(args, "no_trust_unique_key", False),
         trust_constraints=getattr(args, "trust_constraints", False),
+        assume_relations_exist=getattr(args, "assume_relations_exist", False),
     )  # fmt: skip
 
 
@@ -196,6 +197,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-trust-unique-key", action="store_true",
                         help="do not take an incremental model's unique_key as the table's key unless the SQL proves it")  # fmt: skip
         sp.add_argument("--trust-constraints", action="store_true", help="treat model contract constraints as facts")
+        sp.add_argument("--assume-relations-exist", action="store_true",
+                        help="offline rendering: answer adapter.get_relation with 'it exists' instead of reporting "
+                             "the model as needs-database")  # fmt: skip
         sp.add_argument("--use-disabled-tests", action="store_true",
                         help="treat uniqueness tests switched off with enabled: false as facts")  # fmt: skip
 

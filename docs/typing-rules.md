@@ -251,6 +251,35 @@ model's inferred grain is the catalog entry its children see.
 | tests with `enabled: false` | not used as facts (counted and warned about); facts with `--use-disabled-tests` |
 | variants such as `incremental_unique_combination_of_columns` | not facts: they check only recent rows |
 
+### Rendering without a database
+
+`dbt parse` writes no compiled SQL, so the Jinja is rendered here, and whatever a macro asks
+the database has no answer. **An answer nobody gave must not create a fact.**
+
+    R-VALUE     an unknown answer pasted in as a value renders as a numbered placeholder, typed as
+                a constant of unknown value: `c = <placeholder>` makes `c` constant and non-NULL in
+                this run, and nothing else. Two placeholders are never known to be equal or to
+                differ, so they do not make UNION ALL branches disjoint.
+
+    R-SHAPE     an unknown answer that is iterated, measured, tested or compared decides the shape
+                of the SQL (`{% for c in adapter.get_columns_in_relation(r) %}`, a pivot over
+                `get_column_values`, `{% if adapter.get_relation(...) is none %}`).
+                The model is `needs-database`: ⟨open, ∅, ∅, ∅, ∅, ∅⟩, and no finding is reported for it.
+                In the incremental render of an incremental model it drops the model's keys.
+
+    R-STANDIN   a macro whose result is known without the answer is replaced by SQL that can only
+                claim less: `dbt_utils.star` is `*`; `fivetran_utils.fill_staging_columns` selects
+                every expected column by name (in the compiled SQL an absent column is the constant
+                NULL; read as an ordinary column, nothing is claimed about it);
+                `fivetran_utils.union_connections` / `union_data` read the source relation (when it
+                does not exist they compile to an empty relation, which satisfies every key).
+
+Before this rule the fallback SQL was analysed as written: Fivetran staging models became
+`select cast(null as …) as id, …`, every column a constant, every grain downstream
+`(single row)`, and unique tests on models that fan out were reported as proven.
+`tests/soundness/test_offline_render.py` builds each model from the SQL dbt would compile with
+a database and checks the facts inferred offline against it.
+
 A model's **known grain** is the inferred grain plus the tested and declared keys. Tests are
 taken as facts for *downstream* models; for the model itself each test gets a verdict:
 
@@ -297,5 +326,7 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
   inner join.
 * Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table
   functions are reported as unknown.
-* Jinja is rendered offline. A macro the renderer cannot expand makes the model unanalysed,
-  not wrong.
+* Jinja is rendered offline. A macro the renderer cannot expand, or one whose output depends on
+  what the database answers, makes the model unanalysed, not wrong (section 9). A test such as
+  `{% if relation is none %}` on an unknown *value* cannot be seen; the calls that return
+  relations and lists are covered, a scalar compared with `is none` is not.

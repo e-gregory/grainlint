@@ -129,11 +129,23 @@ package macros); a compiled manifest is used as it is. Jinja inside `dbt_project
 rendered too, as dbt does (`"{{ env_var('START', '2024-01-01') }}"`).
 
 There is no database, so a macro that asks one (`run_query`, `dbt_utils.get_column_values`,
-`adapter.get_columns_in_relation` on a relation whose columns are not documented) gets an
-empty answer. When that leaves SQL that does not parse, the model is reported as
-`needs-database` rather than as a parse error: run `dbt compile` and point grainlint at that
-manifest to analyse it. Documented columns (from the YAML) answer
-`get_columns_in_relation`.
+`adapter.get_relation`, `adapter.get_columns_in_relation` on a relation whose columns are not
+documented) gets an answer nobody gave. The rule is that such an answer never creates a fact:
+
+* pasted into the SQL as a **value** (`where loaded_at > '{{ max_loaded_at }}'`) it is read as
+  a constant whose value is not known;
+* used to decide the **shape** of the SQL (a loop over the columns of a relation, a pivot over
+  the values of a column, `{% if relation is none %}`) it makes the model `needs-database`:
+  nothing is inferred from that render, and its grain is unknown to its children. Run
+  `dbt compile` and point grainlint at that manifest to analyse it. A render that does not
+  parse because of such a lookup is reported the same way, rather than as a parse error.
+
+Documented columns (from the YAML) answer `get_columns_in_relation`. The macros every
+Fivetran package builds its staging models from (`fivetran_utils.fill_staging_columns`,
+`union_connections`, `union_data`) have stand-ins that need no answer: each expected column
+is selected by name from the source table. `--assume-relations-exist` answers
+`adapter.get_relation` with "it exists", which is what `dbt compile` finds in a loaded
+warehouse; models rendered that way say so in their notes.
 
 Tests switched off with `enabled: false` are not facts, so the grains they assert are
 unknown; the report warns when a project has any. `--use-disabled-tests` takes them as facts.

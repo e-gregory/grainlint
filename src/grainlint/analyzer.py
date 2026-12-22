@@ -23,6 +23,11 @@ from .props import ALL, FD, Cond, Key, Props, Range, _prune, composite
 from .relation import Catalog, RelType, format_key, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
+#: What an offline dbt render writes where a value fetched from the database belongs
+#: (``where loaded_at > '{{ run_query(...) }}'``), followed by a number.  It is read as a
+#: constant whose value is not known: never equal to a literal, to NULL, or to another one.
+DB_VALUE = "__grainlint_db_value__"
+
 # --------------------------------------------------------------------------- options
 
 
@@ -386,7 +391,7 @@ def _literal(e: exp.Expression) -> str | None:
     """Canonical text of a literal-ish constant expression, else ``None``."""
     e = _unwrap(e)
     if isinstance(e, exp.Literal):
-        return e.sql()
+        return None if DB_VALUE in str(e.this) else e.sql()
     if isinstance(e, exp.Boolean):
         return "TRUE" if e.this else "FALSE"
     if isinstance(e, exp.Null):
@@ -960,6 +965,9 @@ class Analyzer:
 
     def _einfo_inner(self, scope: _Scope, e: exp.Expression, need_term: bool) -> _EInfo:
         if isinstance(e, exp.Column):
+            if e.name.startswith(DB_VALUE):
+                # a value the database would have supplied, written bare: constant, value unknown
+                return _EInfo(f"({e.name.lower()})", frozenset())
             return self._column(scope, e)
         lit = _literal(e) if isinstance(e, (exp.Literal, exp.Boolean, exp.Null, exp.Neg)) else None
         if lit is not None:
