@@ -30,7 +30,7 @@ from .relation import RelType, display_order, format_key
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from .analyzer import Analysis, JoinInfo, SelectInfo
+    from .analyzer import Analysis, JoinInfo, SelectInfo, Severity
 
 RULES = {
     "GL00": "Join that preserves the grain (many-to-one, semi/anti)",
@@ -53,7 +53,7 @@ _JOIN_CODE = {
 @dataclass
 class Diagnostic:
     code: str
-    severity: str  # info | warning
+    severity: Severity
     message: str
     line: int | None = None
     col: int | None = None
@@ -164,7 +164,7 @@ def nullable_key(
 
 def join_diagnostic(j: JoinInfo) -> Diagnostic:
     code = _JOIN_CODE.get(j.cardinality, "GL03")
-    sev = "warning" if code in ("GL02", "GL03") and j.severity == "warning" else "info"
+    sev: Severity = "warning" if code in ("GL02", "GL03") and j.severity == "warning" else "info"
     return Diagnostic(code, sev, j.message, j.line, j.col, j.start, j.end, "join", j.scope)
 
 

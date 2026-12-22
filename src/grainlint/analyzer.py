@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
@@ -64,6 +64,9 @@ class Options:
 
 # --------------------------------------------------------------------------- results
 
+#: how a finding is reported.  A Literal, so that a misspelt severity is a type error
+Severity = Literal["info", "warning"]
+
 CARD_LABEL = {
     "one_to_one": "one-to-one",
     "many_to_one": "many-to-one",
@@ -103,7 +106,7 @@ class JoinInfo:
     left_grain: str
     right_grain: str
     message: str
-    severity: str
+    severity: Severity
     scope: str
     start: int | None = None
     end: int | None = None
@@ -167,7 +170,7 @@ class Issue:
     code: str
     message: str
     start: int | None = None
-    severity: str = "info"
+    severity: Severity = "info"
     line: int | None = None
     col: int | None = None
 
@@ -598,7 +601,7 @@ class Analyzer:
         if obj.start is not None:
             obj.line, obj.col = line_col(self._sql, obj.start)
 
-    def _issue(self, code: str, message: str, node: exp.Expr | None = None, severity: str = "info") -> None:
+    def _issue(self, code: str, message: str, node: exp.Expr | None = None, severity: Severity = "info") -> None:
         pos = position(node)
         if any(i.code == code and i.message == message for i in self._an.issues):
             return
@@ -2096,7 +2099,7 @@ class Analyzer:
         if card == "one_to_many" and jtype in ("inner", "left") and not pairs and lp.single_row:
             # one row (a total, a parameter) attached to every row of the other side with ON TRUE or a
             # residual predicate: the result has that side's rows, each at most once
-            jinfo.severity = "jinfo"
+            jinfo.severity = "info"
             jinfo.message = (f"the left side ({jinfo.left}) is a single-row relation, attached to every row of "
                             f"{ralias}; the grain of {ralias} is preserved")  # fmt: skip
             for alias in [alias for alias, x in scope.multiplied.items() if x is jinfo]:
@@ -2225,7 +2228,7 @@ class Analyzer:
             far_keys, far_grain, far_u, near_u = rp.keys, rg, ru, lu
             near, near_row = "the left grain", "left"
         no_eq = not far_on
-        sev = "info"
+        sev: Severity = "info"
         if card == "one_to_one":
             msg = f"one-to-one join: both sides are unique on the join key ({on_txt})"
         elif card == "many_to_one":
