@@ -102,6 +102,10 @@ The bracket after a key is its *basis*: the facts the proof used, such as `[ROW_
 | GL07 | something the analysis could not see |
 | GL08 | a declared merge key (`unique_key`) may be NULL, so a MERGE re-inserts those rows |
 
+A fan-out whose repeated rows the same SELECT groups away, with no `SUM`, `AVG` or `COUNT(x)`
+reading them, is *absorbed*: shown as information, not as a warning. `GL05` covers `SUM`,
+`AVG`, `COUNT(x)` and `COUNTIF`; `COUNT(*)` and anything `DISTINCT` are left alone.
+
 A fan-out is judged against the keys grainlint knows. If a table has a second key that no
 test or constraint declares, a join on it is reported as a fan-out until it is declared.
 
@@ -192,9 +196,30 @@ Each `unique` test gets a verdict:
 | `unproven` | the test is doing real work. Keep it |
 | `conditional` | has a `where` filter; not evaluated |
 
+"Proven" follows the DAG: the proof may rest on the grain inferred from the SQL of an upstream
+table, which holds as long as every row in that table was written by that SQL. A manual insert
+or a backfill breaks it, and the downstream test is then the only check left. With
+`--conservative-tests` a test counts as redundant only when its proof needs no such table: the
+model's own SQL, upstream views, and upstream tests that still run.
+
 A proven test can also be flagged *wider than needed* when a subset of its columns is already
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
 grain and reported when they are coarser or wider than what the query produces.
+
+A declared key that nothing proves is `unknown` and not reported: most incremental models read
+tables without a declared key. It is reported as `unproven` when the query shows how a
+duplicate arises:
+
+* the query contains a fan-out join;
+* its rows are one per some finer identity whose columns are not selected, and nothing
+  (`GROUP BY`, `DISTINCT`, `ROW_NUMBER() = 1`) reduces them: `select 'mine' as project,
+  tx_hash, evt_index from all_trades`, when `all_trades` is unique on `(project, tx_hash,
+  evt_index)`;
+* the key holds within each branch of a `UNION ALL`, but no column tells the branches apart
+  (a `ROW_NUMBER()` computed per branch and used as the key after the union).
+
+A merge `unique_key` with a column that is a literal NULL in some branch (or that a convention
+pack marks as nullable) is reported as `nullable` (`GL08`): a MERGE never matches a NULL key.
 
 `docs/findings-gitlab.md` is what this found on GitLab's public dbt project (3,529 models).
 

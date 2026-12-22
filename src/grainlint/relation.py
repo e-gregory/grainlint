@@ -14,6 +14,24 @@ def norm(name: str) -> str:
 
 
 @dataclass(frozen=True)
+class Hidden:
+    """Why a relation has no key although its rows are known to be distinct things.
+
+    The rows are (at most) one per ``cols``, but ``missing`` of those columns are not in the
+    output, so no key can be stated over the columns that are.  This is an explanation for
+    the reader of an ``unknown`` grain, never a fact: nothing is derived from it.
+    """
+
+    cols: tuple[str, ...]
+    missing: tuple[str, ...]
+    strict: bool = True
+    basis: frozenset = frozenset()
+
+    def describe(self) -> str:
+        return "(" + ", ".join(self.cols) + ")" + ("" if self.strict else "?")
+
+
+@dataclass(frozen=True)
 class RelType:
     """What is statically known about a relation.
 
@@ -25,6 +43,8 @@ class RelType:
     columns: tuple[str, ...] = ()
     open: bool = True
     props: Props = field(default_factory=Props)
+    #: set only when there is no key: the row identity that the SELECT list left out
+    hidden: Hidden | None = field(default=None, compare=False)
 
     # ---------------------------------------------------------------- queries
     @property

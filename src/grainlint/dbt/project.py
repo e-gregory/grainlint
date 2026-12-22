@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from ..analyzer import Analysis, Analyzer, JoinInfo, Options
+from ..analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
 from ..conventions import Conventions, load_conventions
 from ..diagnostics import nullable_key
 from ..props import ALL, Cond, Key, Props
@@ -42,6 +42,9 @@ class TestResult:
     #: a strictly smaller column set that is already provably unique
     narrower: tuple[str, ...] | None = None
     note: str = ""
+    #: conservative mode only: does the proof also hold when upstream *tables* are known only by
+    #: the tests that run on them, not by the grain inferred from their SQL?  (None: mode off)
+    independent: bool | None = None
 
     @property
     def assumptions(self) -> list[str]:
@@ -53,7 +56,7 @@ class TestResult:
             "test": self.test.unique_id, "name": self.test.name, "kind": self.test.kind,
             "columns": list(self.test.columns), "verdict": self.verdict, "strength": self.strength,
             "basis": self.basis, "narrower": list(self.narrower) if self.narrower else None, "note": self.note,
-            "origin": self.test.origin,
+            "origin": self.test.origin, "independent": self.independent,
         }  # fmt: skip
 
 
@@ -136,6 +139,8 @@ class ProjectAnalysis:
     seconds: float = 0.0
     #: names of the convention packs whose assumptions were used
     conventions: list[str] = field(default_factory=list)
+    #: redundant tests are only those proven from upstream tests alone (see ``analyze_manifest``)
+    conservative: bool = False
 
     # ----------------------------------------------------------------- views
     def models(self) -> list[ModelResult]:
@@ -152,6 +157,8 @@ class ProjectAnalysis:
         for r in self.models():
             for t in r.tests:
                 if t.test.kind == "unique" and t.verdict == "proven" and (include_assumed or not t.assumptions):
+                    if self.conservative and not t.independent:
+                        continue
                     out.append((r, t))
         return out
 
@@ -202,6 +209,8 @@ class ProjectAnalysis:
             "unique_tests": len(tests),
             "unique_tests_proven": sum(1 for t in tests if t.verdict == "proven"),
             "unique_tests_proven_without_assumptions": sum(1 for t in tests if t.verdict == "proven" and not t.assumptions),
+            "unique_tests_proven_from_tests_alone": (sum(1 for t in tests if t.verdict == "proven" and t.independent)
+                                                     if self.conservative else None),
             "unique_tests_implied_by_sibling": sum(1 for t in tests if t.verdict == "implied"),
             "unique_tests_restating_unique_key": sum(1 for t in tests if t.verdict == "declared"),
             "unique_tests_wider_than_needed": sum(1 for t in tests if t.narrower),
@@ -230,7 +239,8 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                      trust_constraints: bool = False, env_vars: Mapping[str, str] | None = None,
                      progress: Callable[[int, int], None] | None = None,
                      use_disabled_tests: bool = False, assume_relations_exist: bool = False,
-                     conventions: Iterable[Any] | Conventions | None = None) -> ProjectAnalysis:  # fmt: skip
+                     conventions: Iterable[Any] | Conventions | None = None,
+                     conservative_tests: bool = False) -> ProjectAnalysis:  # fmt: skip
     """Infer grain for every model of a dbt project.
 
     ``trust_unique_key``  treat an incremental model's ``unique_key`` as a key of the
@@ -241,6 +251,10 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                           dependencies are assumed for the sources they match; the project can
                           also name them in ``vars: {grainlint: {conventions: [...]}}``.
                           Ignored with ``Options.strict()``
+    ``conservative_tests``  a unique test counts as redundant only if its proof rests on the model's
+                          own SQL and on upstream *tests*, not on the grain inferred from the SQL of
+                          an upstream table: a table can hold rows its SQL never produced (manual
+                          inserts, backfills), which a test that still runs would catch
     ``assume_relations_exist``  when rendering offline, answer ``adapter.get_relation`` with "the
                           relation exists" instead of reporting the model as ``needs-database``
     """
@@ -259,6 +273,8 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
         ctx.conventions = conventions
         ctx.catalog.conventions = conventions
     pa.conventions = ctx.conventions.names
+    pa.conservative = ctx.conservative = conservative_tests
+    ctx.tested.conventions = ctx.catalog.conventions
     wanted = set(select) if select else None
     order = manifest.order()
     for uid, n in manifest.nodes.items():
@@ -286,6 +302,9 @@ class _Context:
         self.trust_constraints = trust_constraints
         self.assume_relations_exist = assume_relations_exist
         self.conventions = Conventions()
+        self.conservative = False
+        #: conservative mode: what each relation is known to be without trusting the SQL of stored tables
+        self.tested = Catalog()
         self.current: Node | None = None
         self._renderer: Renderer | None = None
         self._vars = {**manifest.vars, **dict(vars or {})}
@@ -385,6 +404,7 @@ class _Context:
             base = self.conventions.apply(base, self._names(node), source=True)
         res.known = self._apply_facts(base, node, self._facts(node))
         self._register(node, res.known)
+        self.tested.add(node.catalog_name, res.known, label=node.unique_id)
         return res
 
     @staticmethod
@@ -419,7 +439,35 @@ class _Context:
             self._judge_tests(node, res, stored, facts)
             self._judge_declared(node, res, base)
         self._register(node, res.known)
+        if self.conservative:
+            self._conservative(node, res, facts)
         return res
+
+    def _conservative(self, node: Node, res: ModelResult, facts: list[TestFact]) -> None:
+        """Re-derive the model against upstream relations known only by tests (and by the SQL of views).
+
+        A view or ephemeral model is its SQL.  A table, an incremental model or a snapshot is
+        whatever rows are in it: its SQL says what dbt writes, a test says what is there.
+        """
+        full, self.catalog = self.catalog, self.tested
+        trust, self.trust_unique_key = self.trust_unique_key, False  # a unique_key is a claim here, not a fact
+        try:
+            again = ModelResult(node)
+            base = self._infer(node, again) if node.resource_type != "seed" and node.language == "sql" else RelType(
+                tuple(node.columns), True, Props())  # fmt: skip
+            stored = self._stored(node, again, base)
+        finally:
+            self.catalog, self.trust_unique_key = full, trust
+        for tr in res.tests:
+            if tr.verdict == "proven":
+                st = stored.key_status(tr.test.columns)
+                tr.independent = st is not None and (st[0] == "strict" or not tr.test.strict)
+                if not tr.independent:
+                    tr.note = ("proven only through the grain inferred from the SQL of an upstream table; "
+                               "not counted as redundant in conservative mode")  # fmt: skip
+        transparent = node.materialized in ("view", "ephemeral") and node.resource_type == "model"
+        known = stored if transparent else RelType(stored.columns, True, Props())
+        self.tested.add(node.catalog_name, self._apply_facts(known, node, facts), label=node.unique_id)
 
     def _infer(self, node: Node, res: ModelResult) -> RelType:
         try:
@@ -604,11 +652,60 @@ class _Context:
                     d.verdict = "unproven"
                     d.detail = f"the query's provable grain is {format_keys(batch.keys)}; the declared key does not follow from it"
             else:
-                fan = [j for j in res.joins if j.fans_out]
-                if fan:
-                    d.verdict = "unproven"
-                    d.detail = f"not provable, and the query contains {len(fan)} fan-out join(s)"
+                self._explain_unknown(res, d, cset)
+            if source == "unique_key" and merges:
+                self._null_by_construction(res, d, with_nn)
             res.declared.append(d)
+
+    def _explain_unknown(self, res: ModelResult, d: DeclaredResult, cset: frozenset) -> None:
+        """No key at all could be proven.  Most such models read tables nobody declared a key for, and
+        saying so about each would be noise.  Three shapes are worth a finding, because the query itself
+        shows how a duplicate of the declared key can arise."""
+        rel = res.analysis.rel if res.analysis else None
+        cols = ", ".join(d.columns)
+        union = next((c for c in (rel.props.conds if rel else ()) if c.op == "union" and c.key and c.key.cols <= cset), None)
+        fan = [j for j in res.joins if j.fans_out]
+        if union is not None:
+            d.verdict = "unproven"
+            d.detail = (
+                f"{format_key(union.key)} is unique within each of the {union.value} UNION ALL branches, but nothing keeps "
+                "two branches from producing the same key: no column tells the branches apart. Add one to the key, "
+                "or deduplicate after the union"
+            )
+        elif fan:
+            d.verdict = "unproven"
+            d.detail = f"not provable, and the query contains {len(fan)} fan-out join(s)"
+        elif rel is not None and rel.hidden is not None:
+            h = rel.hidden
+            basis = ", ".join(sorted(b for b in h.basis if not b.startswith("assume:"))[:3])
+            d.verdict = "unproven"
+            missing = ", ".join(h.missing)
+            what = "which branch a row came from is not a column" if h.missing == (BRANCH,) else (
+                f"{missing} {'is' if len(h.missing) == 1 else 'are'} not selected")  # fmt: skip
+            d.detail = (
+                f"the query returns one row per {h.describe()}{' [' + basis + ']' if basis else ''}, and {what}; "
+                f"nothing (GROUP BY, DISTINCT, ROW_NUMBER() = 1) reduces those rows to one per ({cols}), so two of "
+                "them can share the declared key"
+            )
+
+    def _null_by_construction(self, res: ModelResult, d: DeclaredResult, with_nn: RelType) -> None:
+        """A key column that is NULL on some rows for sure: a MERGE can never match those rows."""
+        rel = res.analysis.rel if res.analysis else None
+        if rel is None:
+            return
+        nulls = [c for c in d.columns if c not in with_nn.props.notnull
+                 and any(x.op == "null" and x.term == c for x in rel.props.conds)]  # fmt: skip
+        if not nulls:
+            return
+        msg = (
+            f"{', '.join(nulls)} {'is' if len(nulls) == 1 else 'are'} NULL on some rows: a literal NULL in the query (in at "
+            "least one UNION ALL branch), or a column a convention pack marks as nullable. A MERGE never matches a NULL "
+            "key, so those rows are inserted again on every run; COALESCE the column to a value, or leave it out of the key"
+        )
+        if d.verdict in ("unknown", "proven", "narrower"):
+            d.verdict, d.detail = "nullable", msg
+        else:
+            d.detail = f"{d.detail}. Also: {msg}" if d.detail else msg
 
 
 def _strictify(keys: Iterable[Key], notnull: frozenset) -> list[Key]:
