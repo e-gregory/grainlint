@@ -331,6 +331,12 @@ def _arg(node: exp.Expression, name: str):
     return v
 
 
+def _is_star(e: exp.Expression) -> bool:
+    """``*`` or ``t.*`` in a select list."""
+    e = _unwrap(e)
+    return isinstance(e, exp.Star) or isinstance(e, exp.Column) and isinstance(e.this, exp.Star)
+
+
 def _unwrap(e: exp.Expression) -> exp.Expression:
     while isinstance(e, (exp.Paren, exp.Alias)):
         e = e.this
@@ -687,7 +693,7 @@ class Analyzer:
                     scope.aliases.setdefault(norm(e.alias), e.this)
             if sel.args.get("connect") or sel.args.get("match"):
                 scope.props = Props()
-            self._group(scope, sel, sinfo)
+            grouped_distinct = self._group(scope, sel, sinfo)
             having = sel.args.get("having")
             if having is not None:
                 scope.prefer_alias = True
@@ -705,7 +711,7 @@ class Analyzer:
                 terms = [self._term(scope, x) for x in exprs]
                 scope.props = scope.props.with_keys([Key(frozenset(terms), True, frozenset(["DISTINCT ON"]))])
                 distinct = None
-            rel = self._project(scope, sel, distinct is not None)
+            rel = self._project(scope, sel, distinct is not None or grouped_distinct)
             limit = sel.args.get("limit")
             if limit is not None and _limit_one(limit):
                 rel = RelType(rel.columns, rel.open, rel.props.with_keys([Key(frozenset(), True, frozenset(["LIMIT 1"]))]))
@@ -2011,7 +2017,8 @@ class Analyzer:
         return ji
 
     # ----------------------------------------------------------------- grouping
-    def _group(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo | None = None) -> None:
+    def _group(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo | None = None) -> bool:
+        """Apply GROUP BY / aggregation to ``scope``. True: the result has the rows of a SELECT DISTINCT."""
         group = sel.args.get("group")
         has_agg = any(_has_aggregate(e) for e in sel.expressions)
         for clause in ("having", "qualify"):
@@ -2019,7 +2026,19 @@ class Analyzer:
             if c is not None and clause == "having" and _has_aggregate(c):
                 has_agg = True
         if group is None and not has_agg:
-            return
+            return False
+        if group is not None and group.args.get("all") and any(_is_star(e) for e in sel.expressions):
+            # GROUP BY ALL also groups by every column a star expands to, so the rows are those of
+            # SELECT DISTINCT: without an aggregate the input's facts all survive; with one, grouping
+            # by columns that cannot be named here leaves only "the rows are distinct"
+            if has_agg:
+                # as for subtotals: an aggregate is not a function of grouping columns that cannot be named
+                scope.props = Props()
+                scope.grouped = True
+                scope.subtotals = True
+                scope.epoch += 1
+                scope.group_terms = frozenset()
+            return True
         terms: list[str] = []
         keyed = True
         if group is not None:
@@ -2059,7 +2078,7 @@ class Analyzer:
             scope.subtotals = True
             scope.epoch += 1
             scope.group_terms = gset
-            return
+            return False
         old = scope.props
         wild = [f"{a}.*" for a in scope.sources]
         fds = old.fds + tuple(old.keys_as_fds(wild))
@@ -2069,6 +2088,7 @@ class Analyzer:
         scope.epoch += 1
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
+        return False
 
     def _double_counting(self, scope: _Scope, sel: exp.Select, group: frozenset, sinfo: SelectInfo | None = None) -> None:
         """SUM/AVG/COUNT over columns of a relation whose rows a fan-out join repeats *within a group*.
