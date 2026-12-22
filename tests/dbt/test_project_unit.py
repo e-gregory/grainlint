@@ -372,3 +372,96 @@ def test_a_dedup_flag_built_in_a_staging_model_is_a_key_once_filtered_downstream
     assert pa.by_name("every_version").inferred.describe() == "unknown"
     assert [j.cardinality for j in pa.by_name("latest").joins] == ["many_to_one"]
     assert pa.by_name("latest").inferred.describe() == "(message_id)"
+
+
+# ---- constants of stored models ---------------------------------------------------------------
+
+TRADES_SQL = """
+select '{project}' as project, '{version}' as version, tx_hash, evt_index, amount
+from "raw"."dex"."{src}"
+{{% if is_incremental() %}} where block_time > (select max(block_time) from {{{{ this }}}}) {{% endif %}}
+qualify row_number() over (partition by tx_hash, evt_index order by block_time) = 1
+"""
+
+
+def trades_project(third: tuple[str, str] = ("sushi", "2")) -> Mini:
+    m = Mini()
+    for i, (project, version) in enumerate([("uni", "2"), ("uni", "3"), third]):
+        src = f"swaps_{i}"
+        m.source("dex", src, ["tx_hash", "evt_index", "amount", "block_time"])
+        m.model(f"trades_{i}", TRADES_SQL.format(project=project, version=version, src=src), deps=[src],
+                compiled=False, materialized="incremental",
+                config={"unique_key": ["tx_hash", "evt_index"], "incremental_strategy": "merge"})  # fmt: skip
+    union = " union all ".join(f'select * from "db"."main"."trades_{i}"' for i in range(3))
+    m.model("all_trades", union, deps=["trades_0", "trades_1", "trades_2"], materialized="incremental",
+            config={"unique_key": ["project", "version", "tx_hash", "evt_index"], "incremental_strategy": "merge"})  # fmt: skip
+    return m
+
+
+def test_literal_constants_of_an_incremental_model_are_facts_of_its_table():
+    pa = analyze_manifest(trades_project().data)
+    r = pa.by_name("trades_0")
+    assert r.known.props.consts == {"project": "'uni'", "version": "'2'"}
+    assert {"project", "version"} <= r.known.props.notnull
+    # the UNION ALL of the three tables is disjoint by (project, version): no single column is enough
+    u = pa.by_name("all_trades")
+    assert u.inferred.describe() == "(evt_index, project, tx_hash, version)?"  # a merge key is unique where non-NULL
+    assert [d.verdict for d in u.declared] == ["proven"]
+
+
+def test_two_tables_with_the_same_constants_are_not_disjoint():
+    pa = analyze_manifest(trades_project(third=("uni", "2")).data)
+    u = pa.by_name("all_trades")
+    assert u.inferred.describe() == "unknown"
+    assert [d.verdict for d in u.declared] == ["unproven"]
+    assert "UNION ALL branches" in u.declared[0].detail
+
+
+def test_a_value_fixed_only_within_a_run_is_not_a_constant_of_the_table():
+    m = base()
+    m.model("latest", 'select id, day from "db"."main"."raw_orders" where day = (select max(day) from "db"."main"."raw_orders")',
+            deps=["raw_orders"], materialized="incremental")  # fmt: skip
+    m.model("today", 'select id, day from "db"."main"."raw_orders" where day = current_date',
+            deps=["raw_orders"], materialized="incremental")  # fmt: skip
+    m.model("branchy", "select id, {% if is_incremental() %}'b'{% else %}'a'{% endif %} as tag "
+            'from "db"."main"."raw_orders"', deps=["raw_orders"], materialized="incremental", compiled=False)  # fmt: skip
+    pa = analyze_manifest(m.data)
+    for name in ("latest", "today", "branchy"):
+        assert pa.by_name(name).known.props.consts == {}, name
+
+
+def test_a_declared_key_with_constant_columns_is_not_wider_than_the_grain():
+    m = base()
+    sql = (
+        'select \'eth\' as chain, 1 as version, customer_id, sum(amount) total from "db"."main"."raw_orders" group by 3'
+    )
+    m.model("inc", sql, deps=["raw_orders"], materialized="incremental",
+            config={"unique_key": ["chain", "version", "customer_id"]})  # fmt: skip
+    m.model("tab", sql, deps=["raw_orders"])
+    m.combo("tab", ["chain", "customer_id"])
+    pa = analyze_manifest(m.data)
+    r = pa.by_name("inc")
+    assert r.inferred.describe() == "(customer_id)"
+    # (chain, version, customer_id) is (customer_id) with two constants added: the same key
+    assert [(d.verdict, d.detail) for d in r.declared] == [("proven", "")]
+    assert pa.declared_issues() == []
+    assert [(t.verdict, t.narrower) for t in pa.by_name("tab").tests] == [("proven", None)]
+
+
+def test_a_declared_key_with_a_computed_column_is_still_wider():
+    m = base()
+    # MAX(day) follows from customer_id within a run, and changes from run to run: not the same key
+    m.model("t", 'select \'eth\' as chain, customer_id, max(day) d, sum(amount) total from "db"."main"."raw_orders" group by 2',
+            deps=["raw_orders"], materialized="incremental", config={"unique_key": ["chain", "customer_id", "d"]})  # fmt: skip
+    (d,) = analyze_manifest(m.data).by_name("t").declared
+    assert d.verdict == "narrower"
+    assert "(customer_id)" in d.detail
+
+
+def test_a_declared_key_coarser_than_the_grain_apart_from_constants():
+    m = base()
+    sql = 'select \'eth\' as chain, customer_id, day, sum(amount) total from "db"."main"."raw_orders" group by 2, 3'
+    m.model("t", sql, deps=["raw_orders"], materialized="incremental", config={"unique_key": ["chain", "customer_id"]})
+    (d,) = analyze_manifest(m.data).by_name("t").declared
+    assert d.verdict == "coarser"
+    assert "(customer_id, day)" in d.detail

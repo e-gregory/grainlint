@@ -44,6 +44,51 @@ CASES = [
         "(d, id)",
     ),
     ("select order_id as id, 1 as kind from orders union all select payment_id, '1' from payments", "unknown"),
+    # no single column separates the branches, but a pair (or more) of constant columns does
+    (
+        (
+            "select order_id as id, 'shop' as project, '1' as version from orders "
+            "union all select payment_id, 'shop', '2' from payments "
+            "union all select customer_id, 'crm', '1' from customers"
+        ),
+        "(id, project, version)",
+    ),
+    (
+        (
+            "select order_id as id, 'a' as x, 'a' as y, 'a' as z from orders "
+            "union all select payment_id, 'a' as x, 'b' as y, 'a' as z from payments "
+            "union all select customer_id, 'b' as x, 'a' as y, 'a' as z from customers "
+            "union all select product_id, 'b' as x, 'b' as y, 'a' as z from products"
+        ),
+        "(id, x, y)",
+    ),
+    (
+        (
+            "select order_id as id, 'a' as x, 'a' as y, 'a' as z from orders "
+            "union all select payment_id, 'a' as x, 'a' as y, 'b' as z from payments "
+            "union all select customer_id, 'a' as x, 'b' as y, 'a' as z from customers "
+            "union all select product_id, 'b' as x, 'a' as y, 'a' as z from products"
+        ),
+        "(id, x, y, z)",
+    ),
+    # ...not when two branches agree on every constant
+    (
+        (
+            "select order_id as id, 'shop' as project, '1' as version from orders "
+            "union all select payment_id, 'shop', '2' from payments "
+            "union all select customer_id, 'shop', '1' from customers"
+        ),
+        "unknown",
+    ),
+    # ...and a column that is not constant in some branch does not count
+    (
+        (
+            "select order_id as id, 'shop' as project, status as version from orders "
+            "union all select payment_id, 'shop', '2' from payments "
+            "union all select customer_id, 'crm', '1' from customers"
+        ),
+        "unknown",
+    ),
     # same literal in two branches does not separate them
     ("select order_id as id, 'x' as src from orders union all select payment_id, 'x' from payments", "unknown"),
     # a branch without a key spoils the result
@@ -117,3 +162,14 @@ def test_union_all_hex_discriminator(g):
     sql = "select order_id as id, {} as token from orders union all select payment_id, {} from payments"
     assert g.grain(sql.format("0xAB", "0xCD"), "trino") == "(id, token)"
     assert g.grain(sql.format("0xAB", "0xab"), "trino") == "unknown"
+
+
+def test_composite_discriminator_keeps_each_branch_key(g):
+    rel = g(
+        "select order_id, line_no, 'a' as src, 1 as v from order_items "
+        "union all select order_id, line_no, 'a', 2 from order_items "
+        "union all select order_id, line_no, 'b', 1 from order_items"
+    ).rel
+    assert rel.describe() == "(line_no, order_id, src, v)"
+    assert {"src", "v"} <= rel.props.notnull
+    assert rel.props.consts == {}
