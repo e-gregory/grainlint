@@ -190,7 +190,8 @@ def test_unproven_unique_key_is_trusted_by_default_and_labelled():
     m.unique("down", "customer_id")
     pa = analyze_manifest(m.data)
     (d,) = pa.by_name("inc").declared
-    assert d.verdict == "unknown" and d.tested
+    # raw_orders is one row per id, and id is not selected: nothing makes customer_id unique
+    assert d.verdict == "unproven" and d.tested and "one row per (raw_orders.id)" in d.detail
     # the model's own test only restates the config: it is the thing that checks it, so it is not redundant
     assert [t.verdict for t in pa.by_name("inc").tests] == ["declared"]
     (t,) = pa.by_name("down").tests
@@ -240,7 +241,7 @@ def test_contract_constraints_are_checked_not_trusted_by_default():
     pa = analyze_manifest(m.data)
     assert pa.by_name("c").grain == "unknown"
     (d,) = pa.by_name("c").declared
-    assert d.source.startswith("constraint") and d.verdict == "unknown"
+    assert d.source.startswith("constraint") and d.verdict == "unproven" and "raw_orders.id is not selected" in d.detail
     assert analyze_manifest(m.data, trust_constraints=True).by_name("c").grain == "(customer_id)"
 
 

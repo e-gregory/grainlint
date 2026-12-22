@@ -196,6 +196,21 @@ A proven test can also be flagged *wider than needed* when a subset of its colum
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
 grain and reported when they are coarser or wider than what the query produces.
 
+A declared key that nothing proves is `unknown` and not reported: most incremental models read
+tables without a declared key. It is reported as `unproven` when the query shows how a
+duplicate arises:
+
+* the query contains a fan-out join;
+* its rows are one per some finer identity whose columns are not selected, and nothing
+  (`GROUP BY`, `DISTINCT`, `ROW_NUMBER() = 1`) reduces them: `select 'mine' as project,
+  tx_hash, evt_index from all_trades`, when `all_trades` is unique on `(project, tx_hash,
+  evt_index)`;
+* the key holds within each branch of a `UNION ALL`, but no column tells the branches apart
+  (a `ROW_NUMBER()` computed per branch and used as the key after the union).
+
+A merge `unique_key` with a column that is a literal NULL in some branch (or that a convention
+pack marks as nullable) is reported as `nullable` (`GL08`): a MERGE never matches a NULL key.
+
 `docs/findings-gitlab.md` is what this found on GitLab's public dbt project (3,529 models).
 
 ## SQLFluff plugin

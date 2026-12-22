@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
-from ..analyzer import Analysis, Analyzer, JoinInfo, Options
+from ..analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
 from ..conventions import Conventions, load_conventions
 from ..diagnostics import nullable_key
 from ..props import ALL, Cond, Key, Props
@@ -604,11 +604,60 @@ class _Context:
                     d.verdict = "unproven"
                     d.detail = f"the query's provable grain is {format_keys(batch.keys)}; the declared key does not follow from it"
             else:
-                fan = [j for j in res.joins if j.fans_out]
-                if fan:
-                    d.verdict = "unproven"
-                    d.detail = f"not provable, and the query contains {len(fan)} fan-out join(s)"
+                self._explain_unknown(res, d, cset)
+            if source == "unique_key" and merges:
+                self._null_by_construction(res, d, with_nn)
             res.declared.append(d)
+
+    def _explain_unknown(self, res: ModelResult, d: DeclaredResult, cset: frozenset) -> None:
+        """No key at all could be proven.  Most such models read tables nobody declared a key for, and
+        saying so about each would be noise.  Three shapes are worth a finding, because the query itself
+        shows how a duplicate of the declared key can arise."""
+        rel = res.analysis.rel if res.analysis else None
+        cols = ", ".join(d.columns)
+        union = next((c for c in (rel.props.conds if rel else ()) if c.op == "union" and c.key and c.key.cols <= cset), None)
+        fan = [j for j in res.joins if j.fans_out]
+        if union is not None:
+            d.verdict = "unproven"
+            d.detail = (
+                f"{format_key(union.key)} is unique within each of the {union.value} UNION ALL branches, but nothing keeps "
+                "two branches from producing the same key: no column tells the branches apart. Add one to the key, "
+                "or deduplicate after the union"
+            )
+        elif fan:
+            d.verdict = "unproven"
+            d.detail = f"not provable, and the query contains {len(fan)} fan-out join(s)"
+        elif rel is not None and rel.hidden is not None:
+            h = rel.hidden
+            basis = ", ".join(sorted(b for b in h.basis if not b.startswith("assume:"))[:3])
+            d.verdict = "unproven"
+            missing = ", ".join(h.missing)
+            what = "which branch a row came from is not a column" if h.missing == (BRANCH,) else (
+                f"{missing} {'is' if len(h.missing) == 1 else 'are'} not selected")  # fmt: skip
+            d.detail = (
+                f"the query returns one row per {h.describe()}{' [' + basis + ']' if basis else ''}, and {what}; "
+                f"nothing (GROUP BY, DISTINCT, ROW_NUMBER() = 1) reduces those rows to one per ({cols}), so two of "
+                "them can share the declared key"
+            )
+
+    def _null_by_construction(self, res: ModelResult, d: DeclaredResult, with_nn: RelType) -> None:
+        """A key column that is NULL on some rows for sure: a MERGE can never match those rows."""
+        rel = res.analysis.rel if res.analysis else None
+        if rel is None:
+            return
+        nulls = [c for c in d.columns if c not in with_nn.props.notnull
+                 and any(x.op == "null" and x.term == c for x in rel.props.conds)]  # fmt: skip
+        if not nulls:
+            return
+        msg = (
+            f"{', '.join(nulls)} {'is' if len(nulls) == 1 else 'are'} NULL on some rows: a literal NULL in the query (in at "
+            "least one UNION ALL branch), or a column a convention pack marks as nullable. A MERGE never matches a NULL "
+            "key, so those rows are inserted again on every run; COALESCE the column to a value, or leave it out of the key"
+        )
+        if d.verdict in ("unknown", "proven", "narrower"):
+            d.verdict, d.detail = "nullable", msg
+        else:
+            d.detail = f"{d.detail}. Also: {msg}" if d.detail else msg
 
 
 def _strictify(keys: Iterable[Key], notnull: frozenset) -> list[Key]:

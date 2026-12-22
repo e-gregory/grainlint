@@ -12,6 +12,7 @@ decoded event table ``<project>_<chain>.<Contract>_evt_<Event>`` has one row per
         unique: [[event_id]]             # unique where non-NULL, like a dbt unique test
         keys: [[batch_id, line_no]]      # unique with NULL counted as a value
         depends: {event_id: [occurred_at, user_id]}   # holds for rows whose event_id is not NULL
+        nullable: [parent_id]            # NULL on some rows: no good in a MERGE key (GL08)
       - match: "*"
         scope: any                       # every relation that has these columns, CTEs included
         derived: {order_date: [order_month]}          # computed from it: holds for NULL too
@@ -29,7 +30,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
-from .props import FD, Key, Props, _prune
+from .props import FD, Cond, Key, Props, _prune
 from .relation import RelType, norm
 
 
@@ -42,6 +43,7 @@ class Rule:
     depends: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
     derived: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
     not_null: tuple[str, ...] = ()
+    nullable: tuple[str, ...] = ()
     #: "source": raw tables (dbt sources, tables no catalog knows).  "any": every relation
     scope: str = "source"
 
@@ -68,6 +70,7 @@ class Conventions:
         keys: list[Key] = []
         fds: list[FD] = []
         nn: set[str] = set()
+        nulls: set[str] = set()
         for pack, rules in self.packs:
             basis = frozenset([f"convention:{pack}"])
             for r in rules:
@@ -78,19 +81,23 @@ class Conventions:
                 fds += [FD(frozenset(lhs), frozenset(rhs), lax=True, basis=basis) for lhs, rhs in r.depends]
                 fds += [FD(frozenset(lhs), frozenset(rhs), basis=basis) for lhs, rhs in r.derived]
                 nn |= set(r.not_null)
+                nulls |= set(r.nullable)
         if not rel.open:
             # a relation whose columns are all known: only what can be said in terms of them
             have = frozenset(rel.columns)
             keys = [k for k in keys if k.cols <= have]
             fds = [FD(fd.lhs, fd.rhs & have, fd.lax, fd.nn_rhs, fd.basis) for fd in fds if fd.lhs <= have and fd.rhs & have]
             nn &= have
+            nulls &= have
         p = rel.props
         fds = [fd for fd in fds if fd not in p.fds]
-        if not keys and not fds and not nn:
+        remarks = tuple(Cond(c, "null", None) for c in sorted(nulls) if not any(x.op == "null" and x.term == c for x in p.conds))
+        if not keys and not fds and not nn and not remarks:
             return rel
         notnull = p.notnull | frozenset(nn)
         allkeys = [Key(k.cols, k.strict or k.cols <= notnull, k.basis) for k in list(p.keys) + keys]
-        return RelType(rel.columns, rel.open, Props(tuple(_prune(allkeys)), p.fds + tuple(fds), notnull, p.consts, p.conds, p.ranges))
+        return RelType(rel.columns, rel.open,
+                       Props(tuple(_prune(allkeys)), p.fds + tuple(fds), notnull, p.consts, p.conds + remarks, p.ranges))  # fmt: skip
 
 
 def _cols(v: Any) -> tuple[str, ...]:
@@ -102,7 +109,7 @@ def _cols(v: Any) -> tuple[str, ...]:
 def _rule(spec: Mapping[str, Any]) -> Rule:
     if "match" not in spec:
         raise ValueError(f"a convention rule needs a 'match' pattern: {dict(spec)!r}")
-    unknown = set(spec) - {"match", "exclude", "unique", "keys", "depends", "derived", "not_null", "scope"}
+    unknown = set(spec) - {"match", "exclude", "unique", "keys", "depends", "derived", "not_null", "nullable", "scope"}
     if unknown:
         raise ValueError(f"unknown key(s) {sorted(unknown)} in convention rule {spec.get('match')!r}")
     ex = spec.get("exclude") or ()
@@ -116,7 +123,7 @@ def _rule(spec: Mapping[str, Any]) -> Rule:
         match=str(spec["match"]).lower(), exclude=tuple(str(x).lower() for x in ([ex] if isinstance(ex, str) else ex)),
         unique=tuple(_cols(k) for k in spec.get("unique") or ()), keys=tuple(_cols(k) for k in spec.get("keys") or ()),
         depends=deps("depends"), derived=deps("derived"),
-        not_null=_cols(spec.get("not_null") or ()), scope=scope,
+        not_null=_cols(spec.get("not_null") or ()), nullable=_cols(spec.get("nullable") or ()), scope=scope,
     )  # fmt: skip
 
 
@@ -128,10 +135,12 @@ DUNE = {
     "rules": [
         {"match": "*_solana.*_call_*",
          "keys": [["call_tx_id", "call_outer_instruction_index", "call_inner_instruction_index"]],
+         "nullable": ["call_inner_instruction_index"],
          "depends": {"call_tx_id": ["call_block_slot", "call_block_time", "call_block_date"]}},
         # inner_instruction_index is NULL for a top-level instruction: NULL is one of the values
         {"match": "solana.instruction_calls",
          "keys": [["tx_id", "outer_instruction_index", "inner_instruction_index"]],
+         "nullable": ["inner_instruction_index"],
          "depends": {"tx_id": ["block_slot", "block_time", "block_date"]}},
         {"match": "*.*_evt_*", "exclude": ["*_solana.*"],
          "unique": [["evt_tx_hash", "evt_index"]],

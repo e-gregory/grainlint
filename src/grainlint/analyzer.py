@@ -20,7 +20,7 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel
 
 from .props import ALL, FD, Cond, Key, Props, Range, _prune, composite
-from .relation import Catalog, RelType, format_key, format_keys, norm
+from .relation import Catalog, Hidden, RelType, format_key, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
 #: What an offline dbt render writes where a value fetched from the database belongs
@@ -297,6 +297,8 @@ _HASH_FUNCS = {
     "MD5", "MD5_HEX", "MD5_BINARY", "MD5_NUMBER_LOWER64", "MD5_NUMBER_UPPER64", "SHA", "SHA1", "SHA1_HEX",
     "SHA2", "SHA2_HEX", "SHA256", "SHA512", "HASH", "FARM_FINGERPRINT", "XXHASH64", "TO_HEX", "HEX",
     "HEX_ENCODE", "BASE64_ENCODE", "TO_BASE64", "SHA224", "SHA384", "MD5DIGEST",
+    # how sqlglot names Trino's md5(), sha1(), ... (binary digests) and lower(to_hex(...))
+    "MD5_DIGEST", "S_H_A1_DIGEST", "S_H_A2_DIGEST", "SHA1_DIGEST", "SHA2_DIGEST", "LOWER_HEX",
 }  # fmt: skip
 _NONDET_FUNCS = {
     "RAND", "RANDOM", "UUID", "UUID_STRING", "GEN_RANDOM_UUID", "NEWID", "GENERATE_UUID", "RANDSTR",
@@ -1026,6 +1028,10 @@ class Analyzer:
                 window=inner.window,
                 assumptions=inner.assumptions | (frozenset(["assume:cast"]) if ok else frozenset()),
             )
+        if isinstance(e, exp.Encode) and (e.args.get("charset") is None or _literal(e.args["charset"]) is not None):
+            # TO_UTF8(x), ENCODE(x, 'utf-8'): the bytes of a string, one encoding per string
+            inner = self._einfo(scope, e.this)
+            return replace(inner, term=term(), is_col=False, const=None, node=None)
         if isinstance(e, exp.Func) and _func_name(e) in _HASH_FUNCS:
             kids = self._children(scope, e)
             real = [k for k in kids if k.const is None]
@@ -1379,6 +1385,8 @@ class Analyzer:
         if info.flag is not None:
             cond = Cond(term, "=", "TRUE", key=Key(info.flag, True, frozenset(["ROW_NUMBER = 1 flag"])))
             p = replace(p, conds=p.conds + (cond,))
+        if info.const == "NULL" and not info.deps:
+            p = replace(p, conds=p.conds + (Cond(term, "null", None),))  # a remark, see Cond
         if info.const is not None and info.const != "NULL":
             consts = dict(p.consts)
             consts[term] = info.const
@@ -2168,6 +2176,8 @@ class Analyzer:
             if term in first:
                 dup = f"(={name})"
                 extra += [FD(frozenset([term]), frozenset([dup]), nn_rhs=True), FD(frozenset([dup]), frozenset([term]), nn_rhs=True)]
+                if any(c.op == "null" and c.term == term for c in props.conds):
+                    props = replace(props, conds=props.conds + (Cond(dup, "null", None),))
                 if term in props.notnull:
                     props = props.with_notnull([dup])
                 if term in props.consts:
@@ -2183,6 +2193,9 @@ class Analyzer:
             props = replace(props, keys=(), conds=(), ranges=())
         p = props.project(visible)
         mapping = {term: name for name, term in final}
+        hidden = None
+        if not p.keys and not distinct:
+            hidden = self._hidden(scope, props, frozenset(visible), mapping)
         p = p.rename(mapping)
         cols = tuple(name for name, _ in final)
         if distinct:
@@ -2192,7 +2205,29 @@ class Analyzer:
                 allk = Key(frozenset(cols), True, frozenset(["DISTINCT"]))
                 tmp = replace(p, keys=p.keys + (allk,))
                 p = replace(p, keys=tuple(_prune(list(p.keys) + tmp.candidate_keys(list(cols)))))
-        return RelType(cols, open_, p)
+        return RelType(cols, open_, p, hidden)
+
+    def _hidden(self, scope: _Scope, props: Props, visible: frozenset, mapping: dict[str, str]) -> Hidden | None:
+        """The row identity a SELECT list leaves out (see :class:`~grainlint.relation.Hidden`)."""
+        base = next(iter(scope.sources.values()), None)
+        plain = base is not None and not scope.grouped and not scope.exploded
+        keys = [k for k in _prefixed(base).keys if k.cols and ALL not in k.cols] if plain else []
+        if not keys:
+            # GROUP BY, or a ROW_NUMBER over rows nothing is known about: the keys made here
+            keys = [k for k in props.keys if k.cols and ALL not in k.cols]
+        # Otherwise only the relation read first counts.  If its key is selected, what is unknown is
+        # whether a join repeats its rows, and that is the join's finding (GL02, GL03), not this one
+        if keys:
+            shown = props.closure(visible).cols  # selected, or fixed by what is selected (constants, equalities)
+            k = min(keys, key=lambda k: (len(k.cols - shown), not k.strict, len(k.cols), sorted(k.cols)))
+            missing = sorted(k.cols - shown)
+            if not missing:
+                return None
+            cols = sorted(k.cols)
+            return Hidden(tuple(mapping.get(c, _show(c)) for c in cols), tuple(_show(c) for c in missing), k.strict, k.basis)
+        if not plain:
+            return None
+        return base.rel.hidden  # no key here either: the rows are still those of the relation read first
 
 
 # --------------------------------------------------------------------------- helpers
@@ -2613,6 +2648,10 @@ def _explode_rel(node: exp.Expression, names: Sequence[str]) -> RelType:
     return RelType(tuple(names), not names, Props())
 
 
+#: the part of a UNION ALL's row identity that is not a column
+BRANCH = "<UNION ALL branch>"
+
+
 def _positional(rel: RelType, cols: Sequence[str]) -> Props:
     """Re-express ``rel``'s facts under the column names ``cols`` (by position)."""
     return rel.props.rename(dict(zip(rel.columns, cols)))
@@ -2655,7 +2694,29 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
     if distinct:
         keys.append(Key(frozenset(cols), True, frozenset(["UNION"])))
     fds = tuple(FD(frozenset(), frozenset([c])) for c in consts)
-    return RelType(cols, False, Props(tuple(_prune(keys)), fds, notnull, consts))
+    out = Props(tuple(_prune(keys)), fds, notnull, consts)
+    # remarks for diagnostics (see Cond): a literal NULL column of any branch, and keys that hold
+    # in every branch of a UNION ALL without holding across the branches
+    remarks = {(c.term, c.op, c.value): c for p in ps for c in p.conds if c.op == "null" and c.term not in notnull}
+    if len(rels) > 1 and not distinct:
+        for k in ps[0].keys:
+            if not k.cols or ALL in k.cols or out.key_status(k.cols):
+                continue
+            sts = [p.key_status(k.cols) for p in ps]
+            if all(sts):
+                key = Key(k.cols, all(s[0] == "strict" for s in sts), frozenset().union(*[s[1] for s in sts]))
+                remarks[(min(k.cols), "union", str(len(rels)))] = Cond(min(k.cols), "union", str(len(rels)), key=key)
+    for p in ps if len(rels) == 1 or distinct else ():
+        for c in p.conds:
+            if c.op == "union":
+                remarks.setdefault((c.term, c.op, c.value), c)
+    hidden = None
+    per_branch = [c.key for c in remarks.values() if c.op == "union" and c.key is not None]
+    if per_branch and not out.keys:
+        # the rows are one per (key, branch), and which branch a row came from is not a column
+        k = min(per_branch, key=lambda k: (len(k.cols), sorted(k.cols)))
+        hidden = Hidden(tuple(sorted(k.cols)) + (BRANCH,), (BRANCH,), k.strict, k.basis)
+    return RelType(cols, False, replace(out, conds=tuple(remarks.values())), hidden)
 
 
 def _except_intersect_rel(left: RelType, right: RelType, intersect: bool, distinct: bool) -> RelType:

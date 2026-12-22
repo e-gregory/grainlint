@@ -111,7 +111,7 @@ For an expression `e` over columns `X`:
 
 | label | assumption |
 |---|---|
-| `assume:hash` | `MD5`, `SHA*`, `HASH` of a key do not collide |
+| `assume:hash` | `MD5`, `SHA*`, `HASH` of a key do not collide (also Trino's `lower(to_hex(md5(to_utf8(x))))`; `to_utf8` itself is exactly injective) |
 | `assume:cast` | a cast other than to `DATE`, `TIME` or `BOOLEAN` keeps values distinct |
 | `assume:concat` | `a \|\| '-' \|\| b` with a literal separator keeps `(a, b)` pairs distinct |
 | `assume:coalesce` | `COALESCE(x, '<sentinel>')` never collides with a real value of `x` |
@@ -316,7 +316,31 @@ already a key, so the test would keep passing after the real key had broken.
 Declared grains (`unique_key`, `meta.grain`, `meta.primary_key`, constraints) are compared
 with the inferred grain: `proven`, `narrower` (a subset of the declared columns is already
 unique), `coarser` (the query only proves a finer grain, so the declaration holds only if the
-extra columns never vary), `unproven`, or `unknown`.
+extra columns never vary), `unproven`, `nullable`, or `unknown`.
+
+`unknown` (no key of any kind could be proven) is not a finding: most incremental models read
+tables nobody declared a key for. It becomes `unproven` when the query itself shows how two
+rows can share the declared key. The analysis keeps three **remarks** for this. They are
+explanations, never facts: nothing is derived from them.
+
+    D-HIDDEN    the relation read first has key K (or the SELECT groups by K), some column of K is
+                neither selected nor fixed by what is selected, and no key survives.
+                Remark: "one row per K; the missing columns are not selected". It follows the rows
+                through later SELECTs that add no key. When K is selected, what is unknown is
+                whether a join repeats the rows, which is the join's finding, not this one.
+                (`SELECT 'mine' AS project, tx_hash, evt_index FROM all_trades` with `all_trades`
+                unique on (project, tx_hash, evt_index): other projects share the rest.)
+
+    D-UNION     K is a key of every branch of a UNION ALL, and no column tells the branches apart.
+                Remark: "K is unique within each of the n branches". If no key survives, the
+                row identity is (K, branch), and the branch is not a column.
+                (ROW_NUMBER() computed per branch and used as the key after the union.)
+
+    D-NULL      a column is a literal NULL (in at least one UNION ALL branch), or a convention pack
+                marks it `nullable`. In a merge `unique_key` it is reported as `nullable` (GL08)
+                unless the query filters it NOT NULL.
+
+A fan-out join in the query is named first; D-HIDDEN and D-UNION apply when there is none.
 
 ## 10. How the rules are tested
 
