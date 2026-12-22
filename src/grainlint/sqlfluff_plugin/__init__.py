@@ -30,8 +30,14 @@ from __future__ import annotations
 
 from typing import Any
 
+import pluggy
 from sqlfluff.core.config import load_config_resource
-from sqlfluff.core.plugin import hookimpl
+from sqlfluff.core.plugin import hookimpl, plugin_base_name
+
+#: SQLFluff merges the plugins' default configurations in the order the hooks are called, which
+#: follows the order Python happens to list the installed packages in. Calling ours last makes
+#: its ``warnings = GL01,GL04,GL06`` override SQLFluff's own ``warnings = None`` every time.
+_after_core = pluggy.HookimplMarker(plugin_base_name)(trylast=True)
 
 
 @hookimpl
@@ -42,7 +48,7 @@ def get_rules() -> list[type]:
     return RULES
 
 
-@hookimpl
+@_after_core
 def load_default_config() -> dict[str, Any]:
     return load_config_resource(package="grainlint.sqlfluff_plugin", file_name="plugin_default_config.cfg")
 

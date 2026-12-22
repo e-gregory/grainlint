@@ -1,0 +1,1011 @@
+{
+ "comment": "written by python -m tests.replay --update; see bench.py",
+ "configs": {
+  "default": {
+   "amp_19": {
+    "verdict": "partial",
+    "evidence": [
+     "amplitude__event_enhanced:- DECL unique_key (unique_key) unproven: the query's provable grain is (amplitude_user_id, user_event_number) | (session_event_number, session_id); the declared key does not follow from it"
+    ],
+    "post_alarms": 1
+   },
+   "asp_23": {
+    "verdict": "caught",
+    "evidence": [
+     "amazon_selling_partner__item_inventory:133 GL02 joined: fba_inventory_summary: many-to-many fan-out join: neither side is unique on the join key (item.asin = fba_inventory_summary.asin); left grain (item.asin, item.marketplace_id, item.parent_package_container_asin, item.parent_variation_asin), fba_inventory_summary grain (fba_inventory_summary.inventory_summary_id)",
+     "amazon_selling_partner__order_items:68 GL02 joined: item: many-to-many fan-out join: neither side is unique on the join key (order_item.asin = item.asin); left grain (order_item.amazon_order_id, order_item.order_item_id), item grain (item.asin, item.marketplace_id, item.parent_package_container_asin, item.parent_variation_asin)"
+    ],
+    "post_alarms": 0
+   },
+   "bqetl_3501": {
+    "verdict": "partial",
+    "evidence": [
+     "fenix_derived__google_ads_campaign_cost_breakdowns_v1__query:25 GL03 campaigns_with_persisted_ids: campaigns: unknown-granularity join: no known unique key for campaigns and the left side, so the cardinality of joining on (campaign_conversions_by_date.campaign_id = campaigns.id) cannot be determined",
+     "google_ads_derived__campaign_conversions_by_date_v1__query:18 GL03 query: campaigns: unknown-granularity join: no known unique key for campaigns and the left side, so the cardinality of joining on (campaign_conversions_by_date.campaign_id = campaigns.campaign_id) cannot be determined"
+    ],
+    "post_alarms": 1
+   },
+   "bqetl_4590": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "bqetl_6374": {
+    "verdict": "partial",
+    "evidence": [
+     "query:21 GL03 worker: moz-fx-data-shared-prod.fxci_derived.worker_costs_v1: unknown-granularity join: no known unique key for worker_cost and the left side, so the cardinality of joining on (worker_metrics.project = worker_cost.project AND worker_metrics.zone = worker_cost.zone AND worker_metrics.instance_id = worker_cost.instance_id) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "bqetl_6908": {
+    "verdict": "caught",
+    "evidence": [
+     "fenix_derived__feature_usage_metrics_v2__query:62 GL05 SUM(COALESCE(metrics_bookmarks_add_table.value, 0)) double counts: rows of _unnest1 are repeated by the row-expanding (lateral/unnest) join with _unnest2 (line 166), so values of _unnest1 can be aggregated several times within one group",
+     "fenix_derived__feature_usage_metrics_v2__query:63 GL05 SUM(COALESCE(metrics_bookmarks_delete_table.value, 0)) double counts: rows of _unnest2 are repeated by the row-expanding (lateral/unnest) join with _unnest3 (line 168), so values of _unnest2 can be aggregated several times within one group",
+     "fenix_derived__feature_usage_metrics_v2__query:64 GL05 SUM(COALESCE(metrics_bookmarks_edit_table.value, 0)) double counts: rows of _unnest3 are repeated by the row-expanding (lateral/unnest) join with _unnest4 (line 170), so values of _unnest3 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:66 GL05 SUM(COALESCE(bookmarks_add_table.value, 0)) double counts: rows of _unnest1 are repeated by the row-expanding (lateral/unnest) join with _unnest2 (line 128), so values of _unnest1 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:67 GL05 SUM(COALESCE(bookmarks_delete_table.value, 0)) double counts: rows of _unnest2 are repeated by the row-expanding (lateral/unnest) join with _unnest3 (line 130), so values of _unnest2 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:68 GL05 SUM(COALESCE(bookmarks_edit_table.value, 0)) double counts: rows of _unnest3 are repeated by the row-expanding (lateral/unnest) join with _unnest4 (line 132), so values of _unnest3 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:73 GL05 SUM(COALESCE(bookmarks_open_table.value, 0)) double counts: rows of _unnest4 are repeated by the row-expanding (lateral/unnest) join with _unnest5 (line 134), so values of _unnest4 can be aggregated several times within one group"
+    ],
+    "post_alarms": 0
+   },
+   "bqetl_8290": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "bqetl_9241": {
+    "verdict": "partial",
+    "evidence": [
+     "query:90 GL03 validated_queries: sanitized_queries: unknown-granularity join: no known unique key for sanitized_queries, so the cardinality of joining on (no equality) cannot be determined",
+     "query:106 GL03 query: validated_queries: unknown-granularity join: no known unique key for validated_queries and the left side, so the cardinality of joining on (impressions.request_id = validated_queries.request_id) cannot be determined"
+    ],
+    "post_alarms": 1
+   },
+   "bqetl_9679": {
+    "verdict": "partial",
+    "evidence": [
+     "query:603 GL03 query: _previous: unknown-granularity join: no known unique key for _previous and the left side, so the cardinality of joining on (_current.client_id = _previous.client_id) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "calitp_3302": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_3409": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_4572": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 9
+   },
+   "calitp_4755": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 1
+   },
+   "calitp_4860": {
+    "verdict": "caught",
+    "evidence": [
+     "int_payments__micropayments_adjustments_refunds_joined:73 GL02",
+     "fct_payments_rides_v2:159 GL02"
+    ],
+    "post_alarms": 1
+   },
+   "calitp_4942": {
+    "verdict": "partial",
+    "evidence": [
+     "dim_stops_latest:61 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "calitp_5062": {
+    "verdict": "partial",
+    "evidence": [
+     "fct_create_expiring_gtfs_issues:78 GL03"
+    ],
+    "post_alarms": 2
+   },
+   "calitp_5405": {
+    "verdict": "caught",
+    "evidence": [
+     "fct_payments_settlements_enghouse:94 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "calitp_5426": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_5586": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_5761": {
+    "verdict": "caught",
+    "evidence": [
+     "fct_payments_rides_v2:160 GL02"
+    ],
+    "post_alarms": 1
+   },
+   "calitp_5767": {
+    "verdict": "caught",
+    "evidence": [
+     "fct_daily_schedule_rt_route_direction_summary:427 GL02"
+    ],
+    "post_alarms": 2
+   },
+   "ft_quickbooks_187": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__invoice_double_entry:217 GL02 final: ar_accounts: fan-out join: ar_accounts is not restricted by any equality condition (its grain is (ar_accounts.account_id)); each left row can match several ar_accounts rows"
+    ],
+    "post_alarms": 4
+   },
+   "ft_unified_rag_5": {
+    "verdict": "caught",
+    "evidence": [
+     "int_rag_hubspot__deal_comment_document:50 GL02 engagement_emails: engagement_contacts: fan-out join: engagement_contacts is not unique on (engagement_contacts.engagement_id) (its grain is (engagement_contacts.contact_id, engagement_contacts.engagement_id)); each left row can match several engagement_contacts rows",
+     "int_rag_hubspot__deal_document:85 GL02 engagement_details: engagement_deals: fan-out join: engagement_deals is not unique on (engagement_deals.deal_id) (its grain is (engagement_deals.deal_id, engagement_deals.engagement_id)); each left row can match several engagement_deals rows",
+     "int_rag_hubspot__deal_document:88 GL02 engagement_details: engagement_contacts: many-to-many fan-out join: neither side is unique on the join key (engagement_deals.engagement_id = engagement_contacts.engagement_id AND engagement_deals.source_relation = engagement_contacts.source_relation); left grain (deals.deal_id, engagement_deals.deal_id, engagement_deals.engagement_id) | (engagement_deals.deal_id, engagement_deals.engagement_id)?, engagement_contacts grain (engagement_contacts.contact_id, engagement_contacts.engagement_id)",
+     "int_rag_hubspot__deal_document:94 GL02 engagement_details: engagement_companies: many-to-many fan-out join: neither side is unique on the join key (engagement_deals.engagement_id = engagement_companies.engagement_id AND engagement_deals.source_relation = engagement_companies.source_relation); left grain (deals.deal_id, engagement_contacts.contact_id, engagement_contacts.engagement_id, engagement_deals.deal_id, engagement_deals.engagement_id) | (engagement_contacts.contact_id, engagement_contacts.engagement_id, engagement_deals.deal_id, engagement_deals.engagement_id)?, engagement_companies grain (engagement_companies.company_id, engagement_companies.engagement_id)"
+    ],
+    "post_alarms": 5
+   },
+   "ft_zendesk_208": {
+    "verdict": "partial",
+    "evidence": [
+     "int_zendesk__user_role_history:149 GL03 users_joined: unioned: unknown-granularity join: no known unique key for unioned, so the cardinality of joining on (users.user_id = unioned.user_id) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "hubspot_236": {
+    "verdict": "partial",
+    "evidence": [
+     "hubspot__email_event_opens:44 GL03 contacts_joined: contacts: unknown-granularity join: no known unique key for contacts, so the cardinality of joining on (events_joined.recipient_email_address = contacts.email) cannot be determined",
+     "hubspot__email_event_sent:44 GL03 contacts_joined: contacts: unknown-granularity join: no known unique key for contacts, so the cardinality of joining on (events_joined.recipient_email_address = contacts.email) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "msads_17": {
+    "verdict": "caught",
+    "evidence": [
+     "microsoft_ads__url_report:417 GL02 joined: keywords: many-to-many fan-out join: neither side is unique on the join key (report.ad_id = keywords.ad_id); left grain (report.account_id, report.ad_distribution, report.ad_group_id, report.ad_id, report.bid_match_type, report.campaign_id, report.currency_code, report.date_day, report.delivered_match_type, report.device_os, report.device_type, report.language, report.network, report.top_vs_other), keywords grain (keywords.account_id, keywords.ad_distribution, keywords.ad_group_id, keywords.ad_id, keywords.bid_match_type, keywords.campaign_id, keywords.currency_code, keywords.date_day, keywords.delivered_match_type, keywords.device_os, keywords.device_type, keywords.keyword_id, keywords.language, keywords.network, keywords.top_vs_other)",
+     "microsoft_ads__url_report:403 GL05 sum(report.clicks) double counts: rows of report are repeated by the many-to-many (fan-out) join with keywords (line 417), so values of report can be aggregated several times within one group",
+     "microsoft_ads__url_report:404 GL05 sum(report.impressions) double counts: rows of report are repeated by the many-to-many (fan-out) join with keywords (line 417), so values of report can be aggregated several times within one group",
+     "microsoft_ads__url_report:405 GL05 sum(report.spend) double counts: rows of report are repeated by the many-to-many (fan-out) join with keywords (line 417), so values of report can be aggregated several times within one group"
+    ],
+    "post_alarms": 0
+   },
+   "qb_216": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__bill_payment_double_entry:63 GL02 bill_payment_join: ap_accounts: many-to-many fan-out join: neither side is unique on the join key (bill_payments.currency_id = ap_accounts.currency_id); left grain (bill_payments.bill_payment_id), ap_accounts grain (ap_accounts.account_id)"
+    ],
+    "post_alarms": 0
+   },
+   "qb_220": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__bill_payment_double_entry:63 GL02 bill_payment_join: ap_accounts: many-to-many fan-out join: neither side is unique on the join key (bill_payments.currency_id = ap_accounts.currency_id); left grain (bill_payments.bill_payment_id), ap_accounts grain (ap_accounts.account_id)"
+    ],
+    "post_alarms": 0
+   },
+   "qb_225": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__invoice_double_entry:160 GL02 invoice_join: invoice_bundles: many-to-many fan-out join: neither side is unique on the join key (invoice_lines.invoice_id = invoice_bundles.invoice_id); left grain (bundle_income_accounts.account_id, bundle_income_accounts.bundle_id, bundle_income_accounts.source_relation, invoice_lines.index, invoice_lines.invoice_id), invoice_bundles grain (invoice_bundles.index, invoice_bundles.invoice_id, invoice_bundles.invoice_line_index)"
+    ],
+    "post_alarms": 4
+   },
+   "qualtrics_40": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 1
+   },
+   "rag_45": {
+    "verdict": "caught",
+    "evidence": [
+     "int_rag_jira__issue_document:85 GL02 issue_details: statuses: many-to-many fan-out join: neither side is unique on the join key (issues.status_id = statuses.status_id); left grain (issues.issue_id, issues.source_relation), statuses grain (statuses.source_relation, statuses.status_id)",
+     "int_rag_jira__issue_document:88 GL02 issue_details: priorities: many-to-many fan-out join: neither side is unique on the join key (issues.priority_id = priorities.priority_id); left grain (issues.issue_id, issues.source_relation, statuses.source_relation, statuses.status_id), priorities grain (priorities.priority_id, priorities.source_relation)"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10006": {
+    "verdict": "partial",
+    "evidence": [
+     "vvs_finance_v2_cronos_base_trades:21 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10040": {
+    "verdict": "partial",
+    "evidence": [
+     "magiceden_base_base_trades:101 GL03",
+     "magiceden_v2_polygon_base_trades:101 GL03"
+    ],
+    "post_alarms": 4
+   },
+   "sb_10041": {
+    "verdict": "partial",
+    "evidence": [
+     "magiceden_ethereum_base_trades:101 GL03"
+    ],
+    "post_alarms": 2
+   },
+   "sb_10047": {
+    "verdict": "partial",
+    "evidence": [
+     "nft_ethereum_wash_trades:165 GL03"
+    ],
+    "post_alarms": 2
+   },
+   "sb_10068": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_10093": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_10127": {
+    "verdict": "caught",
+    "evidence": [
+     "account_abstraction_erc4337_celo_v0_6_userops_basics:44 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10195": {
+    "verdict": "caught",
+    "evidence": [
+     "nftb_bnb_base_trades:54 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10205": {
+    "verdict": "caught",
+    "evidence": [
+     "account_abstraction_erc4337_bnb_v0_6_userops_basics:44 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_6557": {
+    "verdict": "partial",
+    "evidence": [
+     "curvefi_ethereum_view_pools:330 GL03",
+     "curvefi_ethereum_view_pools:357 GL03",
+     "curvefi_ethereum_view_pools:384 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "sb_6631": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_7083": {
+    "verdict": "caught",
+    "evidence": [
+     "bonkbot_solana_bot_trades:86 GL02"
+    ],
+    "post_alarms": 2
+   },
+   "sb_7143": {
+    "verdict": "partial",
+    "evidence": [
+     "king_of_destiny_nova_base_trades:34 GL03"
+    ],
+    "post_alarms": 2
+   },
+   "sb_7783": {
+    "verdict": "partial",
+    "evidence": [
+     "tokens_arbitrum_balances_latest:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_7894": {
+    "verdict": "partial",
+    "evidence": [
+     "curve_ethereum_view_pools:215 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "sb_8054": {
+    "verdict": "partial",
+    "evidence": [
+     "tokens_arbitrum_balances_daily_agg_base:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_8749": {
+    "verdict": "caught",
+    "evidence": [
+     "oneinch_ar_trades:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_8900": {
+    "verdict": "caught",
+    "evidence": [
+     "tokens_solana_net_transfers_daily_asset:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_8925": {
+    "verdict": "partial",
+    "evidence": [
+     "jupiter_solana_aggregator_swaps:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_8976": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9172": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9194": {
+    "verdict": "caught",
+    "evidence": [
+     "pancakeswap_v2_arbitrum_base_trades:106 GL02",
+     "pancakeswap_v2_arbitrum_base_trades:109 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9371": {
+    "verdict": "caught",
+    "evidence": [
+     "angstrom_ethereum_trades:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9464": {
+    "verdict": "caught",
+    "evidence": [
+     "account_abstraction_erc4337_polygon_v0_6_userops_basics:51 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9515": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9519": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9545": {
+    "verdict": "caught",
+    "evidence": [
+     "tempo_exchange_tempo_base_trades:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9555": {
+    "verdict": "caught",
+    "evidence": [
+     "dex_ethereum_token_volumes_daily:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_9559": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9684": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 4
+   },
+   "sb_9743": {
+    "verdict": "partial",
+    "evidence": [
+     "omen_gnosis_trades:58 GL03",
+     "omen_gnosis_trades:66 GL03"
+    ],
+    "post_alarms": 1
+   },
+   "sb_9814": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9826": {
+    "verdict": "partial",
+    "evidence": [
+     "zeroex_v2_arbitrum_trades:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_9901": {
+    "verdict": "partial",
+    "evidence": [
+     "near_bridge_omni:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_9915": {
+    "verdict": "partial",
+    "evidence": [
+     "jupiter_v6_solana_swapsevent_aggregator_swaps:86 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9928": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "stripe_162": {
+    "verdict": "caught",
+    "evidence": [
+     "stripe__line_item_enhanced:183 GL02 enhanced: refund: many-to-many fan-out join: neither side is unique on the join key (charge.charge_id = refund.charge_id AND charge.source_relation = refund.source_relation); left grain (invoice_line_item.invoice_id, invoice_line_item.unique_invoice_line_item_id), refund grain (refund.refund_id)"
+    ],
+    "post_alarms": 1
+   },
+   "stripe_171": {
+    "verdict": "caught",
+    "evidence": [
+     "stripe__balance_transactions:331 GL02 stripe__balance_transactions: payment_method_card: fan-out join: payment_method_card is not unique on (payment_method_card.payment_method_id) (its grain is (payment_method_card.payment_method_id, payment_method_card.source_relation)); each left row can match several payment_method_card rows",
+     "stripe__subscription_details:46 GL02 line_items_groups: invoice: many-to-many fan-out join: neither side is unique on the join key (invoice_line_item.invoice_id = invoice.invoice_id); left grain (invoice_line_item.invoice_id, invoice_line_item.source_relation, invoice_line_item.unique_invoice_line_item_id), invoice grain (invoice.invoice_id, invoice.source_relation)"
+    ],
+    "post_alarms": 6
+   },
+   "stripe_174": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "stripe_88": {
+    "verdict": "caught",
+    "evidence": [
+     "stripe__balance_transactions:250 GL02 stripe__balance_transactions: dispute: many-to-many fan-out join: neither side is unique on the join key (charge.charge_id = dispute.charge_id AND charge.source_relation = dispute.source_relation); left grain (balance_transaction.balance_transaction_id, charge.charge_id, payout.payout_id, refund.refund_id, subscription.source_relation, subscription.subscription_id, transfers.transfer_id) | (charge.charge_id, payout.payout_id, refund.refund_id, subscription.source_relation, subscription.subscription_id, transfers.transfer_id)?, dispute grain (dispute.dispute_id)"
+    ],
+    "post_alarms": 5
+   },
+   "twilio_28": {
+    "verdict": "caught",
+    "evidence": [
+     "twilio__account_overview:119 GL02 twilio__account_overview: account_history: fan-out join: account_history is not unique on (account_history.account_id) (its grain is (account_history.account_id, account_history.updated_at)); each left row can match several account_history rows",
+     "twilio__account_overview:109 GL05 sum(usage_record.price) double counts: rows of usage_record are repeated by the one-to-many (fan-out) join with account_history (line 119), so values of usage_record can be aggregated several times within one group"
+    ],
+    "post_alarms": 1
+   },
+   "twilio_30": {
+    "verdict": "caught",
+    "evidence": [
+     "twilio__account_overview:114 GL02 twilio__account_overview: usage_record: fan-out join: usage_record is not unique on (usage_record.account_id, usage_record.start_date) (its grain is (usage_record.account_id, usage_record.category, usage_record.end_date, usage_record.start_date)); each left row can match several usage_record rows",
+     "twilio__account_overview:109 GL05 sum(usage_record.price) double counts: rows of usage_record are repeated by the one-to-many (fan-out) join with account_history (line 119), so values of usage_record can be aggregated several times within one group"
+    ],
+    "post_alarms": 0
+   }
+  },
+  "dune": {
+   "amp_19": {
+    "verdict": "partial",
+    "evidence": [
+     "amplitude__event_enhanced:- DECL unique_key (unique_key) unproven: the query's provable grain is (amplitude_user_id, user_event_number) | (session_event_number, session_id); the declared key does not follow from it"
+    ],
+    "post_alarms": 1
+   },
+   "asp_23": {
+    "verdict": "caught",
+    "evidence": [
+     "amazon_selling_partner__item_inventory:133 GL02 joined: fba_inventory_summary: many-to-many fan-out join: neither side is unique on the join key (item.asin = fba_inventory_summary.asin); left grain (item.asin, item.marketplace_id, item.parent_package_container_asin, item.parent_variation_asin), fba_inventory_summary grain (fba_inventory_summary.inventory_summary_id)",
+     "amazon_selling_partner__order_items:68 GL02 joined: item: many-to-many fan-out join: neither side is unique on the join key (order_item.asin = item.asin); left grain (order_item.amazon_order_id, order_item.order_item_id), item grain (item.asin, item.marketplace_id, item.parent_package_container_asin, item.parent_variation_asin)"
+    ],
+    "post_alarms": 0
+   },
+   "bqetl_3501": {
+    "verdict": "partial",
+    "evidence": [
+     "fenix_derived__google_ads_campaign_cost_breakdowns_v1__query:25 GL03 campaigns_with_persisted_ids: campaigns: unknown-granularity join: no known unique key for campaigns and the left side, so the cardinality of joining on (campaign_conversions_by_date.campaign_id = campaigns.id) cannot be determined",
+     "google_ads_derived__campaign_conversions_by_date_v1__query:18 GL03 query: campaigns: unknown-granularity join: no known unique key for campaigns and the left side, so the cardinality of joining on (campaign_conversions_by_date.campaign_id = campaigns.campaign_id) cannot be determined"
+    ],
+    "post_alarms": 1
+   },
+   "bqetl_4590": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "bqetl_6374": {
+    "verdict": "partial",
+    "evidence": [
+     "query:21 GL03 worker: moz-fx-data-shared-prod.fxci_derived.worker_costs_v1: unknown-granularity join: no known unique key for worker_cost and the left side, so the cardinality of joining on (worker_metrics.project = worker_cost.project AND worker_metrics.zone = worker_cost.zone AND worker_metrics.instance_id = worker_cost.instance_id) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "bqetl_6908": {
+    "verdict": "caught",
+    "evidence": [
+     "fenix_derived__feature_usage_metrics_v2__query:62 GL05 SUM(COALESCE(metrics_bookmarks_add_table.value, 0)) double counts: rows of _unnest1 are repeated by the row-expanding (lateral/unnest) join with _unnest2 (line 166), so values of _unnest1 can be aggregated several times within one group",
+     "fenix_derived__feature_usage_metrics_v2__query:63 GL05 SUM(COALESCE(metrics_bookmarks_delete_table.value, 0)) double counts: rows of _unnest2 are repeated by the row-expanding (lateral/unnest) join with _unnest3 (line 168), so values of _unnest2 can be aggregated several times within one group",
+     "fenix_derived__feature_usage_metrics_v2__query:64 GL05 SUM(COALESCE(metrics_bookmarks_edit_table.value, 0)) double counts: rows of _unnest3 are repeated by the row-expanding (lateral/unnest) join with _unnest4 (line 170), so values of _unnest3 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:66 GL05 SUM(COALESCE(bookmarks_add_table.value, 0)) double counts: rows of _unnest1 are repeated by the row-expanding (lateral/unnest) join with _unnest2 (line 128), so values of _unnest1 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:67 GL05 SUM(COALESCE(bookmarks_delete_table.value, 0)) double counts: rows of _unnest2 are repeated by the row-expanding (lateral/unnest) join with _unnest3 (line 130), so values of _unnest2 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:68 GL05 SUM(COALESCE(bookmarks_edit_table.value, 0)) double counts: rows of _unnest3 are repeated by the row-expanding (lateral/unnest) join with _unnest4 (line 132), so values of _unnest3 can be aggregated several times within one group",
+     "firefox_ios_derived__feature_usage_metrics_v2__query:73 GL05 SUM(COALESCE(bookmarks_open_table.value, 0)) double counts: rows of _unnest4 are repeated by the row-expanding (lateral/unnest) join with _unnest5 (line 134), so values of _unnest4 can be aggregated several times within one group"
+    ],
+    "post_alarms": 0
+   },
+   "bqetl_8290": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "bqetl_9241": {
+    "verdict": "partial",
+    "evidence": [
+     "query:90 GL03 validated_queries: sanitized_queries: unknown-granularity join: no known unique key for sanitized_queries, so the cardinality of joining on (no equality) cannot be determined",
+     "query:106 GL03 query: validated_queries: unknown-granularity join: no known unique key for validated_queries and the left side, so the cardinality of joining on (impressions.request_id = validated_queries.request_id) cannot be determined"
+    ],
+    "post_alarms": 1
+   },
+   "bqetl_9679": {
+    "verdict": "partial",
+    "evidence": [
+     "query:603 GL03 query: _previous: unknown-granularity join: no known unique key for _previous and the left side, so the cardinality of joining on (_current.client_id = _previous.client_id) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "calitp_3302": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_3409": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_4572": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 9
+   },
+   "calitp_4755": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 1
+   },
+   "calitp_4860": {
+    "verdict": "caught",
+    "evidence": [
+     "int_payments__micropayments_adjustments_refunds_joined:73 GL02",
+     "fct_payments_rides_v2:159 GL02"
+    ],
+    "post_alarms": 1
+   },
+   "calitp_4942": {
+    "verdict": "partial",
+    "evidence": [
+     "dim_stops_latest:61 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "calitp_5062": {
+    "verdict": "partial",
+    "evidence": [
+     "fct_create_expiring_gtfs_issues:78 GL03"
+    ],
+    "post_alarms": 2
+   },
+   "calitp_5405": {
+    "verdict": "caught",
+    "evidence": [
+     "fct_payments_settlements_enghouse:94 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "calitp_5426": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_5586": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "calitp_5761": {
+    "verdict": "caught",
+    "evidence": [
+     "fct_payments_rides_v2:160 GL02"
+    ],
+    "post_alarms": 1
+   },
+   "calitp_5767": {
+    "verdict": "caught",
+    "evidence": [
+     "fct_daily_schedule_rt_route_direction_summary:427 GL02"
+    ],
+    "post_alarms": 2
+   },
+   "ft_quickbooks_187": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__invoice_double_entry:217 GL02 final: ar_accounts: fan-out join: ar_accounts is not restricted by any equality condition (its grain is (ar_accounts.account_id)); each left row can match several ar_accounts rows"
+    ],
+    "post_alarms": 4
+   },
+   "ft_unified_rag_5": {
+    "verdict": "caught",
+    "evidence": [
+     "int_rag_hubspot__deal_comment_document:50 GL02 engagement_emails: engagement_contacts: fan-out join: engagement_contacts is not unique on (engagement_contacts.engagement_id) (its grain is (engagement_contacts.contact_id, engagement_contacts.engagement_id)); each left row can match several engagement_contacts rows",
+     "int_rag_hubspot__deal_document:85 GL02 engagement_details: engagement_deals: fan-out join: engagement_deals is not unique on (engagement_deals.deal_id) (its grain is (engagement_deals.deal_id, engagement_deals.engagement_id)); each left row can match several engagement_deals rows",
+     "int_rag_hubspot__deal_document:88 GL02 engagement_details: engagement_contacts: many-to-many fan-out join: neither side is unique on the join key (engagement_deals.engagement_id = engagement_contacts.engagement_id AND engagement_deals.source_relation = engagement_contacts.source_relation); left grain (deals.deal_id, engagement_deals.deal_id, engagement_deals.engagement_id) | (engagement_deals.deal_id, engagement_deals.engagement_id)?, engagement_contacts grain (engagement_contacts.contact_id, engagement_contacts.engagement_id)",
+     "int_rag_hubspot__deal_document:94 GL02 engagement_details: engagement_companies: many-to-many fan-out join: neither side is unique on the join key (engagement_deals.engagement_id = engagement_companies.engagement_id AND engagement_deals.source_relation = engagement_companies.source_relation); left grain (deals.deal_id, engagement_contacts.contact_id, engagement_contacts.engagement_id, engagement_deals.deal_id, engagement_deals.engagement_id) | (engagement_contacts.contact_id, engagement_contacts.engagement_id, engagement_deals.deal_id, engagement_deals.engagement_id)?, engagement_companies grain (engagement_companies.company_id, engagement_companies.engagement_id)"
+    ],
+    "post_alarms": 5
+   },
+   "ft_zendesk_208": {
+    "verdict": "partial",
+    "evidence": [
+     "int_zendesk__user_role_history:149 GL03 users_joined: unioned: unknown-granularity join: no known unique key for unioned, so the cardinality of joining on (users.user_id = unioned.user_id) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "hubspot_236": {
+    "verdict": "partial",
+    "evidence": [
+     "hubspot__email_event_opens:44 GL03 contacts_joined: contacts: unknown-granularity join: no known unique key for contacts, so the cardinality of joining on (events_joined.recipient_email_address = contacts.email) cannot be determined",
+     "hubspot__email_event_sent:44 GL03 contacts_joined: contacts: unknown-granularity join: no known unique key for contacts, so the cardinality of joining on (events_joined.recipient_email_address = contacts.email) cannot be determined"
+    ],
+    "post_alarms": 0
+   },
+   "msads_17": {
+    "verdict": "caught",
+    "evidence": [
+     "microsoft_ads__url_report:417 GL02 joined: keywords: many-to-many fan-out join: neither side is unique on the join key (report.ad_id = keywords.ad_id); left grain (report.account_id, report.ad_distribution, report.ad_group_id, report.ad_id, report.bid_match_type, report.campaign_id, report.currency_code, report.date_day, report.delivered_match_type, report.device_os, report.device_type, report.language, report.network, report.top_vs_other), keywords grain (keywords.account_id, keywords.ad_distribution, keywords.ad_group_id, keywords.ad_id, keywords.bid_match_type, keywords.campaign_id, keywords.currency_code, keywords.date_day, keywords.delivered_match_type, keywords.device_os, keywords.device_type, keywords.keyword_id, keywords.language, keywords.network, keywords.top_vs_other)",
+     "microsoft_ads__url_report:403 GL05 sum(report.clicks) double counts: rows of report are repeated by the many-to-many (fan-out) join with keywords (line 417), so values of report can be aggregated several times within one group",
+     "microsoft_ads__url_report:404 GL05 sum(report.impressions) double counts: rows of report are repeated by the many-to-many (fan-out) join with keywords (line 417), so values of report can be aggregated several times within one group",
+     "microsoft_ads__url_report:405 GL05 sum(report.spend) double counts: rows of report are repeated by the many-to-many (fan-out) join with keywords (line 417), so values of report can be aggregated several times within one group"
+    ],
+    "post_alarms": 0
+   },
+   "qb_216": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__bill_payment_double_entry:63 GL02 bill_payment_join: ap_accounts: many-to-many fan-out join: neither side is unique on the join key (bill_payments.currency_id = ap_accounts.currency_id); left grain (bill_payments.bill_payment_id), ap_accounts grain (ap_accounts.account_id)"
+    ],
+    "post_alarms": 0
+   },
+   "qb_220": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__bill_payment_double_entry:63 GL02 bill_payment_join: ap_accounts: many-to-many fan-out join: neither side is unique on the join key (bill_payments.currency_id = ap_accounts.currency_id); left grain (bill_payments.bill_payment_id), ap_accounts grain (ap_accounts.account_id)"
+    ],
+    "post_alarms": 0
+   },
+   "qb_225": {
+    "verdict": "caught",
+    "evidence": [
+     "int_quickbooks__invoice_double_entry:160 GL02 invoice_join: invoice_bundles: many-to-many fan-out join: neither side is unique on the join key (invoice_lines.invoice_id = invoice_bundles.invoice_id); left grain (bundle_income_accounts.account_id, bundle_income_accounts.bundle_id, bundle_income_accounts.source_relation, invoice_lines.index, invoice_lines.invoice_id), invoice_bundles grain (invoice_bundles.index, invoice_bundles.invoice_id, invoice_bundles.invoice_line_index)"
+    ],
+    "post_alarms": 4
+   },
+   "qualtrics_40": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 1
+   },
+   "rag_45": {
+    "verdict": "caught",
+    "evidence": [
+     "int_rag_jira__issue_document:85 GL02 issue_details: statuses: many-to-many fan-out join: neither side is unique on the join key (issues.status_id = statuses.status_id); left grain (issues.issue_id, issues.source_relation), statuses grain (statuses.source_relation, statuses.status_id)",
+     "int_rag_jira__issue_document:88 GL02 issue_details: priorities: many-to-many fan-out join: neither side is unique on the join key (issues.priority_id = priorities.priority_id); left grain (issues.issue_id, issues.source_relation, statuses.source_relation, statuses.status_id), priorities grain (priorities.priority_id, priorities.source_relation)"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10006": {
+    "verdict": "partial",
+    "evidence": [
+     "vvs_finance_v2_cronos_base_trades:21 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10040": {
+    "verdict": "caught",
+    "evidence": [
+     "magiceden_base_base_trades:101 GL02",
+     "magiceden_v2_polygon_base_trades:101 GL02"
+    ],
+    "post_alarms": 4
+   },
+   "sb_10041": {
+    "verdict": "caught",
+    "evidence": [
+     "magiceden_ethereum_base_trades:101 GL02"
+    ],
+    "post_alarms": 2
+   },
+   "sb_10047": {
+    "verdict": "partial",
+    "evidence": [
+     "nft_ethereum_wash_trades:165 GL03"
+    ],
+    "post_alarms": 2
+   },
+   "sb_10068": {
+    "verdict": "caught",
+    "evidence": [
+     "gas_solana_compute_limit:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10093": {
+    "verdict": "caught",
+    "evidence": [
+     "gas_solana_compute_unit_price:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10127": {
+    "verdict": "caught",
+    "evidence": [
+     "account_abstraction_erc4337_celo_v0_6_userops_basics:44 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10195": {
+    "verdict": "caught",
+    "evidence": [
+     "nftb_bnb_base_trades:46 GL02",
+     "nftb_bnb_base_trades:54 GL02",
+     "nftb_bnb_base_trades:73 GL02",
+     "nftb_bnb_base_trades:82 GL02",
+     "nftb_bnb_base_trades:91 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_10205": {
+    "verdict": "caught",
+    "evidence": [
+     "account_abstraction_erc4337_bnb_v0_6_userops_basics:44 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_6557": {
+    "verdict": "partial",
+    "evidence": [
+     "curvefi_ethereum_view_pools:330 GL02",
+     "curvefi_ethereum_view_pools:357 GL02",
+     "curvefi_ethereum_view_pools:384 GL02"
+    ],
+    "post_alarms": 5
+   },
+   "sb_6631": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_7083": {
+    "verdict": "caught",
+    "evidence": [
+     "bonkbot_solana_bot_trades:86 GL02"
+    ],
+    "post_alarms": 2
+   },
+   "sb_7143": {
+    "verdict": "caught",
+    "evidence": [
+     "king_of_destiny_nova_base_trades:34 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_7783": {
+    "verdict": "partial",
+    "evidence": [
+     "tokens_arbitrum_balances_latest:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_7894": {
+    "verdict": "partial",
+    "evidence": [
+     "curve_ethereum_view_pools:215 GL02"
+    ],
+    "post_alarms": 5
+   },
+   "sb_8054": {
+    "verdict": "partial",
+    "evidence": [
+     "tokens_arbitrum_balances_daily_agg_base:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_8749": {
+    "verdict": "caught",
+    "evidence": [
+     "oneinch_ar_trades:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_8900": {
+    "verdict": "caught",
+    "evidence": [
+     "tokens_solana_net_transfers_daily_asset:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_8925": {
+    "verdict": "partial",
+    "evidence": [
+     "jupiter_solana_aggregator_swaps:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_8976": {
+    "verdict": "caught",
+    "evidence": [
+     "staking_solana_stake_actions:- DECL"
+    ],
+    "post_alarms": 2
+   },
+   "sb_9172": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9194": {
+    "verdict": "caught",
+    "evidence": [
+     "pancakeswap_v2_arbitrum_base_trades:106 GL02",
+     "pancakeswap_v2_arbitrum_base_trades:109 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9371": {
+    "verdict": "caught",
+    "evidence": [
+     "angstrom_ethereum_trades:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9464": {
+    "verdict": "caught",
+    "evidence": [
+     "account_abstraction_erc4337_polygon_v0_6_userops_basics:51 GL02"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9515": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9519": {
+    "verdict": "caught",
+    "evidence": [
+     "safe_polygon_safes:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9545": {
+    "verdict": "caught",
+    "evidence": [
+     "tempo_exchange_tempo_base_trades:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9555": {
+    "verdict": "caught",
+    "evidence": [
+     "dex_ethereum_token_volumes_daily:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9559": {
+    "verdict": "caught",
+    "evidence": [
+     "pancakeswap_v3_solana_stg_swaps:- DECL"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9684": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 4
+   },
+   "sb_9743": {
+    "verdict": "partial",
+    "evidence": [
+     "omen_gnosis_trades:58 GL06",
+     "omen_gnosis_trades:66 GL06"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9814": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9826": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "sb_9901": {
+    "verdict": "partial",
+    "evidence": [
+     "near_bridge_omni:- DECL"
+    ],
+    "post_alarms": 1
+   },
+   "sb_9915": {
+    "verdict": "partial",
+    "evidence": [
+     "jupiter_v6_solana_swapsevent_aggregator_swaps:86 GL03"
+    ],
+    "post_alarms": 0
+   },
+   "sb_9928": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "stripe_162": {
+    "verdict": "caught",
+    "evidence": [
+     "stripe__line_item_enhanced:183 GL02 enhanced: refund: many-to-many fan-out join: neither side is unique on the join key (charge.charge_id = refund.charge_id AND charge.source_relation = refund.source_relation); left grain (invoice_line_item.invoice_id, invoice_line_item.unique_invoice_line_item_id), refund grain (refund.refund_id)"
+    ],
+    "post_alarms": 1
+   },
+   "stripe_171": {
+    "verdict": "caught",
+    "evidence": [
+     "stripe__balance_transactions:331 GL02 stripe__balance_transactions: payment_method_card: fan-out join: payment_method_card is not unique on (payment_method_card.payment_method_id) (its grain is (payment_method_card.payment_method_id, payment_method_card.source_relation)); each left row can match several payment_method_card rows",
+     "stripe__subscription_details:46 GL02 line_items_groups: invoice: many-to-many fan-out join: neither side is unique on the join key (invoice_line_item.invoice_id = invoice.invoice_id); left grain (invoice_line_item.invoice_id, invoice_line_item.source_relation, invoice_line_item.unique_invoice_line_item_id), invoice grain (invoice.invoice_id, invoice.source_relation)"
+    ],
+    "post_alarms": 6
+   },
+   "stripe_174": {
+    "verdict": "missed",
+    "evidence": [],
+    "post_alarms": 0
+   },
+   "stripe_88": {
+    "verdict": "caught",
+    "evidence": [
+     "stripe__balance_transactions:250 GL02 stripe__balance_transactions: dispute: many-to-many fan-out join: neither side is unique on the join key (charge.charge_id = dispute.charge_id AND charge.source_relation = dispute.source_relation); left grain (balance_transaction.balance_transaction_id, charge.charge_id, payout.payout_id, refund.refund_id, subscription.source_relation, subscription.subscription_id, transfers.transfer_id) | (charge.charge_id, payout.payout_id, refund.refund_id, subscription.source_relation, subscription.subscription_id, transfers.transfer_id)?, dispute grain (dispute.dispute_id)"
+    ],
+    "post_alarms": 5
+   },
+   "twilio_28": {
+    "verdict": "caught",
+    "evidence": [
+     "twilio__account_overview:119 GL02 twilio__account_overview: account_history: fan-out join: account_history is not unique on (account_history.account_id) (its grain is (account_history.account_id, account_history.updated_at)); each left row can match several account_history rows",
+     "twilio__account_overview:109 GL05 sum(usage_record.price) double counts: rows of usage_record are repeated by the one-to-many (fan-out) join with account_history (line 119), so values of usage_record can be aggregated several times within one group"
+    ],
+    "post_alarms": 1
+   },
+   "twilio_30": {
+    "verdict": "caught",
+    "evidence": [
+     "twilio__account_overview:114 GL02 twilio__account_overview: usage_record: fan-out join: usage_record is not unique on (usage_record.account_id, usage_record.start_date) (its grain is (usage_record.account_id, usage_record.category, usage_record.end_date, usage_record.start_date)); each left row can match several usage_record rows",
+     "twilio__account_overview:109 GL05 sum(usage_record.price) double counts: rows of usage_record are repeated by the one-to-many (fan-out) join with account_history (line 119), so values of usage_record can be aggregated several times within one group"
+    ],
+    "post_alarms": 0
+   }
+  }
+ }
+}

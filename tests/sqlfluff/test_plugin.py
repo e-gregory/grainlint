@@ -251,3 +251,22 @@ def test_rule_documentation_is_complete():
         assert "**Best practice**" in doc
         assert rule.name.startswith("grainlint.")
         assert "grainlint" in rule.groups
+
+
+@pytest.mark.parametrize("grainlint_first", [True, False])
+def test_default_config_does_not_depend_on_plugin_order(grainlint_first):
+    """SQLFluff merges plugin defaults in hook-call order, which follows the order the installed
+    packages are listed in. That once made GL01 an error on some CI machines and a warning on others."""
+    import pluggy
+    from sqlfluff.core.helpers.dict import nested_combine
+    from sqlfluff.core.plugin import lib as core
+    from sqlfluff.core.plugin import plugin_base_name
+    from sqlfluff.core.plugin.hookspecs import PluginSpec
+
+    from grainlint import sqlfluff_plugin
+
+    pm = pluggy.PluginManager(plugin_base_name)
+    pm.add_hookspecs(PluginSpec)
+    for p in [sqlfluff_plugin, core] if grainlint_first else [core, sqlfluff_plugin]:
+        pm.register(p)
+    assert nested_combine(*pm.hook.load_default_config())["core"]["warnings"] == "GL01,GL04,GL06"

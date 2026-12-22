@@ -160,7 +160,10 @@ lost. Dependencies and NOT NULL facts are restricted to the selected columns.
     T-RANK      RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)    ⊢ strict key (P, rank)
                 only when (P, O) is already a strict key (no ties)
 
-`GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved against the select list.
+`GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved against the select list. A `*` or
+`t.*` under `GROUP BY ALL` groups by every column it expands to: the result has the rows of
+`SELECT DISTINCT` (with an aggregate, only that its rows are distinct survives: the aggregate
+is not tied to grouping columns that cannot be named).
 
 ## 6. Joins
 

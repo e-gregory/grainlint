@@ -34,6 +34,15 @@ CASES = [
     (f"select c.email, c.name, count(*) n {J} group by 1, 2", "(email, name) | (email)?"),
     # GROUP BY ALL groups by every non-aggregate select item
     ("select customer_id, status, count(*) n from orders group by all", "(customer_id, status)"),
+    # ... including every column a star expands to: the rows of SELECT DISTINCT, never a single row
+    ("select * from orders group by all", "(order_id)"),
+    ("select o.* from orders o group by all", "(order_id)"),
+    ("select * from some_unknown_table group by all", "(all columns)"),
+    ("select *, count(*) n from events group by all", "(event_id, n, ts, type, user_id)"),
+    (
+        "select c.* from (select user_id, type from events union all select user_id, type from events) c group by all",
+        "(type, user_id)",
+    ),
     # ROLLUP / CUBE / GROUPING SETS add subtotal rows: no key
     ("select customer_id, status, count(*) n from orders group by rollup (customer_id, status)", "unknown"),
     ("select customer_id, status, count(*) n from orders group by cube (customer_id, status)", "unknown"),

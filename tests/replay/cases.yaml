@@ -1,0 +1,787 @@
+# The replay benchmark: maintainer-fixed duplicate-row bugs, replayed before and after the fix.
+#
+# Every case is one merged pull request. `set: heldout` cases were chosen, and their ground truth
+# written, by a separate agent before any grainlint change measured on them; they are never used
+# to tune grainlint (see README.md). `locators` say where the bug is: a finding on `model` (a dbt
+# model, or a SQL file's name for `kind: sql`) whose text matches `re` (case-insensitive), optionally
+# limited to some `codes`. Finding text is "<cte or scope>: <joined relation>: <message>" for joins
+# and the message itself for GL05, DECL (a declared unique_key not proven) and TEST.
+# `residual_ok`: the fix made the flagged join safe for a reason grainlint cannot see, so a
+# warning that stays there after the fix still counts as a catch.
+# `out_of_scope`: not a bug a static grain analysis can find; it has no locator, so it is missed.
+
+cases:
+
+# ------------------------------------------------------------------ Spellbook, tuned
+- id: sb_9194
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9194
+  kind: dbt
+  select: [pancakeswap_v2_arbitrum_base_trades]
+  bug: fan-out join; transfers joined on (tx_hash, from/to) but a transfer's grain includes the token contract
+  locators:
+  - {model: pancakeswap_v2_arbitrum_base_trades, re: "^dexs_pcsx: transfer: "}
+
+- id: sb_7083
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/7083
+  kind: dbt
+  select: [bonkbot_solana_bot_trades]
+  bug: fan-out join; trades joined to fee payments on tx_id while a tx can pay fees in SOL and an SPL token
+  locators:
+  - {model: bonkbot_solana_bot_trades, re: "^bottrades: allfeepayments"}
+
+- id: sb_9464
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9464
+  kind: dbt
+  select: [account_abstraction_erc4337_polygon_v0_6_userops_basics]
+  bug: fan-out join; userops joined to handleOps on tx_hash, handleOps is one row per (tx_hash, beneficiary)
+  residual_ok: true
+  note: the fix wraps the query in a ROW_NUMBER dedup; the join stays and the declared key becomes proven
+  locators:
+  - {model: account_abstraction_erc4337_polygon_v0_6_userops_basics, re: ": handleops: "}
+
+- id: sb_10127
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10127
+  kind: dbt
+  select: [account_abstraction_erc4337_celo_v0_6_userops_basics]
+  bug: the same handleOps fan-out (v0.6 and v0.7 handleOps in one tx), Celo
+  residual_ok: true
+  note: as sb_9464, the fix adds a ROW_NUMBER dedup around the fan-out
+  locators:
+  - {model: account_abstraction_erc4337_celo_v0_6_userops_basics, re: ": handleops: "}
+
+- id: sb_10195
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10195
+  kind: dbt
+  select: [nftb_bnb_base_trades]
+  bug: fan-out joins; royaltyInfo calls, three log joins and a transfer join on tx_hash only
+  locators:
+  - {model: nftb_bnb_base_trades, re: "^trades: (tra1|nft_call_royaltyinfo|logs): "}
+
+- id: sb_9555
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9555
+  kind: dbt
+  select: [dex_ethereum_token_volumes_daily]
+  bug: GROUP BY includes symbol, finer than the unique_key, so the MERGE matches several rows
+  locators:
+  - {model: dex_ethereum_token_volumes_daily, codes: [DECL], re: "provable grain is \\([^)]*symbol"}
+
+- id: sb_10047
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10047
+  kind: dbt
+  select: [nft_ethereum_wash_trades]
+  bug: fan-out join; trades LEFT JOIN flash-loan matches (filter_5), several per trade
+  locators:
+  - {model: nft_ethereum_wash_trades, re: "^nft_ethereum_wash_trades: filter_5: "}
+
+- id: sb_10040
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10040
+  kind: dbt
+  select: [magiceden_base_base_trades, magiceden_v2_polygon_base_trades]
+  bug: fan-out join; INNER JOIN forwardCall calls on the transaction, several calls per tx
+  locators:
+  - {model: magiceden_base_base_trades, re: "^whitelisted_trades: trustedforwarder_call_forwardcall: "}
+  - {model: magiceden_v2_polygon_base_trades, re: "^whitelisted_trades: trustedforwarder_call_forwardcall: "}
+
+- id: sb_10041
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10041
+  kind: dbt
+  select: [magiceden_ethereum_base_trades]
+  bug: the same forwardCall fan-out, Ethereum
+  locators:
+  - {model: magiceden_ethereum_base_trades, re: "^whitelisted_trades: trustedforwarder_call_forwardcall: "}
+
+- id: sb_9743
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9743
+  kind: dbt
+  select: [omen_gnosis_trades]
+  bug: fan-out join; trades LEFT JOIN PositionsMerge / PositionSplit on (tx_hash, amount)
+  locators:
+  - {model: omen_gnosis_trades, re: "^trades_slot: conditionaltokens_evt_position(smerge|split): "}
+
+- id: sb_9915
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9915
+  kind: dbt
+  select: [jupiter_v6_solana_swapsevent_aggregator_swaps]
+  bug: fan-out join; instruction_calls JOIN route_calls duplicates instructions
+  locators:
+  - {model: jupiter_v6_solana_swapsevent_aggregator_swaps, re: "^amms_involved: route_calls: "}
+
+- id: sb_7894
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/7894
+  kind: dbt
+  select: [curve_ethereum_view_pools]
+  bug: missing join condition; deploy call joined on (block_time, tx_hash), two deploys in one tx
+  locators:
+  - {model: curve_ethereum_view_pools, re: "^v1_stableswap_ng: curvestableswapfactoryng_call_deploy_plain_pool: "}
+
+- id: sb_10006
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10006
+  kind: dbt
+  select: [vvs_finance_v2_cronos_base_trades]
+  bug: one-to-many factory join; a pair was created again after a chain fork
+  locators:
+  - {model: vvs_finance_v2_cronos_base_trades, re: "^dexs: (vvsfactory_evt_paircreated|factory_pairs): "}
+
+- id: sb_7143
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/7143
+  kind: dbt
+  select: [king_of_destiny_nova_base_trades]
+  bug: fan-out join; LEFT JOIN GetRoyalty calls, called several times per trade
+  locators:
+  - {model: king_of_destiny_nova_base_trades, re: ": (marketplacev3_call_getroyalty|deduplicated_royalties): "}
+
+- id: sb_9814
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9814
+  kind: dbt
+  select: [gmx_v2_arbitrum_order_updated]
+  bug: fan-out join on order key; order_created has a unique test on key that does not hold in reality
+  locators:
+  - {model: gmx_v2_arbitrum_order_updated, re: "order_created"}
+
+- id: sb_9371
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9371
+  kind: dbt
+  select: [angstrom_ethereum_trades]
+  bug: dex.trades rows of other projects share (tx_hash, evt_index); the fix filters on project and version
+  locators:
+  - {model: angstrom_ethereum_trades, codes: [DECL], re: "dt\\.project|dt\\.version"}
+
+- id: sb_9545
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9545
+  kind: dbt
+  select: [tempo_exchange_tempo_base_trades]
+  bug: merge-key collision; ROW_NUMBER per UNION ALL branch used as evt_index
+  locators:
+  - {model: tempo_exchange_tempo_base_trades, codes: [DECL], re: "UNION ALL"}
+
+- id: sb_9559
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9559
+  kind: dbt
+  select: [pancakeswap_v3_solana_stg_swaps]
+  bug: UNION ALL of two overlapping decoded sources gives duplicate merge keys
+  locators:
+  - {model: pancakeswap_v3_solana_stg_swaps, codes: [DECL, GL08], re: "."}
+
+- id: sb_9519
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9519
+  kind: dbt
+  select: [safe_polygon_safes]
+  bug: missing dedup against unique_key (block_date, address)
+  locators:
+  - {model: safe_polygon_safes, codes: [DECL, GL08], re: "."}
+
+- id: sb_10093
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10093
+  kind: dbt
+  select: [gas_solana_compute_unit_price]
+  bug: missing dedup; several SetComputeUnitPrice instructions per tx against key (block_date, block_slot, tx_id)
+  locators:
+  - {model: gas_solana_compute_unit_price, codes: [DECL, GL08], re: "."}
+
+- id: sb_10068
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/10068
+  kind: dbt
+  select: [gas_solana_compute_limit]
+  bug: missing dedup; several SetComputeUnitLimit instructions per tx
+  locators:
+  - {model: gas_solana_compute_limit, codes: [DECL, GL08], re: "."}
+
+- id: sb_9826
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9826
+  kind: dbt
+  select: [zeroex_v2_arbitrum_trades]
+  bug: unique_key too narrow; evt_index is the constant -1 upstream
+  note: the declared key is unproven before and after the fix, so the warning does not tell the two apart
+  locators:
+  - {model: zeroex_v2_arbitrum_trades, codes: [DECL, GL08], re: "."}
+
+- id: sb_8925
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/8925
+  kind: dbt
+  select: [jupiter_solana_aggregator_swaps]
+  bug: unique_key too narrow; the same log is decoded for the v4 and the v6 AMM
+  locators:
+  - {model: jupiter_solana_aggregator_swaps, codes: [DECL, GL08], re: "."}
+
+- id: sb_9901
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9901
+  kind: dbt
+  select: [near_bridge_omni]
+  bug: surrogate key hashed from non-key columns collides
+  locators:
+  - {model: near_bridge_omni, codes: [DECL, GL08], re: "."}
+
+- id: sb_8976
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/8976
+  kind: dbt
+  select: [staking_solana_stake_actions]
+  bug: merge key includes a nullable inner_instruction_index and value columns from UNION branches
+  locators:
+  - {model: staking_solana_stake_actions, codes: [DECL, GL08], re: "NULL"}
+
+- id: sb_9928
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9928
+  kind: dbt
+  select: [oneinch_cc_executions]
+  bug: time-bounded incremental_predicates on the MERGE target (configuration)
+  out_of_scope: true
+  locators: []
+
+- id: sb_9515
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9515
+  kind: dbt
+  select: [polymarket_polygon_market_trades]
+  bug: incremental_predicates on the MERGE target (configuration)
+  out_of_scope: true
+  locators: []
+
+- id: sb_9684
+  source: spellbook
+  set: tuned
+  url: https://github.com/duneanalytics/spellbook/pull/9684
+  kind: dbt
+  select: [polymarket_polygon_market_trades, polymarket_polygon_market_trades_raw, polymarket_polygon_ohlcv_hourly]
+  bug: maker and taker OrderFilled events each carry the full amount (domain semantics)
+  out_of_scope: true
+  locators: []
+
+# ------------------------------------------------------------------ Spellbook, held out
+- id: sb_6557
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/6557
+  kind: dbt
+  select: [curvefi_ethereum_view_pools]
+  bug: pool-deployed events joined to deploy_pool calls on (block_time, tx_hash) in three CTEs
+  locators:
+  - {model: curvefi_ethereum_view_pools, re: "^(v2_pools_deployed|v2_updated_pools_deployed|twocrypto): \\w*deploy_pool: "}
+
+- id: sb_6631
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/6631
+  kind: dbt
+  select: [dodo_bnb_base_trades, dodo_polygon_base_trades]
+  bug: UNION ALL of decoded-event sources that contain the same log
+  locators:
+  - {model: dodo_bnb_base_trades, codes: [DECL, GL08], re: "."}
+  - {model: dodo_polygon_base_trades, codes: [DECL, GL08], re: "."}
+
+- id: sb_7783
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/7783
+  kind: dbt
+  select: [tokens_arbitrum_balances_latest]
+  bug: merge key too wide; includes max(block_date) as block_date_latest, which changes between runs
+  note: the declared key is reported before and after the fix, never because of block_date_latest
+  locators:
+  - {model: tokens_arbitrum_balances_latest, codes: [DECL, GL08], re: "."}
+
+- id: sb_8054
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/8054
+  kind: dbt
+  select: [tokens_arbitrum_balances_daily_agg_base]
+  bug: merge key includes block_number, which is not part of the grain (one row per day and unique_key)
+  note: the declared key is reported before and after the fix
+  locators:
+  - {model: tokens_arbitrum_balances_daily_agg_base, codes: [DECL, GL08], re: "."}
+
+- id: sb_8749
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/8749
+  kind: dbt
+  select: [oneinch_ar_trades]
+  bug: constant evt_index; first-side and second-side rows of one call share the declared key
+  locators:
+  - {model: oneinch_ar_trades, codes: [DECL, GL08], re: "."}
+
+- id: sb_8900
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/8900
+  kind: dbt
+  select: [tokens_solana_net_transfers_daily_asset]
+  bug: GROUP BY includes symbol, finer than the unique_key
+  locators:
+  - {model: tokens_solana_net_transfers_daily_asset, codes: [DECL], re: "provable grain is \\([^)]*symbol"}
+
+- id: sb_9172
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/9172
+  kind: dbt
+  select: [opensea_solana_token_trades]
+  bug: unique_key too narrow; the instruction indexes of dex_solana.trades are neither selected nor in the key
+  locators:
+  - {model: opensea_solana_token_trades, codes: [DECL, GL08], re: "."}
+
+- id: sb_10205
+  source: spellbook
+  set: heldout
+  url: https://github.com/duneanalytics/spellbook/pull/10205
+  kind: dbt
+  select: [account_abstraction_erc4337_bnb_v0_6_userops_basics]
+  bug: fan-out join; handleops is SELECT DISTINCT (tx_hash, beneficiary), joined on tx_hash
+  locators:
+  - {model: account_abstraction_erc4337_bnb_v0_6_userops_basics, re: ": handleops: "}
+
+# ------------------------------------------------------------------ Cal-ITP, tuned
+- id: calitp_4860
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/4860
+  kind: dbt
+  select: [int_payments__micropayments_adjustments_refunds_joined, fct_payments_rides_v2]
+  bug: fan-out join; products joined on product_id without feed_version
+  residual_ok: true
+  note: products is unique only with extract_filename, so the fixed join is still not provable; the PR notes remaining duplicates
+  locators:
+  - {model: int_payments__micropayments_adjustments_refunds_joined, re: ": products: "}
+  - {model: fct_payments_rides_v2, re: ": int_littlepay__unioned_product_data: "}
+
+- id: calitp_4942
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/4942
+  kind: dbt
+  select: [dim_stops_latest]
+  bug: spatial cross join puts a stop in several buffers, then a fan-out on _gtfs_key
+  locators:
+  - {model: dim_stops_latest, re: "^dim_stops_latest_with_shn_boolean: stops_on_shn: "}
+
+- id: calitp_5062
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/5062
+  kind: dbt
+  select: [fct_create_expiring_gtfs_issues]
+  bug: duplicates from the dim_provider_gtfs_data join
+  locators:
+  - {model: fct_create_expiring_gtfs_issues, re: "^expiring_datasets: dim_provider_gtfs_data: "}
+
+- id: calitp_5405
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/5405
+  kind: dbt
+  select: [fct_payments_settlements_enghouse]
+  bug: fan-out join to taps on payment_reference (one payment, several taps)
+  locators:
+  - {model: fct_payments_settlements_enghouse, re: ": taps: "}
+
+- id: calitp_5426
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/5426
+  kind: dbt
+  select: [fct_payments_settlements_enghouse, stg_enghouse__deduped_transactions]
+  bug: missing dedup; every transaction event instead of one row per settlement
+  locators:
+  - {model: fct_payments_settlements_enghouse, codes: [DECL, GL08, GL02, GL05], re: "transactions"}
+
+- id: calitp_5586
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/5586
+  kind: dbt
+  select: [int_payments__settlements_deduped, fct_payments_settlements]
+  bug: wrong dedup partition (_payments_key, transaction_amount instead of settlement_id)
+  note: the unique test that would expose it was added by the fix itself, so it is not counted
+  locators:
+  - {model: int_payments__settlements_deduped, codes: [DECL, GL08, GL02, GL05], re: "."}
+
+- id: calitp_5761
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/5761
+  kind: dbt
+  select: [int_payments__customer_funding_source_vaults, int_payments__customers, fct_payments_rides_v2, int_payments__deduped_customer_funding_sources]
+  bug: dedup applied before the v1/v3 union instead of after it; the vault join fans out
+  locators:
+  - {model: fct_payments_rides_v2, re: ": int_payments__customer_funding_source_vaults: "}
+
+- id: calitp_5767
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/5767
+  kind: dbt
+  select: [fct_daily_schedule_rt_route_direction_summary]
+  bug: dim_provider_gtfs_data joined on the dataset key only, so several validity versions match
+  locators:
+  - {model: fct_daily_schedule_rt_route_direction_summary, re: "^schedule_with_quartet: dim_provider_gtfs_data: "}
+
+- id: calitp_4755
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/4755
+  kind: dbt
+  select: [int_littlepay__unioned_settlements, fct_payments_settlements, int_payments__authorisations_deduped, stg_littlepay__refunds_v3, int_payments__settlements_deduped]
+  bug: the same settlement exported in two statuses; missing dedup
+  locators:
+  - {model: int_littlepay__unioned_settlements, codes: [DECL, GL08, GL02, GL05], re: "."}
+  - {model: int_payments__settlements_deduped, codes: [DECL, GL08, GL02, GL05], re: "."}
+
+- id: calitp_4572
+  source: cal-itp
+  set: tuned
+  url: https://github.com/cal-itp/data-infra/pull/4572
+  kind: dbt
+  select: [int_payments__refunds_deduped, int_payments__refunds_to_aggregations, int_payments__micropayments_adjustments_refunds_joined]
+  bug: the same refund in the micropayments and the refunds source is unioned twice
+  locators:
+  - {model: int_payments__refunds_deduped, codes: [DECL, GL08], re: "."}
+
+# ------------------------------------------------------------------ Cal-ITP, held out
+- id: calitp_3302
+  source: cal-itp
+  set: heldout
+  url: https://github.com/cal-itp/data-infra/pull/3302
+  kind: dbt
+  select: [fct_monthly_route_service_by_timeofday]
+  bug: surrogate key built from 5 of the 9 GROUP BY columns (day_type missing)
+  locators:
+  - {model: fct_monthly_route_service_by_timeofday, codes: [DECL, GL08, TEST], re: "key"}
+
+- id: calitp_3409
+  source: cal-itp
+  set: heldout
+  url: https://github.com/cal-itp/data-infra/pull/3409
+  kind: dbt
+  select: [int_transit_database__transit_data_quality_issues, fct_transit_data_quality_issues]
+  bug: three comma-UNNESTs multiply each issue by datasets x services x issue types
+  locators:
+  - {model: int_transit_database__transit_data_quality_issues, re: "^unnested: "}
+
+# ------------------------------------------------------------------ Fivetran, tuned
+- id: twilio_28
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_twilio/pull/28
+  kind: dbt
+  select: [twilio__account_overview]
+  bug: fan-out join; every account_history version joined
+  locators:
+  - {model: twilio__account_overview, re: ": account_history: |join with account_history"}
+
+- id: twilio_30
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_twilio/pull/30
+  kind: dbt
+  select: [twilio__account_overview]
+  bug: fan-out join; usage_record has several categories per day, which inflates the sums
+  locators:
+  - {model: twilio__account_overview, re: ": usage_record: |usage_record\\.price"}
+
+- id: stripe_162
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_stripe/pull/162
+  kind: dbt
+  select: [stripe__line_item_enhanced]
+  bug: fan-out join; several refunds per charge
+  assume_relations_exist: true
+  note: the model asks adapter.get_relation; without --assume-relations-exist it is not analysed offline
+  locators:
+  - {model: stripe__line_item_enhanced, re: ": refund: "}
+
+- id: stripe_171
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_stripe/pull/171
+  kind: dbt
+  select: [stripe__balance_transactions, stripe__subscription_details]
+  vars: {stripe_sources: [{database: d1, schema: s1, name: a}, {database: d2, schema: s2, name: b}]}
+  bug: joins missing source_relation with several connections unioned
+  locators:
+  - {model: stripe__subscription_details, re: "^line_items_groups: invoice: "}
+  - {model: stripe__balance_transactions, re: ": payment_method_card: "}
+
+- id: stripe_174
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_stripe/pull/174
+  kind: dbt
+  select: [stripe__customer_overview]
+  bug: unassociated transactions relabelled but not re-aggregated
+  locators:
+  - {model: stripe__customer_overview, codes: [DECL, GL08, GL02, GL05], re: "."}
+
+- id: stripe_88
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_stripe/pull/88
+  kind: dbt
+  select: [stripe__balance_transactions]
+  vars: {"account": "{{ ref('stg_stripe__account') }}", "balance_transaction": "{{ ref('stg_stripe__balance_transaction') }}", "card": "{{ ref('stg_stripe__card') }}", "charge": "{{ ref('stg_stripe__charge') }}", "customer": "{{ ref('stg_stripe__customer') }}", "dispute": "{{ ref('stg_stripe__dispute') }}", "invoice": "{{ ref('stg_stripe__invoice') }}", "payment_intent": "{{ ref('stg_stripe__payment_intent') }}", "payment_method": "{{ ref('stg_stripe__payment_method') }}", "payment_method_card": "{{ ref('stg_stripe__payment_method_card') }}", "payout": "{{ ref('stg_stripe__payout') }}", "refund": "{{ ref('stg_stripe__refund') }}", "subscription": "{{ ref('stg_stripe__subscription') }}", "transfer": "{{ ref('stg_stripe__transfer') }}"}
+  bug: fan-out join; several disputes per charge
+  locators:
+  - {model: stripe__balance_transactions, re: ": dispute: "}
+
+- id: qb_216
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_quickbooks/pull/216
+  kind: dbt
+  select: [stg_quickbooks__bill_payment, int_quickbooks__bill_payment_double_entry]
+  bug: fan-out join; a bill payment posted to every AP account in its currency
+  locators:
+  - {model: int_quickbooks__bill_payment_double_entry, re: "^bill_payment_join: ap_accounts: "}
+
+- id: qb_220
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_quickbooks/pull/220
+  kind: dbt
+  select: [int_quickbooks__bill_payment_double_entry]
+  bug: the same AP-account fan-out, fixed again with an account lookup through the journal entry
+  residual_ok: true
+  note: the fix keeps a currency join as a fallback, which can still fan out
+  locators:
+  - {model: int_quickbooks__bill_payment_double_entry, re: "^bill_payment_join: ap_accounts: "}
+
+- id: qb_225
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_quickbooks/pull/225
+  kind: dbt
+  select: [int_quickbooks__invoice_double_entry]
+  bug: fan-out join; bundle components joined to every line of the invoice
+  residual_ok: true
+  note: the fix joins on (invoice_id, line index), a one-to-many expansion the model intends
+  locators:
+  - {model: int_quickbooks__invoice_double_entry, re: "^invoice_join: invoice_bundles: "}
+
+- id: hubspot_236
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_hubspot/pull/236
+  kind: dbt
+  select: [hubspot__email_event_sent, hubspot__email_event_opens]
+  bug: fan-out join; contacts that share an email address
+  locators:
+  - {model: hubspot__email_event_sent, re: "^contacts_joined: contacts: "}
+  - {model: hubspot__email_event_opens, re: "^contacts_joined: contacts: "}
+
+- id: qualtrics_40
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_qualtrics/pull/40
+  kind: dbt
+  select: [int_qualtrics__contacts, qualtrics__contact]
+  vars: {qualtrics__using_core_contacts: true}
+  bug: core_contact has one row per contact and mailing list
+  locators:
+  - {model: int_qualtrics__contacts, re: "core_contact|mailing"}
+
+- id: asp_23
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_amazon_selling_partner/pull/23
+  kind: dbt
+  select: [amazon_selling_partner__item_inventory, amazon_selling_partner__order_items]
+  bug: fan-out join; item joined on asin without marketplace_id
+  residual_ok: true
+  note: item's key (asin, marketplace_id) is not declared upstream, so the fixed join cannot be proven
+  locators:
+  - {model: amazon_selling_partner__order_items, re: "^joined: item: "}
+  - {model: amazon_selling_partner__item_inventory, re: "^joined: fba_inventory_summary: "}
+
+- id: rag_45
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_unified_rag/pull/45
+  kind: dbt
+  select: [int_rag_hubspot__deal_comment_documents_grouped, int_rag_jira__issue_comment_documents_grouped, int_rag_jira__issue_document, int_rag_zendesk__ticket_comment_documents_grouped]
+  vars: {"rag_jira_sources": [{"database": "d1", "schema": "s1", "name": "a"}, {"database": "d2", "schema": "s2", "name": "b"}], "rag_zendesk_sources": [{"database": "d1", "schema": "s1", "name": "a"}, {"database": "d2", "schema": "s2", "name": "b"}], "rag_hubspot_sources": [{"database": "d1", "schema": "s1", "name": "a"}, {"database": "d2", "schema": "s2", "name": "b"}]}
+  bug: statuses and priorities joined without source_relation
+  locators:
+  - {model: int_rag_jira__issue_document, re: "^issue_details: (statuses|priorities): "}
+
+- id: amp_19
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_amplitude/pull/19
+  kind: dbt
+  select: [amplitude__event_enhanced]
+  bug: incremental unique_key hash(unique_event_id, event_day) not unique, so merges fail
+  locators:
+  - {model: amplitude__event_enhanced, codes: [DECL, GL08], re: "."}
+
+- id: msads_17
+  source: fivetran
+  set: tuned
+  url: https://github.com/fivetran/dbt_microsoft_ads/pull/17
+  kind: dbt
+  select: [microsoft_ads__url_report]
+  vars: {"account_history": "{{ ref('stg_microsoft_ads__account_history') }}", "ad_group_history": "{{ ref('stg_microsoft_ads__ad_group_history') }}", "ad_history": "{{ ref('stg_microsoft_ads__ad_history') }}", "campaign_history": "{{ ref('stg_microsoft_ads__campaign_history') }}", "ad_performance_daily_report": "{{ ref('stg_microsoft_ads__ad_daily_report') }}", "keyword_performance_daily_report": "{{ ref('stg_microsoft_ads__keyword_daily_report') }}"}
+  bug: fan-out join; keyword report joined on ad_id, then summed
+  locators:
+  - {model: microsoft_ads__url_report, re: "^joined: keywords: |join with keywords"}
+
+# ------------------------------------------------------------------ Fivetran, held out
+- id: ft_unified_rag_5
+  source: fivetran
+  set: heldout
+  url: https://github.com/fivetran/dbt_unified_rag/pull/5
+  kind: dbt
+  select: [int_rag_hubspot__deal_comment_document, int_rag_hubspot__deal_document]
+  bug: fan-out joins through the engagement bridge tables, no re-aggregation
+  locators:
+  - {model: int_rag_hubspot__deal_document, re: "^engagement_details: engagement_(deals|contacts|companies): "}
+  - {model: int_rag_hubspot__deal_comment_document, re: "^engagement_emails: engagement_contacts: "}
+
+- id: ft_quickbooks_187
+  source: fivetran
+  set: heldout
+  url: https://github.com/fivetran/dbt_quickbooks/pull/187
+  kind: dbt
+  select: [int_quickbooks__invoice_double_entry]
+  bug: fan-out join; AR accounts joined on source_relation only, one AR account per currency
+  residual_ok: true
+  note: the fixed join is still not provably unique without one AR account per currency (allowed by the ground truth)
+  locators:
+  - {model: int_quickbooks__invoice_double_entry, re: "^final: ar_accounts: "}
+
+- id: ft_zendesk_208
+  source: fivetran
+  set: heldout
+  url: https://github.com/fivetran/dbt_zendesk/pull/208
+  kind: dbt
+  select: [int_zendesk__user_role_history]
+  vars: {using_audit_log: true}
+  bug: duplicate role-change audit logs at the same timestamp are not deduplicated before the window and union
+  locators:
+  - {model: int_zendesk__user_role_history, re: "audit_log|split_to_from|first_roles|role_changes|: unioned: "}
+
+# ------------------------------------------------------------------ bigquery-etl, tuned
+- id: bqetl_6374
+  source: bigquery-etl
+  set: tuned
+  url: https://github.com/mozilla/bigquery-etl/pull/6374
+  kind: sql
+  dialect: bigquery
+  bug: SUM after a join counts worker cost and uptime several times
+  locators:
+  - {model: query, re: "worker_cost"}
+
+- id: bqetl_8290
+  source: bigquery-etl
+  set: tuned
+  url: https://github.com/mozilla/bigquery-etl/pull/8290
+  kind: sql
+  dialect: bigquery
+  bug: UNNEST fan-out and a COUNTIF that overcounts
+  locators:
+  - {model: query, re: "."}
+
+- id: bqetl_4590
+  source: bigquery-etl
+  set: tuned
+  url: https://github.com/mozilla/bigquery-etl/pull/4590
+  kind: sql
+  dialect: bigquery
+  bug: NULL join keys never match, which gives duplicate rows
+  locators:
+  - {model: query, re: "."}
+
+- id: bqetl_9241
+  source: bigquery-etl
+  set: tuned
+  url: https://github.com/mozilla/bigquery-etl/pull/9241
+  kind: sql
+  dialect: bigquery
+  bug: UNION ALL overlap of legacy and Glean impressions, plus duplicated merino sessions
+  locators:
+  - {model: query, re: "validated_queries"}
+
+- id: bqetl_9679
+  source: bigquery-etl
+  set: tuned
+  url: https://github.com/mozilla/bigquery-etl/pull/9679
+  kind: sql
+  dialect: bigquery
+  bug: a client_id appears under several channels; missing dedup
+  locators:
+  - {model: query, re: "^query: .*client_id"}
+
+# ------------------------------------------------------------------ bigquery-etl, held out
+- id: bqetl_3501
+  source: bigquery-etl
+  set: heldout
+  url: https://github.com/mozilla/bigquery-etl/pull/3501
+  kind: sql
+  dialect: bigquery
+  bug: range join onto campaign_history (several versions per campaign), then SUM
+  locators:
+  - {model: google_ads_derived__campaign_conversions_by_date_v1__query, re: ": campaigns: |biddable_app"}
+  - {model: fenix_derived__google_ads_campaign_cost_breakdowns_v1__query, re: "^campaigns_with_persisted_ids: campaigns: |biddable_app"}
+
+- id: bqetl_6908
+  source: bigquery-etl
+  set: heldout
+  url: https://github.com/mozilla/bigquery-etl/pull/6908
+  kind: sql
+  dialect: bigquery
+  bug: SUMs over a chain of LEFT JOIN UNNEST(...), which multiplies each ping
+  locators:
+  - {model: fenix_derived__feature_usage_metrics_v2__query, re: "unnest"}
+  - {model: firefox_ios_derived__feature_usage_metrics_v2__query, re: "unnest"}
