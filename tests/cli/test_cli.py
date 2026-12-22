@@ -197,3 +197,16 @@ def test_installed_entry_point():
     assert p.returncode == 0 and p.stdout.startswith("grainlint ")
     p = subprocess.run([sys.executable, "-m", "grainlint.cli", "sql", "-"], input="select 1 as x", capture_output=True, text=True)
     assert p.returncode == 0 and "GL01 grain: (single row)" in p.stdout
+
+
+def test_conventions_flag(tmp_path, capsys):
+    q = tmp_path / "q.sql"
+    q.write_text("select s.evt_index from a_ethereum.P_evt_Swap s join ethereum.logs l on l.tx_hash = s.evt_tx_hash\n")
+    _, plain = run(capsys, "sql", q, "--dialect", "trino")
+    assert "GL03" in plain and "GL02" not in plain
+    code, out = run(capsys, "sql", q, "--dialect", "trino", "--conventions", "dune", "--fail-on", "fanout")
+    assert code == 1 and "GL02" in out and "(l.index, l.tx_hash)?" in out
+    _, strict = run(capsys, "sql", q, "--dialect", "trino", "--conventions", "dune", "--strict")
+    assert strict == plain
+    with pytest.raises(SystemExit, match="unknown convention pack"):
+        main(["sql", str(q), "--conventions", "nope"])

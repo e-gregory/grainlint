@@ -69,8 +69,16 @@ audit a claim, and what the dbt layer uses to tell a proof from a restatement.
 
     T-CTE       a CTE or subquery in FROM has the type of its query; a recursive CTE is unknown
 
+    T-CONVENTION  t ∉ catalog (or t is a dbt source)     a convention pack has a rule matching t's name
+                  ──────────────────────────────────────────────────────────────────────────────────
+                  Γ ⊢ t : ⟨open, K, F, N, ∅, ∅⟩     K, F, N as the rule states, basis `convention:<pack>`
+
 The catalog is filled from `CREATE TABLE` constraints in the same script, from a catalog
-file, or from dbt (section 8).
+file, or from dbt (section 8). T-CONVENTION is an **assumption**: the pack says what the data
+looks like and nothing checks it. It applies only when a pack is named (`--conventions`), and
+never with `--strict`. A rule with `scope: any` states a dependency between columns by name
+(`block_date → block_month`) for every relation that has them, CTEs and subqueries included.
+`unique` gives lax keys, `keys` strict ones, `depends` lax dependencies, `derived` strict ones.
 
 ## 3. Filters: WHERE, HAVING, QUALIFY, JOIN … ON
 
@@ -103,7 +111,7 @@ For an expression `e` over columns `X`:
 
 | label | assumption |
 |---|---|
-| `assume:hash` | `MD5`, `SHA*`, `HASH` of a key do not collide |
+| `assume:hash` | `MD5`, `SHA*`, `HASH` of a key do not collide (also Trino's `lower(to_hex(md5(to_utf8(x))))`; `to_utf8` itself is exactly injective) |
 | `assume:cast` | a cast other than to `DATE`, `TIME` or `BOOLEAN` keeps values distinct |
 | `assume:concat` | `a \|\| '-' \|\| b` with a literal separator keeps `(a, b)` pairs distinct |
 | `assume:coalesce` | `COALESCE(x, '<sentinel>')` never collides with a real value of `x` |
@@ -128,6 +136,10 @@ For an expression `e` over columns `X`:
     T-PROJECT   R ⊢ key(X)     X ⊆ outputs (after exchanging hidden columns)
                 ─────────────────────────────────────────────────────────────
                 SELECT outputs FROM R  ⊢ key(X)
+
+    T-STAR      `*` over a relation whose column list is open stands for its known columns and for
+                every column of it the query names anywhere (`SELECT *, ROW_NUMBER() OVER (PARTITION
+                BY k …)` shows that `k` exists), so a key over such a column is not lost
 
 A key whose columns are not all selected, and cannot be exchanged for selected columns, is
 lost. Dependencies and NOT NULL facts are restricted to the selected columns.
@@ -170,7 +182,9 @@ join columns assumed non-NULL.
 | unknown | any | unknown-granularity join | GL03 |
 
 "no" means the side has a known grain and the join columns do not cover any of its keys.
-"unknown" means the side has no known key at all. A fan-out label is therefore a statement
+"unknown" means the side has no known key at all, or that all its keys are assumed by a
+convention pack and the join columns (with what they determine) touch none of them: the row
+identity of a raw table says nothing about a lookup on its other columns. A fan-out label is therefore a statement
 about the *known* grain: if a table has a second key nobody declared, the join is reported
 as a fan-out until that key is declared.
 
@@ -209,10 +223,19 @@ as a fan-out until that key is declared.
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
 
 **Double counting (GL05).** Let `a` be a joined relation with key `K`, and `G` the grouping
-columns. `SUM(a.x)` or `AVG(a.x)` counts a row of `a` at most once per group iff `K ∪ G` is a
-key of the joined, filtered relation. If it is not, and a join repeated the rows of `a`, the
-aggregate is flagged. `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by repetition and
-are never flagged. A date-spine join grouped by the spine's date is not flagged, because the
+columns. `SUM(a.x)`, `AVG(a.x)`, `COUNT(a.x)` or `COUNTIF(<condition on a>)` counts a row of
+`a` at most once per group iff `K ∪ G` is a key of the joined, filtered relation. If it is
+not, and a join repeated the rows of `a`, the aggregate is flagged. `COUNT(*)` counts the
+joined rows, which is what it says; `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by
+repetition. None of these is flagged.
+
+**Absorbed fan-outs.** A fan-out join in a SELECT with GROUP BY, where no `SUM`, `AVG`,
+`COUNT(x)` or `COUNTIF` reads a side whose rows the join repeats, is the usual way to roll a
+many side up (`orders JOIN items GROUP BY order_id` with `SUM(items.qty)`). It is still
+labelled a fan-out, but reported as information (`absorbed`), and does not count as a
+fan-out for `--fail-on fanout` or for a declared key's "the query contains a fan-out join".
+An aggregate that reads the repeated side keeps the warning even when each row provably
+appears once per group: summed into two groups, it is counted twice all the same. A date-spine join grouped by the spine's date is not flagged, because the
 spine column is in `G`.
 
 ## 7. Set operations
@@ -296,13 +319,45 @@ taken as facts for *downstream* models; for the model itself each test gets a ve
 | `unproven` | the analysis cannot derive it. The test is doing real work |
 | `conditional` | the test has a `where` filter and was not evaluated |
 
+**Conservative mode** (`--conservative-tests`). The induction over the DAG treats the grain
+inferred for an upstream model as a fact. For a view or an ephemeral model that is exact: it
+is its SQL. For a table, an incremental model or a snapshot it assumes that every stored row
+was written by that SQL. In conservative mode each model is typed a second time against a
+catalog in which stored relations carry only the facts their own tests assert (no inferred
+key, and no `unique_key`). A `proven` test is `independent` when that second typing proves it
+too, and only independent tests are listed as redundant.
+
 A proven test may also be marked **wider than needed**: a strict subset of its columns is
 already a key, so the test would keep passing after the real key had broken.
 
 Declared grains (`unique_key`, `meta.grain`, `meta.primary_key`, constraints) are compared
 with the inferred grain: `proven`, `narrower` (a subset of the declared columns is already
 unique), `coarser` (the query only proves a finer grain, so the declaration holds only if the
-extra columns never vary), `unproven`, or `unknown`.
+extra columns never vary), `unproven`, `nullable`, or `unknown`.
+
+`unknown` (no key of any kind could be proven) is not a finding: most incremental models read
+tables nobody declared a key for. It becomes `unproven` when the query itself shows how two
+rows can share the declared key. The analysis keeps three **remarks** for this. They are
+explanations, never facts: nothing is derived from them.
+
+    D-HIDDEN    the relation read first has key K (or the SELECT groups by K), some column of K is
+                neither selected nor fixed by what is selected, and no key survives.
+                Remark: "one row per K; the missing columns are not selected". It follows the rows
+                through later SELECTs that add no key. When K is selected, what is unknown is
+                whether a join repeats the rows, which is the join's finding, not this one.
+                (`SELECT 'mine' AS project, tx_hash, evt_index FROM all_trades` with `all_trades`
+                unique on (project, tx_hash, evt_index): other projects share the rest.)
+
+    D-UNION     K is a key of every branch of a UNION ALL, and no column tells the branches apart.
+                Remark: "K is unique within each of the n branches". If no key survives, the
+                row identity is (K, branch), and the branch is not a column.
+                (ROW_NUMBER() computed per branch and used as the key after the union.)
+
+    D-NULL      a column is a literal NULL (in at least one UNION ALL branch), or a convention pack
+                marks it `nullable`. In a merge `unique_key` it is reported as `nullable` (GL08)
+                unless the query filters it NOT NULL.
+
+A fan-out join in the query is named first; D-HIDDEN and D-UNION apply when there is none.
 
 ## 10. How the rules are tested
 
