@@ -180,6 +180,18 @@ lost. Dependencies and NOT NULL facts are restricted to the selected columns.
     T-ROWNUM    ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) AS rn   ⊢ strict key (P, rn)
     T-RANK      RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)    ⊢ strict key (P, rank)
                 only when (P, O) is already a strict key (no ties)
+    T-RANK-PEERS  rank = RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)   ⊢ (P, rank) → O  and  (P, O) → rank
+                rows of one partition with the same rank are peers, and peers agree on every ORDER
+                BY value (NULLs as equal). With a filter `rank = 1` (`<= 1`, or any one value) the rank
+                is constant, so P → O: `QUALIFY DENSE_RANK() OVER (ORDER BY loaded_at DESC) = 1`
+                makes `loaded_at` one value, and a key (id, loaded_at) shrinks to (id).
+                ROW_NUMBER breaks ties arbitrarily and gives no such dependency.
+    T-WINDOW-AGG  w = SUM / COUNT / MIN / MAX / AVG / COUNTIF (…) OVER (PARTITION BY P)   ⊢ P → w
+                without ORDER BY and without a frame the aggregate is over the whole partition, so
+                every row of a partition holds the same value (`MIN(dt) OVER ()` is a constant).
+                With `x = MAX(x) OVER (PARTITION BY P)` in a filter this gives P → x, the "latest
+                per group" filter: a key (P, x) shrinks to P. Not for a window with ORDER BY or a
+                frame (a running total), nor for value functions (LAG, FIRST_VALUE, …).
 
 `GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved against the select list. A `*` or
 `t.*` under `GROUP BY ALL` groups by every column it expands to: the result has the rows of

@@ -342,6 +342,8 @@ _SRF_NAMES = {
 }  # fmt: skip
 _LOSSY_TYPES = {"DATE", "TIME", "BOOLEAN", "TIMETZ", "DATE32"}
 _RANKS = (exp.Rank, exp.DenseRank)
+#: aggregates whose value over a whole partition does not depend on the order the rows are read in
+_WHOLE_PARTITION_AGGS = (exp.Sum, exp.Count, exp.Min, exp.Max, exp.Avg, exp.CountIf)
 
 
 def _arg(node: exp.Expr, name: str) -> Any:
@@ -1414,6 +1416,15 @@ class Analyzer:
         numbering = isinstance(func, exp.RowNumber)
         if isinstance(func, _RANKS) and orders and scope.props.is_strict_key(pset | frozenset(orders)):
             numbering = True
+        if isinstance(func, _RANKS) and orders and all(not t.startswith("(?") for t in parts + orders):
+            # T-RANK-PEERS: rows of one partition with the same rank are peers, and peers agree on every
+            # ORDER BY value (NULLs as equal); the rank in turn is a function of those values.  So
+            # ``RANK() ... = 1`` fixes the ORDER BY columns within a partition: the latest load, the
+            # latest version of each entity.
+            basis = frozenset(["RANK peers"])
+            scope.props = scope.props.with_fds(
+                [FD(pset | {term}, frozenset(orders), basis=basis), FD(pset | frozenset(orders), frozenset([term]))]
+            )
         if numbering:
             label = "ROW_NUMBER" if isinstance(func, exp.RowNumber) else "RANK over a key"
             scope.props = scope.props.with_keys([Key(pset | {term}, True, frozenset([label]))])
@@ -1424,6 +1435,15 @@ class Analyzer:
             if isinstance(arg, exp.Star) or _literal(arg) not in (None, "NULL"):
                 cond = Cond(term, "=", "1", key=Key(pset, True, frozenset(["COUNT(*) OVER = 1"])))
                 scope.props = replace(scope.props, conds=(*scope.props.conds, cond))
+        if (
+            isinstance(func, _WHOLE_PARTITION_AGGS)
+            and order is None
+            and w.args.get("spec") is None
+            and not any(t.startswith("(?") for t in parts)
+        ):
+            # T-WINDOW-AGG: without ORDER BY and frame the aggregate is taken over the whole partition,
+            # so every row of a partition holds the same value
+            scope.props = scope.props.with_fds([FD(pset, frozenset([term]), basis=frozenset(["window aggregate"]))])
         return info
 
     def _lead_range(self, scope: _Scope, w: exp.Window, lead: exp.Lead, pset: frozenset[str], term: str) -> None:
@@ -1649,6 +1669,8 @@ class Analyzer:
             k.cols and info.term in k.cols and "ROW_NUMBER" in k.basis for k in scope.props.keys
         ):
             return info
+        if isinstance(info.node, exp.Window) and isinstance(info.node.this, _RANKS):
+            return info  # ranks start at 1 as well
         return None
 
     def _apply(self, props: Props, facts: Sequence[_Fact]) -> Props:
