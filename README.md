@@ -288,6 +288,8 @@ declared facts. When something cannot be proven the answer is `unknown`.
 pytest                                   # everything fast: about 1,200 tests, under two minutes
 pytest -m "slow or not slow"             # + the dbt build and the long fuzz run
 pytest tests/soundness -m slow           # the long fuzz run alone
+pytest tests/realdata -m realdata        # a public dbt project built on real data (network)
+python -m tests.replay                   # scorecard of the historical-bug replay benchmark
 HYPOTHESIS_PROFILE=ci pytest             # fixed seeds, as in CI
 ```
 
@@ -301,12 +303,14 @@ The tests are layered, each layer checking the one below it from further away:
 | dbt | `tests/dbt` | manifest loading, Jinja rendering, test verdicts; an end-to-end run that builds the fixture project with dbt-duckdb and checks every inferred key against the built tables |
 | interfaces | `tests/cli`, `tests/sqlfluff` | the CLI and the plugin through SQLFluff's own linter |
 | corpus | `tests/corpus` | 98 real models from GitLab's project: golden output, and metamorphic properties that need no expected answer (wrapping a query keeps its grain; hiding a fact never proves more) |
+| replay | `tests/replay` | 73 maintainer-fixed duplicate-row bugs from Spellbook, Cal-ITP, Fivetran packages and bigquery-etl, replayed offline before and after each fix (15 held out from tuning). A bug caught today must stay caught, and the fixed versions may not gain warnings; see `tests/replay/README.md` |
+| real data | `tests/realdata` | a public dbt project (matsonj/nba-monte-carlo, real NBA and NFL data) built with dbt-duckdb: every inferred key, NOT NULL and dependency is checked on the built tables and on each CTE, and every join called many-to-one or one-to-one is run on the real inputs (`-m realdata`) |
 | browser | `tests/browser` | the playground in headless Chromium with Playwright (`-m browser`, needs `playground/vendor`) |
 
 `GRAINLINT_UPDATE_GOLDEN=1 pytest tests/corpus` regenerates the golden file after an
 intended change. CI (`.github/workflows/ci.yml`) runs the fast layers on three Python
-versions, the dbt and browser layers in their own jobs, and a nightly fuzz run with fresh
-seeds.
+versions (the replay benchmark among them), the dbt and browser layers in their own jobs, and
+nightly a fuzz run with fresh seeds and the real-data build.
 
 ## Limits
 
@@ -320,4 +324,5 @@ seeds.
 
 MIT, as declared in `pyproject.toml`. The GitLab SQL under `tests/corpus/gitlab` and the lineage data under
 `playground/data/gitlab` derive from GitLab's MIT-licensed analytics project; see the
-licence file next to the corpus.
+licence file next to the corpus. The replay fixtures under `tests/replay` keep the licences of their
+sources (BSL 1.1 / GPL-3.0, AGPL-3.0, Apache-2.0, MPL-2.0); see `tests/replay/README.md`.
