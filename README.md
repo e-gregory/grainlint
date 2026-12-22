@@ -305,8 +305,22 @@ The tests are layered, each layer checking the one below it from further away:
 
 `GRAINLINT_UPDATE_GOLDEN=1 pytest tests/corpus` regenerates the golden file after an
 intended change. CI (`.github/workflows/ci.yml`) runs the fast layers on three Python
-versions, the dbt and browser layers in their own jobs, and a nightly fuzz run with fresh
-seeds.
+versions, the dbt and browser layers in their own jobs, the linters, and a nightly fuzz run
+with fresh seeds.
+
+## Linting and type checking
+
+```
+pip install -e ".[dev,lint]"             # ruff, mypy and pre-commit, pinned
+pre-commit install                       # run the hooks below on every commit
+ruff check .                             # lint (ruff check --fix . applies the safe fixes)
+ruff format .                            # format; CI runs ruff format --check .
+mypy                                     # mypy --strict on src/, a lighter profile on tests/
+pre-commit run --all-files               # everything at once, as CI does
+```
+
+The rule selection, the rules switched off (each with its reason) and the mypy settings are
+in `pyproject.toml`. A `# noqa` or `# type: ignore` names its code and says why.
 
 ## Limits
 

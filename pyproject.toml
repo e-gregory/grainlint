@@ -47,11 +47,13 @@ line-length = 120
 target-version = "py310"
 extend-exclude = ["playground/vendor", "playground/node_modules", "tests/fixtures"]
 
-[tool.ruff.format]
-# `# fmt: skip` marks hand-aligned tables and signatures; everything else is ruff's layout
+# `ruff format` lays out the code; `# fmt: skip` keeps the hand-aligned tables and signatures
 
 [tool.ruff.lint]
 allowed-confusables = ["∪"]  # set union in docstrings
+# not selected: D (docstrings are written where they help, not per function), FBT (internal
+# helpers take positional flags), EM (messages are formatted where raised), COM and Q (the
+# formatter owns commas and quotes)
 select = [
   "E", "W",   # pycodestyle
   "F",        # pyflakes
