@@ -30,6 +30,10 @@ async function open(hash = "", contextOptions = { viewport: { width: 1360, heigh
   return page;
 }
 
+/** Resolves once the lineage detail panel shows the loaded details of `name`, not its "Loading" placeholder. */
+const detailShown = (page, name) =>
+  page.waitForFunction((n) => document.querySelector("#detail h1")?.textContent === n && document.querySelector("#detail .grain") !== null, name);
+
 const ready = (page) => page.waitForSelector('#engine-status[data-state="ready"]', { timeout: 120_000 });
 
 /** Resolves once the panel shows the analysis of exactly what is in the editor now. */
@@ -163,14 +167,15 @@ test("lineage: the demo project is drawn whole, with grain on nodes and fan-out 
   assert.equal(await page.textContent('#graph [data-name="stg_order_items"] text.grain'), "(order_item_id) | (line_no, order_id)");
   assert.equal(await page.locator('#graph [data-name="order_revenue_buggy"] .flag').count(), 1);
   assert.equal(await page.locator('#graph [data-name="order_revenue"] .flag').count(), 0);
-  // the node in focus is described on the right
+  // the node in focus is described on the right, once its details have loaded
+  await detailShown(page, "order_revenue_buggy");
   const detail = await page.innerText("#detail");
   assert.match(detail, /order_revenue_buggy/);
   assert.match(detail, /DOUBLE COUNTING/i);
   assert.match(detail, /already proven/);
   // another node: a declared grain the SQL does not support
   await page.click('#graph [data-name="customer_payments"]');
-  await page.waitForFunction(() => document.querySelector("#detail h1").textContent === "customer_payments");
+  await detailShown(page, "customer_payments");
   const other = await page.innerText("#detail");
   assert.match(other, /meta\.grain \(customer_id\)/);
   assert.match(other, /not proven/);
