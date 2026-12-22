@@ -19,6 +19,31 @@ CASES = [
         "(id, src)",
     ),
     ("select order_id as id, 1 as kind from orders union all select payment_id, 2 from payments", "(id, kind)"),
+    # the constants must be different values, not different spellings of one value
+    ("select order_id as id, 1 as kind from orders union all select payment_id, 1.0 from payments", "unknown"),
+    ("select order_id as id, 'x' as src from orders union all select payment_id, 'x ' from payments", "unknown"),
+    (
+        (
+            "select order_id as id, cast('1' as int) as kind from orders "
+            "union all select payment_id, cast('01' as int) from payments"
+        ),
+        "unknown",
+    ),
+    (
+        (
+            "select order_id as id, cast('1' as int) as kind from orders "
+            "union all select payment_id, cast('2' as int) from payments"
+        ),
+        "(id, kind)",
+    ),
+    (
+        (
+            "select order_id as id, date '2024-01-01' as d from orders "
+            "union all select payment_id, date '2024-01-02' from payments"
+        ),
+        "(d, id)",
+    ),
+    ("select order_id as id, 1 as kind from orders union all select payment_id, '1' from payments", "unknown"),
     # same literal in two branches does not separate them
     ("select order_id as id, 'x' as src from orders union all select payment_id, 'x' from payments", "unknown"),
     # a branch without a key spoils the result
@@ -86,3 +111,9 @@ def test_union_branch_joins_are_reported(g):
         "union all select o.order_id from orders o join customers c on c.customer_id = o.customer_id"
     )
     assert sorted(j.cardinality for j in a.joins) == ["many_to_one", "one_to_many"]
+
+
+def test_union_all_hex_discriminator(g):
+    sql = "select order_id as id, {} as token from orders union all select payment_id, {} from payments"
+    assert g.grain(sql.format("0xAB", "0xCD"), "trino") == "(id, token)"
+    assert g.grain(sql.format("0xAB", "0xab"), "trino") == "unknown"

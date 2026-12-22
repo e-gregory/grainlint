@@ -43,6 +43,24 @@ CASES = [
     ("select * from (values (1, 'a'), (2, 'b')) as t(id, name)", "(id) | (name)"),
     ("select * from (values (1, 'a'), (1, 'b')) as t(id, name)", "(name)"),
     ("select * from (values (1, 'a'), (1, 'a')) as t(id, name)", "unknown"),
+    # ...where "distinct" means provably different values, not different spellings
+    ("select * from (values (1, 'a'), (1.0, 'b')) as t(id, name)", "(name)"),
+    ("select * from (values (cast('1' as int), 'a'), (cast('01' as int), 'b')) as t(id, name)", "(name)"),
+    ("select * from (values (date '2024-01-01', 'a'), (date '2024-1-1', 'b')) as t(d, name)", "(name)"),
+    ("select * from (values (date '2024-01-01', 1), (date '2024-01-02', 1)) as t(d, n)", "(d)"),
+    ("select * from (values (cast('7' as bigint), 1), (cast('8' as bigint), 1)) as t(id, n)", "(id)"),
+    ("select * from (values ('a', 1), ('a ', 1)) as t(name, n)", "unknown"),
+    ("select * from (values ('1', 1), (1, 1)) as t(id, n)", "unknown"),
+    # no single column tells the rows apart: a pair of columns, or all of them
+    ("select * from (values (1, 'a', 9), (1, 'b', 9), (2, 'a', 9)) as t(id, name, n)", "(id, name)"),
+    ("select * from (values (1, 'a', 9), (1, 'b', 9), (2, 'a', 9), (1, 'a', 9)) as t(id, name, n)", "unknown"),
+    (
+        "select * from (values (1, 'a', 'x'), (1, 'a', 'y'), (1, 'b', 'x'), (2, 'a', 'x')) as t(id, name, tag)",
+        "(id, name, tag)",
+    ),
+    # NULL is a value like any other for a (strict) key over literal rows
+    ("select * from (values (1, null), (1, 2), (2, null)) as t(a, b)", "(a, b)"),
+    ("select * from (values (1, null), (1, null)) as t(a, b)", "unknown"),
     # recursive CTEs are not analysed
     ("with recursive r as (select 1 as n union all select n + 1 from r where n < 5) select * from r", "unknown"),
     # FROM-less select: a single row
@@ -100,3 +118,33 @@ def test_tables_and_unknown_tables(g):
     )
     assert a.tables == ["customers", "mystery", "orders"]
     assert a.unknown_tables == ["mystery"]
+
+
+@pytest.mark.parametrize(
+    "sql,grain",
+    [
+        # Trino / BigQuery hex literals are constants; their digits are case-insensitive
+        ("select * from (values (0xAB, 'a'), (0xCD, 'b')) as t(addr, name)", "(addr) | (name)"),
+        ("select * from (values (0xAB, 'a'), (0xab, 'b')) as t(addr, name)", "(name)"),
+        ("select * from (values (0xAB, 1), (0xAB, 2), (0xCD, 1)) as t(addr, n)", "(addr, n)"),
+        ("select * from (values (X'00AB'), (X'AB')) as t(addr)", "unknown"),
+        # typed literals
+        ("select * from (values (UINT256 '1'), (UINT256 '2')) as t(n)", "(n)"),
+        ("select * from (values (UINT256 '1'), (UINT256 '01')) as t(n)", "unknown"),
+        ("select * from (values (TIMESTAMP '2024-01-01'), (TIMESTAMP '2024-01-01 00:00:00')) as t(ts)", "unknown"),
+        ("select * from (values (TIMESTAMP '2024-01-01'), (TIMESTAMP '2024-01-02 00:00:00')) as t(ts)", "(ts)"),
+        # TRY_CAST may return NULL: neither NOT NULL nor comparable
+        ("select * from (values (TRY_CAST('1' AS INTEGER)), (TRY_CAST('x' AS INTEGER))) as t(n)", "unknown"),
+    ],
+)
+def test_values_literal_forms(g, sql, grain):
+    assert g.grain(sql, "trino") == grain
+
+
+def test_hex_literal_is_a_constant(g):
+    a = g("select order_id from orders where status = 0xAB", "trino")
+    assert a.grain == "(order_id)"
+    rel = g("select order_id, status from orders where status = 0xAB", "trino").rel
+    assert rel.props.consts == {"status": "x'ab'"}
+    rel = g("select * from (values (TRY_CAST('1' AS INTEGER), 1)) as t(n, m)", "trino").rel
+    assert rel.props.notnull == {"m"}

@@ -11,6 +11,7 @@ working relation of one ``SELECT`` whose columns are *terms*:
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -437,9 +438,92 @@ def _literal(e: exp.Expr) -> str | None:
         return "NULL"
     if isinstance(e, exp.Neg) and isinstance(e.this, exp.Literal):
         return "-" + e.this.sql()
-    if isinstance(e, (exp.Cast,)) and _literal(e.this) is not None:
-        return _literal(e.this)
+    if isinstance(e, exp.HexString):
+        # 0xAB, X'ab': hex digits are case-insensitive
+        return f"x'{str(e.this).lower()}'"
+    if isinstance(e, exp.RawString):
+        return exp.Literal.string(str(e.this)).sql()
+    if isinstance(e, (exp.ByteString, exp.BitString)):
+        return f"{'b' if isinstance(e, exp.ByteString) else 'bit'}'{e.this}'"
+    if isinstance(e, (exp.Cast,)) and (inner := _literal(e.this)) is not None:
+        return _cast_literal(e, inner)
     return None
+
+
+_LITERAL_NODES = (exp.Literal, exp.Boolean, exp.Null, exp.Neg, exp.HexString, exp.RawString, exp.ByteString,
+                  exp.BitString)  # fmt: skip
+#: casts to these types return the string they are given
+_TEXT_TYPES = {"VARCHAR", "TEXT", "NVARCHAR", "STRING"}
+_INT_TYPES = {"TINYINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "HUGEINT", "INT64", "INT128", "INT256", "UTINYINT",
+              "USMALLINT", "UINT", "UBIGINT", "UINT64", "UINT128", "UINT256"}  # fmt: skip
+_ISO_DATE = re.compile(r"'\d{4}-\d{2}-\d{2}'")
+_ISO_TIMESTAMP = re.compile(r"'\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?'")
+_TYPED = re.compile(r"CAST\((.*) AS ([A-Z0-9_]+)\)", re.DOTALL)
+
+
+def _cast_literal(e: exp.Cast, inner: str) -> str:
+    """Canonical text of ``CAST(<literal> AS <type>)``.
+
+    A cast to an unbounded string type is the literal itself, and a cast of NULL is NULL.
+    Any other cast keeps its type in the text: ``CAST('1' AS INT)`` and ``CAST('01' AS INT)``
+    are the same value under different spellings, which :func:`_const_key` has to know.
+    """
+    to = e.args.get("to")
+    tname = (to.this.name if isinstance(to, exp.DataType) and hasattr(to.this, "name") else str(to)).upper()
+    if type(e) is not exp.Cast or e.args.get("safe"):
+        return f"TRY_CAST({inner} AS {tname})"  # may be NULL: never provably equal to or different from anything
+    if inner == "NULL":
+        return inner
+    if tname in _TEXT_TYPES and isinstance(to, exp.DataType) and not to.expressions and inner.startswith("'"):
+        return inner
+    return f"CAST({inner} AS {tname})"
+
+
+def _const_key(text: str | None) -> tuple[str, Any] | None:
+    """A comparable value for the canonical text of a constant (see :func:`_literal`).
+
+    Two constants are *provably different* values when both have a key of the same kind and
+    the keys differ (``NULL`` differs from every non-NULL constant: a strict key counts NULL as
+    a value).  Text that differs is not enough: ``1`` and ``1.0``, ``0xAB`` and ``0xab``,
+    ``DATE '2020-1-1'`` and ``DATE '2020-01-01'`` are equal values.  Strings are compared
+    case-sensitively and without trailing blanks (which Redshift and ``CHAR`` ignore).
+    """
+    if text is None:
+        return None
+    if text == "NULL":
+        return ("null", None)
+    if text in ("TRUE", "FALSE"):
+        return ("bool", text)
+    if text.startswith("x'"):
+        return ("hex", text[2:-1].lstrip("0"))
+    if text.startswith("b'"):
+        return ("bytes", text)
+    if text.startswith("'"):
+        return ("str", text[1:-1].rstrip(" "))
+    typed = _TYPED.fullmatch(text)
+    if typed is not None:
+        inner, tname = typed.group(1), typed.group(2)
+        if tname in _INT_TYPES:
+            digits = inner[1:-1] if inner.startswith("'") else inner
+            return ("num", int(digits)) if re.fullmatch(r"-?\d+", digits) else None
+        if tname == "DATE" and _ISO_DATE.fullmatch(inner):
+            return ("date", inner)
+        if tname in ("TIMESTAMP", "DATETIME", "TIMESTAMPNTZ") and _ISO_TIMESTAMP.fullmatch(inner):
+            return ("timestamp", inner[1:-1] + (" 00:00:00" if len(inner) == 12 else ""))
+        return None
+    try:
+        return ("num", int(text)) if re.fullmatch(r"-?\d+", text) else ("num", float(text))
+    except ValueError:
+        return None
+
+
+def _all_differ(texts: Iterable[str | None]) -> bool:
+    """Are the constants pairwise provably different?  (See :func:`_const_key`.)"""
+    keys = [_const_key(t) for t in texts]
+    if any(k is None for k in keys):
+        return False
+    kinds = {k[0] for k in keys if k is not None and k[0] != "null"}
+    return len(kinds) <= 1 and len(set(keys)) == len(keys)
 
 
 def _func_name(e: exp.Expr) -> str:
@@ -1030,7 +1114,7 @@ class Analyzer:
                 # a value the database would have supplied, written bare: constant, value unknown
                 return _EInfo(f"({e.name.lower()})", frozenset())
             return self._column(scope, e)
-        lit = _literal(e) if isinstance(e, (exp.Literal, exp.Boolean, exp.Null, exp.Neg)) else None
+        lit = _literal(e) if isinstance(e, _LITERAL_NODES) else None
         if lit is not None:
             return _EInfo(f"({lit})" if need_term else None, const=lit, null_free=lit != "NULL")
         if isinstance(e, (exp.Subquery, exp.Exists, exp.Select, exp.SetOperation)) or (
@@ -1066,7 +1150,7 @@ class Analyzer:
                 inj=("lax" if is_try else inner.inj) if ok else None,
                 strict_null=inner.strict_null,
                 null_free=inner.null_free and not is_try,
-                const=inner.const,
+                const=_cast_literal(e, inner.const) if inner.const is not None else None,
                 det=inner.det,
                 window=inner.window,
                 assumptions=inner.assumptions | (frozenset(["assume:cast"]) if ok else frozenset()),
@@ -2813,12 +2897,28 @@ def _values_rel(node: exp.Values, names: Sequence[str] = ()) -> RelType:
     basis = frozenset(["VALUES"])
     if len(rows) <= 1:
         keys.append(Key(frozenset(), True, basis))
+    column: dict[str, list[tuple[str, Any] | None]] = {}
     for i, c in enumerate(cols):
         lits = [_literal(r[i]) if i < len(r) else None for r in rows]
-        if all(v is not None and v != "NULL" for v in lits):
+        if all(v is not None and v != "NULL" and not v.startswith("TRY_CAST(") for v in lits):
             nn.add(c)
-            if len(set(lits)) == len(lits) and len(rows) > 1:
-                keys.append(Key(frozenset([c]), True, basis))
+        ks = [_const_key(v) for v in lits]
+        # usable in a key: every value is a constant of one kind (NULL counts as a value of any kind)
+        if all(k is not None for k in ks) and len({k[0] for k in ks if k is not None and k[0] != "null"}) <= 1:
+            column[c] = ks
+    if len(rows) > 1:
+        single = [c for c, ks in column.items() if len(set(ks)) == len(rows)]
+        keys += [Key(frozenset([c]), True, basis) for c in single]
+        rest = [c for c in column if c not in single]
+        if not single and len(rest) > 1:
+            # no column tells the rows apart: pairs of columns, then all of them together
+            def distinct(cs: Sequence[str]) -> bool:
+                return len(set(zip(*[column[c] for c in cs], strict=True))) == len(rows)
+
+            pairs = [(a, b) for i, a in enumerate(rest[:8]) for b in rest[i + 1 : 8] if distinct((a, b))]
+            keys += [Key(frozenset(pair), True, basis) for pair in pairs]
+            if not pairs and len(rest) > 2 and distinct(rest):
+                keys.append(Key(frozenset(rest), True, basis))
     return RelType(tuple(cols), False, Props(tuple(_prune(keys)), (), frozenset(nn)))
 
 
@@ -2873,7 +2973,7 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
     else:
         discs = [
             c for c in cols
-            if all(c in p.consts and c in p.notnull for p in ps) and len({p.consts[c] for p in ps}) == len(ps)
+            if all(c in p.consts and c in p.notnull for p in ps) and _all_differ(p.consts[c] for p in ps)
         ]  # fmt: skip
         if discs:
             d = discs[0]

@@ -65,13 +65,34 @@ audit a claim, and what the dbt layer uses to tell a proof from a restatement.
                 Γ ⊢ t : ⟨open, ∅, ∅, ∅, ∅, ∅⟩            grain unknown
 
     T-VALUES    Γ ⊢ SELECT <exprs> (no FROM) : single row
-                Γ ⊢ VALUES (…),(…)           : keys only where the literal rows differ
+                Γ ⊢ VALUES (…),(…)           : keys only where the literal rows differ: each column
+                                               whose constants are pairwise different; if there is
+                                               none, each such pair of columns; else all of them
 
     T-CTE       a CTE or subquery in FROM has the type of its query; a recursive CTE is unknown
 
     T-CONVENTION  t ∉ catalog (or t is a dbt source)     a convention pack has a rule matching t's name
                   ──────────────────────────────────────────────────────────────────────────────────
                   Γ ⊢ t : ⟨open, K, F, N, ∅, ∅⟩     K, F, N as the rule states, basis `convention:<pack>`
+
+**Constants.** A literal is a number, a string, `TRUE`/`FALSE`, `NULL`, a hex or byte string
+(`0xAB`, `X'ab'`, `b'…'`), or a cast of one (`DATE '2024-01-01'`, `UINT256 '0'`, `'a'::varchar`).
+T-VALUES and T-UNIONALL need two constants to be *different values*, and a different spelling
+does not show that: `1` and `1.0`, `0xAB` and `0xab`, `CAST('1' AS INT)` and `CAST('01' AS INT)`,
+`DATE '2024-1-1'` and `DATE '2024-01-01'` are equal. Two constants are provably different when
+they are of one kind and
+
+| kind | differ when |
+|---|---|
+| strings (also cast to an unbounded string type) | the text differs, compared case-sensitively and without trailing blanks |
+| numbers, and integer-typed casts of digits | the numeric values differ (integers exactly, others as doubles) |
+| hex strings | the digits differ, ignoring case and leading zeros |
+| `DATE 'YYYY-MM-DD'`, `TIMESTAMP 'YYYY-MM-DD[ HH:MM:SS]'` in exactly that form | the text differs |
+| booleans | one is `TRUE`, the other `FALSE` |
+
+`NULL` differs from every other constant (a strict key counts NULL as a value). Constants of
+different kinds (`1` and `'1'`), any other cast, and `TRY_CAST` (it may be NULL) are never
+provably different. String comparison assumes the usual case-sensitive collation.
 
 The catalog is filled from `CREATE TABLE` constraints in the same script, from a catalog
 file, or from dbt (section 8). T-CONVENTION is an **assumption**: the pack says what the data
@@ -245,7 +266,7 @@ spine column is in `G`.
 
     T-UNION      a UNION b      ⊢ strict key (all columns)
     T-UNIONALL   a UNION ALL b  ⊢ no key, unless the branches are disjoint by construction:
-                 a column d that is a different non-NULL constant in each branch. Then for each
+                 a column d that is a provably different non-NULL constant in each branch. Then for each
                  key k that holds in every branch, (k, d) is a key.
     T-INTERSECT  keys of the left side and of the right side
     T-EXCEPT     keys of the left side
