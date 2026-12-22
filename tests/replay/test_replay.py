@@ -8,19 +8,29 @@ The whole benchmark takes about 30 s on four cores and several minutes on a two-
 and CI runs the fast tests on three Pythons. So under CI only Python 3.12 runs it whole; the
 others run the *quick* subset: the default configuration, without the five cases that type a
 large upstream project. ``GRAINLINT_REPLAY=full`` or ``quick`` overrides the choice.
+
+The Spellbook and Cal-ITP cases need SQL that ``python -m tests.replay.upstream`` downloads. Without
+it they are left out, except under CI or with ``GRAINLINT_REPLAY`` set, where that is a failure.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
+from typing import TYPE_CHECKING
 
 import pytest
 
-from . import bench
+from . import bench, upstream
+from .fixture import read_raw
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 CASES = bench.load_cases()
+RUNNABLE = [c for c in CASES if bench.available(c)]
 FULL = os.environ.get("GRAINLINT_REPLAY") == "full" or (
     os.environ.get("GRAINLINT_REPLAY") != "quick" and (not os.environ.get("CI") or sys.version_info[:2] == (3, 12))
 )
@@ -29,10 +39,11 @@ FULL = os.environ.get("GRAINLINT_REPLAY") == "full" or (
 @pytest.fixture(scope="module")
 def results() -> dict[str, dict[str, bench.Result]]:
     if FULL:
-        res = bench.run_all(CASES)
-        bench.LAST_SCORECARD.append(bench.scorecard(res))
+        res = bench.run_all(RUNNABLE)
+        note = f"{len(RUNNABLE)} of {len(CASES)} cases; for the others run {upstream.FETCH}\n\n"
+        bench.LAST_SCORECARD.append((note if len(RUNNABLE) < len(CASES) else "") + bench.scorecard(res))
     else:
-        quick = [c for c in CASES if c.id not in bench.HEAVY]
+        quick = [c for c in RUNNABLE if c.id not in bench.HEAVY]
         res = bench.run_all(quick, ["default"])
         bench.LAST_SCORECARD.append(
             f"quick subset: {len(quick)} of {len(CASES)} cases, default configuration only "
@@ -63,9 +74,50 @@ def test_cases_are_complete() -> None:
         assert c.locators or c.out_of_scope, c.id
 
 
+def test_upstream_sql_is_downloaded() -> None:
+    missing = len(CASES) - len(RUNNABLE)
+    if missing and not (os.environ.get("CI") or os.environ.get("GRAINLINT_REPLAY")):
+        pytest.skip(f"{missing} of {len(CASES)} replay cases left out: run {upstream.FETCH}")
+    assert not missing, f"run {upstream.FETCH}"
+
+
+def test_no_restricted_sql_in_fixtures() -> None:
+    """Spellbook (BUSL, GPL) and Cal-ITP (AGPL) code must not come back into this MIT repository."""
+    restricted = [c for c in CASES if c.source in upstream.REPOS]
+    assert len(restricted) == 48
+    for c in restricted:
+        for phase in ("pre", "post"):
+            data = read_raw(os.path.join(c.dir, f"{phase}.json.gz"))
+            assert data["upstream"]["repo"] == upstream.REPOS[c.source]
+            models = [n for n in data["nodes"].values() if n["resource_type"] != "test"]
+            own = {n["package_name"] for n in models}
+            code = [n.get("raw_code") for n in models] + [n.get("compiled_code") for n in models]
+            code += [m["macro_sql"] for m in data["macros"].values() if m["package_name"] in own]
+            assert not [x for x in code if isinstance(x, str)], (c.id, phase)
+
+
+def test_upstream_code_is_filled_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upstream, "CACHE", str(tmp_path / "cache"))
+    text = b"-- head\nselect 1 as \xc3\xa9\n"
+    blob = hashlib.sha1(b"blob %d\0" % len(text) + text, usedforsecurity=False).hexdigest()
+    ref = {"path": "models/m.sql", "blob": blob, "span": [8, 21]}
+
+    def data() -> dict[str, dict[str, dict[str, object]]]:
+        return {"nodes": {"m": {"raw_code": dict(ref)}}, "macros": {"d": {"macro_sql": "{% macro d() %}"}}}
+
+    with pytest.raises(upstream.MissingUpstream, match=r"models/m\.sql"):
+        upstream.resolve(data())
+    upstream.store({blob: text})
+    out = upstream.resolve(data())
+    assert out["nodes"]["m"]["raw_code"] == "select 1 as é"
+    assert out["macros"]["d"]["macro_sql"] == "{% macro d() %}"
+    with pytest.raises(ValueError, match="hashes to"):
+        upstream.store({blob: b"something else"})
+
+
 def test_fixtures_stay_small() -> None:
     total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(bench.FIXTURES) for f in fs)
-    assert total < 8_000_000, total
+    assert total < 4_000_000, total
 
 
 def test_caught_bugs_stay_caught(results: dict[str, dict[str, bench.Result]], expected: dict[str, object]) -> None:

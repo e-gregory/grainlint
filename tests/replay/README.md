@@ -2,27 +2,32 @@
 
 73 merged pull requests from public data projects whose stated purpose was to fix duplicate
 rows, a fan-out join, double counting or a merge key that matched several rows. Each one is
-replayed offline on the code just before the fix and just after it, and grainlint is scored on
+replayed on the code just before the fix and just after it, and grainlint is scored on
 whether it points at the bug before and stops pointing at it after.
 
 ```
+python -m tests.replay.upstream        # once: download the Spellbook and Cal-ITP SQL (a few seconds, 21 MB)
 python -m tests.replay                 # scorecard (about 30 s on 4 cores)
 python -m tests.replay sb_9194 --show  # one case, every finding before and after
 python -m tests.replay --update        # record the current verdicts in expected.json
 pytest tests/replay                    # the regression test; prints the scorecard at the end
 ```
 
+Without the download the 25 Fivetran and bigquery-etl cases run and the other 48 are left out; CI
+always runs with it. After it, everything runs offline.
+
 ## What is here
 
 | file | |
 |---|---|
 | `cases.yaml` | every case: source, pull request, the bug in one line, which models to analyse, and *locators*: where a finding about the bug has to be |
-| `fixtures/<case>/` | the pre-fix and post-fix versions: `pre.json.gz`, `post.json.gz` (pruned dbt manifests) or `pre/*.sql`, `post/*.sql` |
+| `fixtures/<case>/` | the pre-fix and post-fix versions: `pre.json.gz`, `post.json.gz` (pruned dbt manifests) or `pre/*.sql`, `post/*.sql`. In the Spellbook and Cal-ITP manifests, references to upstream files stand in place of the SQL |
 | `expected.json` | the verdicts grainlint reaches today, per case and configuration, and the number of post-fix alarms |
 | `bench.py` | findings, scoring, scorecard, the command line |
 | `fixture.py` | how a fixture is cut from a full manifest, and the check that it gives the same analysis |
+| `upstream.py` | downloads the Spellbook and Cal-ITP SQL into `.upstream/` and fills it in |
 | `fivetran_utils.sql` | stand-ins for the unlicensed fivetran_utils macros (see Licences) |
-| `LICENSES/` | the licence texts of the sources |
+| `LICENSES/` | the licence texts of the code included here |
 
 ## Scoring
 
@@ -78,23 +83,16 @@ A fixture keeps the selected models and their ancestors (SQL, config, dependenci
 uniqueness and not-null tests on them, the sources they read and the macros their Jinja can
 reach; descriptions, docs and other tests are dropped, and literal `VALUES` lists longer than
 100 kB (static token lists) are cut to their first rows. `python -m tests.replay.fixture
-<packs-dir>` rebuilds the fixtures from full pruned manifests and fails unless grainlint's analysis
+<packs-dir> --clones <dir>` (full clones of `spellbook` and `data-infra` in `<dir>`) rebuilds the fixtures from full pruned manifests and fails unless grainlint's analysis
 of each fixture equals its analysis of the original, up to line numbers and whitespace.
 
 ## Licences
 
-The fixtures contain code from the projects above, redistributed under their licences. Each
-`.json.gz` fixture names its licence in its `notice` field.
+grainlint is MIT-licensed, and this repository only carries third-party code whose licence lets it
+be passed on next to MIT code without conditions on the rest.
 
-* **Spellbook**: Business Source License 1.1, licensor Dune Analytics AS. It grants the right to
-  copy, modify, redistribute and make non-production use; this test data is used only for
-  that. Commits up to the 2025-04-09 licence update (cases sb_6557, sb_6631, sb_7083, sb_7143,
-  sb_7783, sb_7894) are "Spellbook 2.2.0", whose change date (31 May 2025) has passed, so they are
-  now under GPL-3.0-or-later. Later commits are "Spellbook 3.0.0", change date 3 March 2027.
-  Texts: `LICENSES/spellbook-BUSL-1.1-v2.2.0.txt`, `LICENSES/spellbook-BUSL-1.1-v3.0.0.txt`,
-  `LICENSES/GPL-3.0.txt`.
-* **Cal-ITP data-infra**: GNU AGPL-3.0 (`LICENSES/cal-itp-data-infra-AGPL-3.0.txt`). The Cal-ITP
-  fixtures stay under the AGPL; they are test inputs, not part of the grainlint package.
+**Included**, under their own licences:
+
 * **Fivetran packages**: Apache-2.0 (`LICENSES/Apache-2.0.txt`), as are the dbt-core, dbt-adapters,
   dbt-bigquery, dbt-trino, dbt-utils, dbt-date, dbt-expectations and spark-utils macros the
   fixtures carry. **fivetran/dbt_fivetran_utils has no licence**, so none of its code is
@@ -102,6 +100,19 @@ The fixtures contain code from the projects above, redistributed under their lic
   fixture check proves grainlint's analysis is unchanged by the swap.
 * **bigquery-etl**: MPL-2.0 (`LICENSES/mozilla-bigquery-etl-MPL-2.0.txt`); the SQL files are
   unmodified copies and stay under the MPL.
-* **Stellar**: no licence, nothing included.
+
+**Not included**, downloaded from the public repositories by `python -m tests.replay.upstream`:
+
+* **[Spellbook](https://github.com/duneanalytics/spellbook)**: Business Source License 1.1, licensor Dune Analytics
+  AS, which allows only non-production use. Versions up to the 2025-04-09 licence update (cases sb_6557,
+  sb_6631, sb_7083, sb_7143, sb_7783, sb_7894) have passed their change date and are now
+  GPL-3.0-or-later; later ones change on 3 March 2027.
+* **[Cal-ITP data-infra](https://github.com/cal-itp/data-infra)**: GNU AGPL-3.0.
+
+What you download stays under those licences; `.upstream/` is ignored by git, do not commit it. The
+fixtures of these 48 cases describe the projects without their models or macros: names of models, sources
+and columns, keys, tests (with a handful of one-line `where` filters), project variables, dependencies,
+and for each piece of SQL the path, git blob hash and character range it has upstream.
+`test_no_restricted_sql_in_fixtures` keeps it that way.
 
 None of this test data is shipped in the grainlint package (`tests/` is not part of the wheel).
