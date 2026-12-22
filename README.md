@@ -41,7 +41,8 @@ revenue.sql:10:23: GL05 SUM(o.amount) double counts: rows of o are repeated by t
 revenue.sql:12:1:  GL02 fan-out join: i is not unique on (i.order_id) (its grain is (i.order_id, i.sku)); each left row can match several i rows
 ```
 
-The same analysis runs in a browser [playground](#playground), which marks up the SQL as you type:
+The same analysis runs in a browser [playground](#playground) that you can serve locally. It marks up
+the SQL as you type. Here it is on another query:
 
 ![The playground's Query tab. A query joining orders to order_items and payments has both joins labelled as fan-outs and both sums labelled "double counts"; the panel on the right explains each finding.](docs/images/playground-double-count.png)
 
@@ -256,7 +257,7 @@ the file `grainlint_catalog` expects, which is faster to load than a large manif
 `playground/` is a static site: a Monaco editor with the analyzer running in the browser
 under Pyodide, and a lineage view of a dbt DAG.
 
-* **Query** tab: type SQL and the grain appears above each SELECT as you type; fan-out and
+* **Query** tab: type SQL and the grain appears next to each SELECT and CTE as you type; fan-out and
   unknown joins are underlined, with the explanation on hover. A dbt project can be chosen
   as the catalog, so real table names resolve to real grains.
 * **Lineage** tab: every model of a project with its grain, edges labelled by join
@@ -265,7 +266,8 @@ under Pyodide, and a lineage view of a dbt DAG.
 
 Aggregating items and payments to one row per order before joining them avoids the double
 counting in the screenshot at the top of this page. Both joins are one-to-one, and the grain
-of every CTE is labelled:
+of every CTE is labelled. This version returns one row per order, which can then be summed per
+customer safely:
 
 ![The Query tab with the fixed query: both CTEs have grain (order_id), both joins are labelled one-to-one, and there are no warnings.](docs/images/playground-fixed.png)
 

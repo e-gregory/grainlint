@@ -179,6 +179,16 @@ export function initLineage({ loadJSON, openInEditor, saved }) {
     return { nodes: [...picked.keys()], edges, dropped };
   }
 
+  /** A point on the drawn curve, halfway along its middle segment. Dagre's own points are control points, off the curve. */
+  function curveMiddle(p) {
+    const half = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    if (p.length === 2) return half(p[0], p[1]);
+    const i = Math.min(Math.floor(p.length / 2), p.length - 2);
+    const from = i === 1 ? p[0] : half(p[i - 1], p[i]);
+    const to = i === p.length - 2 ? p[i + 1] : half(p[i], p[i + 1]);
+    return half(half(from, p[i]), half(p[i], to));
+  }
+
   function clip(text, max) {
     return text.length > max ? text.slice(0, Math.max(1, max - 1)) + "…" : text;
   }
@@ -230,8 +240,8 @@ export function initLineage({ loadJSON, openInEditor, saved }) {
       edgeLayer.append(s("path", { d, class: `edge-path c-${cls}`, "marker-end": `url(#arrow-${arrow})`, "data-edge": `${g.nodes[ed.e[0]].name}>${g.nodes[ed.e[1]].name}`, "data-class": ed.e[2] },
         s("title", { text: title })));
       if (label) {
-        const mid = p[Math.floor(p.length / 2)];
-        labelLayer.append(s("text", { x: mid.x, y: mid.y - 5, "text-anchor": "middle", class: `edge-label c-${cls}`, text: label }));
+        const mid = curveMiddle(p);
+        labelLayer.append(s("text", { x: mid.x, y: mid.y + 3, "text-anchor": "middle", class: `edge-label c-${cls}`, text: label }));
       }
     }
     root.append(edgeLayer, labelLayer);
