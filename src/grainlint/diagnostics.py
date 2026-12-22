@@ -65,6 +65,8 @@ class Diagnostic:
     scope: str = ""
     #: a fan-out join judged against a declared grain: ``matches`` (intended) or ``breaks``
     intent: Intent | None = None
+    #: offset where the construct the finding is about ends (a JOIN clause with its ON condition)
+    span_end: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -168,7 +170,7 @@ def nullable_key(
 def join_diagnostic(j: JoinInfo) -> Diagnostic:
     code = _JOIN_CODE.get(j.cardinality, "GL03")
     sev: Severity = "warning" if code in ("GL02", "GL03") and j.severity == "warning" else "info"
-    return Diagnostic(code, sev, j.message, j.line, j.col, j.start, j.end, "join", j.scope, j.intent)
+    return Diagnostic(code, sev, j.message, j.line, j.col, j.start, j.end, "join", j.scope, j.intent, j.clause_end)
 
 
 def annotate(sql: str, a: Analysis, *, verbose: bool = False) -> str:
