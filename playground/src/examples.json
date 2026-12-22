@@ -23,6 +23,14 @@
       "expect": {"grain": "(order_id)", "cardinalities": ["one_to_one", "one_to_one"], "codes": ["GL04", "GL04"]}
     },
     {
+      "id": "declared-grain",
+      "title": "A fan-out that is the point: declared grain",
+      "about": "Order lines are meant to be one row per order and line, and that is declared. The join from orders to their items fans out to exactly that grain, so it is intended. Change the declared grain to order_id and the same join breaks it.",
+      "grain": "order_id, line_no",
+      "sql": "select\n    o.order_id,\n    i.line_no,\n    o.customer_id,\n    i.product_id,\n    i.qty * i.price as line_amount\nfrom orders o\njoin order_items i on i.order_id = o.order_id\n",
+      "expect": {"grain": "(line_no, order_id)", "cardinalities": ["one_to_many"], "codes": ["GL02"], "severities": ["info"]}
+    },
+    {
       "id": "row-number",
       "title": "Latest row per user with ROW_NUMBER",
       "about": "Filtering a ROW_NUMBER to 1 leaves one row per partition key. QUALIFY works the same way.",

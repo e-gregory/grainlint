@@ -296,6 +296,45 @@ An aggregate that reads the repeated side keeps the warning even when each row p
 appears once per group: summed into two groups, it is counted twice all the same. A date-spine join grouped by the spine's date is not flagged, because the
 spine column is in `G`.
 
+### Fan-outs and the declared grain
+
+A fan-out join is a fact about the join. Whether it is a *problem* depends on what the result
+is meant to be, which the SQL does not say. When a grain `D` is declared for the result (dbt:
+`unique_key`, `meta.grain`, a constraint, a uniqueness test on the model; plain SQL: `--grain`),
+each fan-out join `j` in a SELECT `S` is judged (`src/grainlint/intent.py`):
+
+    I-MATCH    result ⊢ key(D)        S reaches the result        rows(S) ⊢ key(D ∩ cols(S))
+               ─────────────────────────────────────────────────────────────────────────────
+               j is intended: information
+
+    I-BREAK    result ⊬ key(D)    S reaches the result, S does not group or deduplicate    S ⊬ key(D)
+               K a key of a side that j repeats        D⁺ ⊇ K        K⁺ ⊇ D        joined(j) ⊬ key(D)
+               ─────────────────────────────────────────────────────────────────────────────
+               j breaks the declared grain: warning, saying so
+
+* **`S` reaches the result**: `S` is the final query, or a CTE or FROM-subquery read by a SELECT
+  that reaches the result and neither groups, aggregates, `DISTINCT`s, `QUALIFY`s nor `LIMIT`s
+  (branches of a `UNION ALL` count as their query; `UNION`, `EXCEPT`, `INTERSECT` do not pass rows
+  on). So the rows of `S` arrive unmerged; a WHERE or a further join on the way is fine.
+* **`rows(S)`** is the relation `S` returns when `S` does not group or deduplicate, and the
+  joined and filtered rows *before* the `GROUP BY` / `DISTINCT` / `QUALIFY` when it does: a
+  `GROUP BY D` proves `D` whatever was joined, and only one that merges nothing leaves the
+  joined rows as they are. A CTE need not have every column of `D` yet (a literal that tells
+  UNION ALL branches apart is added later); the columns it has must be a key.
+* I-BREAK needs both directions: `D⁺ ⊇ K` (the declared key identifies one row of the repeated
+  side) and `K⁺ ⊇ D` (every declared column follows from that row, so its copies agree on `D`),
+  and `D` must not be a key of the rows right after `j` (then some later join is the one).
+* With several declared keys, I-BREAK for any of them wins over I-MATCH for another: declarations
+  that disagree are a finding.
+* `result` is what the query proves; for an incremental dbt model, what both branches prove. The
+  model's own tests are not used: a declaration does not prove itself.
+
+Neither rule changes a key, a cardinality or a `GL05`. They change how one finding is reported,
+which is why they are outside the soundness argument: I-MATCH never hides a join that makes the
+declared key fail, because it requires the declared key to be proven. What it can hide is a
+double count *across* SELECTs (the intended rows are also summed in a side CTE), which `GL05`
+does not see with or without a declaration (section 11).
+
 ## 7. Set operations
 
     T-UNION      a UNION b      ⊢ strict key (all columns)
@@ -445,6 +484,9 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
 
 ## 11. Known limits
 
+* `GL05` looks at one SELECT. A fan-out in a CTE whose rows a *later* SELECT sums is reported only as
+  the fan-out (`GL02`); if that CTE also produces the declared grain of the result, the `GL02` is
+  information and nothing points at the sum.
 * Types of columns are not known, so facts that need them (a cast is lossless, a date column
   has no time part) are assumptions or are not derived.
 * Calendar semantics are not modelled: `day_of_month = 1` does not make a date dimension

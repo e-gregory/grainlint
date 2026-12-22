@@ -171,3 +171,19 @@ def test_annotate_matches_indentation_and_is_stable_when_reapplied_to_the_origin
     text = "\n".join(out)
     assert annotate(sql, run(sql)) == text
     assert run(text).rel.describe() == run(sql).rel.describe()
+
+
+# ------------------------------------------------------------------ severity
+def test_a_single_row_relation_attached_to_every_row_is_information():
+    # regression: this join used to be given the severity "jinfo", which the JSON output and the playground showed
+    a = run("select o.*, t.total from (select sum(amount) as total from orders) t join orders o on o.amount <= t.total")
+    [j] = a.joins
+    assert (j.cardinality, j.severity, j.fans_out) == ("one_to_many", "info", False)
+    assert j.to_dict()["severity"] == "info"
+
+
+@pytest.mark.parametrize("sql", [FANOUT, "select * from orders o cross join customers c", "select * from nowhere a join other b on a.x = b.x"])  # fmt: skip
+def test_every_severity_is_info_or_warning(sql):
+    a = run(sql)
+    assert {j.severity for j in a.joins} | {i.severity for i in a.issues} <= {"info", "warning"}
+    assert {d.severity for d in diagnostics(a, verbose=True)} <= {"info", "warning"}

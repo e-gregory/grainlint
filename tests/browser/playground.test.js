@@ -86,6 +86,38 @@ test("every example shows the grain it promises", async () => {
   await page.context().close();
 });
 
+test("a declared grain turns the fan-out that produces it into information, and one it breaks into a louder warning", async () => {
+  const page = await open();
+  await ready(page);
+  await page.selectOption("#example", "declared-grain");
+  await settled(page);
+  assert.equal(await page.inputValue("#declared-grain"), "order_id, line_no");
+  assert.equal(await grain(page), "(line_no, order_id)");
+  assert.deepEqual(await inlineTexts(page), ["grain: (line_no, order_id)", "intended fan-out (declared grain)"]);
+  let ms = await markers(page);
+  assert.deepEqual(ms.map((m) => [m.code, m.severity]), [["GL02", 2]]); // monaco.MarkerSeverity.Info
+  assert.match(ms[0].message, /intended: the result is one row per \(order_id, line_no\)/);
+  assert.equal(await page.locator("#findings .item.bad").count(), 0);
+  // the same join against a grain it cannot produce
+  await page.fill("#declared-grain", "order_id");
+  await page.waitForFunction(() => /breaks the declared grain/.test(JSON.stringify(window.grainlint.query.result().joins)));
+  await settled(page);
+  ms = await markers(page);
+  assert.deepEqual(ms.map((m) => [m.code, m.severity]), [["GL02", 4]]); // monaco.MarkerSeverity.Warning
+  assert.deepEqual((await inlineTexts(page)).slice(1), ["fan-out: breaks the declared grain"]);
+  // no declared grain: the plain fan-out warning; the other examples clear the field
+  await page.fill("#declared-grain", "");
+  await page.waitForFunction(() => !/declared grain/.test(JSON.stringify(window.grainlint.query.result().joins)));
+  await settled(page);
+  assert.deepEqual((await inlineTexts(page)).slice(1), ["fan-out: one-to-many"]);
+  await page.selectOption("#example", "declared-grain");
+  await settled(page);
+  await page.selectOption("#example", "double-count");
+  await settled(page);
+  assert.equal(await page.inputValue("#declared-grain"), "");
+  await page.context().close();
+});
+
 test("the grain follows the query while it is typed", async () => {
   const page = await open();
   await ready(page);
