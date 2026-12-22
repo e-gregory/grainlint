@@ -37,4 +37,5 @@ markers = [
   "dbt: needs dbt-core + dbt-duckdb installed",
   "browser: needs Playwright + a built playground",
   "corpus: runs against vendored real-world SQL",
+  "realdata: builds a public dbt project on real data and checks grainlint's claims on it (network, dbt-duckdb)",
 ]
