@@ -65,6 +65,15 @@ CASES = [
     ("select user_id, ts from (select *, rank() over (partition by user_id order by ts desc) = 1 as f from events) t where f",
      "unknown"),
     (f"select ts from (select ts, {RN} = 1 as is_latest from events) t where is_latest", "unknown"),
+    # SELECT * over a table with unknown columns: the partition columns the query names are among them
+    ("select * from (select *, row_number() over (partition by k1, k2 order by ts desc) as rn from mystery) t where rn = 1",
+     "(k1, k2)"),
+    ("select k1, k2, v from (select *, row_number() over (partition by k1, k2 order by ts desc) as rn from mystery) t where rn = 1",
+     "(k1, k2)"),
+    ("with d as (select m.*, row_number() over (partition by m.k1 order by m.ts) = 1 as is_first from mystery m) "
+     "select k1, v from d where is_first", "(k1)"),
+    ("select k2, v from (select *, row_number() over (partition by k1, k2 order by ts desc) as rn from mystery) t where rn = 1",
+     "unknown"),
     # window functions never change the grain on their own
     ("select order_id, sum(amount) over (partition by customer_id) s from orders", "(order_id)"),
     ("select order_id, lag(amount) over (partition by customer_id order by created_at) prev from orders", "(order_id)"),

@@ -174,6 +174,15 @@ class Catalog:
     def __init__(self) -> None:
         self._rels: dict[tuple[str, ...], RelType] = {}
         self._labels: dict[tuple[str, ...], str] = {}
+        #: convention packs (:class:`grainlint.conventions.Conventions`) for tables that are not registered
+        self.conventions: Any = None
+
+    def assumed(self, name: str | Sequence[str]) -> RelType:
+        """What the convention packs assume about an unregistered table (unknown without a matching rule)."""
+        if not self.conventions:
+            return RelType.unknown()
+        parts = self._parts(name)
+        return self.conventions.apply(RelType.unknown(), [".".join(parts[-2:])], source=True)
 
     @staticmethod
     def _parts(name: str | Sequence[str]) -> tuple[str, ...]:
@@ -208,6 +217,7 @@ class Catalog:
         c = Catalog()
         c._rels = dict(self._rels)
         c._labels = dict(self._labels)
+        c.conventions = self.conventions
         return c
 
     @classmethod

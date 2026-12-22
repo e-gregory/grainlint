@@ -69,8 +69,16 @@ audit a claim, and what the dbt layer uses to tell a proof from a restatement.
 
     T-CTE       a CTE or subquery in FROM has the type of its query; a recursive CTE is unknown
 
+    T-CONVENTION  t ∉ catalog (or t is a dbt source)     a convention pack has a rule matching t's name
+                  ──────────────────────────────────────────────────────────────────────────────────
+                  Γ ⊢ t : ⟨open, K, F, N, ∅, ∅⟩     K, F, N as the rule states, basis `convention:<pack>`
+
 The catalog is filled from `CREATE TABLE` constraints in the same script, from a catalog
-file, or from dbt (section 8).
+file, or from dbt (section 8). T-CONVENTION is an **assumption**: the pack says what the data
+looks like and nothing checks it. It applies only when a pack is named (`--conventions`), and
+never with `--strict`. A rule with `scope: any` states a dependency between columns by name
+(`block_date → block_month`) for every relation that has them, CTEs and subqueries included.
+`unique` gives lax keys, `keys` strict ones, `depends` lax dependencies, `derived` strict ones.
 
 ## 3. Filters: WHERE, HAVING, QUALIFY, JOIN … ON
 
@@ -129,6 +137,10 @@ For an expression `e` over columns `X`:
                 ─────────────────────────────────────────────────────────────
                 SELECT outputs FROM R  ⊢ key(X)
 
+    T-STAR      `*` over a relation whose column list is open stands for its known columns and for
+                every column of it the query names anywhere (`SELECT *, ROW_NUMBER() OVER (PARTITION
+                BY k …)` shows that `k` exists), so a key over such a column is not lost
+
 A key whose columns are not all selected, and cannot be exchanged for selected columns, is
 lost. Dependencies and NOT NULL facts are restricted to the selected columns.
 
@@ -170,7 +182,9 @@ join columns assumed non-NULL.
 | unknown | any | unknown-granularity join | GL03 |
 
 "no" means the side has a known grain and the join columns do not cover any of its keys.
-"unknown" means the side has no known key at all. A fan-out label is therefore a statement
+"unknown" means the side has no known key at all, or that all its keys are assumed by a
+convention pack and the join columns (with what they determine) touch none of them: the row
+identity of a raw table says nothing about a lookup on its other columns. A fan-out label is therefore a statement
 about the *known* grain: if a table has a second key nobody declared, the join is reported
 as a fan-out until that key is declared.
 

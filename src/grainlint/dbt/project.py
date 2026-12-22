@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
 from ..analyzer import Analysis, Analyzer, JoinInfo, Options
+from ..conventions import Conventions, load_conventions
 from ..diagnostics import nullable_key
 from ..props import ALL, Cond, Key, Props
 from ..relation import Catalog, RelType, format_key, format_keys, norm
@@ -45,7 +46,7 @@ class TestResult:
     @property
     def assumptions(self) -> list[str]:
         """What the proof takes on trust: expression assumptions and unverified upstream ``unique_key`` configs."""
-        return [b for b in self.basis if b.startswith("assume:") or b.startswith("config:")]
+        return [b for b in self.basis if b.startswith(("assume:", "config:", "convention:"))]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -133,6 +134,8 @@ class ProjectAnalysis:
     manifest: Manifest
     results: dict[str, ModelResult] = field(default_factory=dict)
     seconds: float = 0.0
+    #: names of the convention packs whose assumptions were used
+    conventions: list[str] = field(default_factory=list)
 
     # ----------------------------------------------------------------- views
     def models(self) -> list[ModelResult]:
@@ -213,6 +216,7 @@ class ProjectAnalysis:
     def to_dict(self, with_sql: bool = False) -> dict[str, Any]:
         return {
             "project": self.manifest.project_name, "adapter": self.manifest.adapter_type, "summary": self.summary(),
+            "conventions": list(self.conventions),
             "nodes": [r.to_dict(with_sql) for r in self.results.values()],
         }  # fmt: skip
 
@@ -225,13 +229,18 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                      select: Iterable[str] | None = None, trust_unique_key: bool = True,
                      trust_constraints: bool = False, env_vars: Mapping[str, str] | None = None,
                      progress: Callable[[int, int], None] | None = None,
-                     use_disabled_tests: bool = False, assume_relations_exist: bool = False) -> ProjectAnalysis:  # fmt: skip
+                     use_disabled_tests: bool = False, assume_relations_exist: bool = False,
+                     conventions: Iterable[Any] | Conventions | None = None) -> ProjectAnalysis:  # fmt: skip
     """Infer grain for every model of a dbt project.
 
     ``trust_unique_key``  treat an incremental model's ``unique_key`` as a key of the
                           stored table even when the batch query is not provably unique on it
     ``trust_constraints`` treat (usually unenforced) ``primary_key`` / ``unique`` model
                           constraints as facts rather than as claims to verify
+    ``conventions``       convention packs (built-in names, files or mappings) whose keys and
+                          dependencies are assumed for the sources they match; the project can
+                          also name them in ``vars: {grainlint: {conventions: [...]}}``.
+                          Ignored with ``Options.strict()``
     ``assume_relations_exist``  when rendering offline, answer ``adapter.get_relation`` with "the
                           relation exists" instead of reporting the model as ``needs-database``
     """
@@ -240,6 +249,16 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
     t0 = time.time()
     pa = ProjectAnalysis(manifest)
     ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints, assume_relations_exist)
+    if not isinstance(conventions, Conventions):
+        named = list(conventions or [])
+        declared = ctx._vars.get("grainlint")
+        if not named and isinstance(declared, Mapping):
+            named = list(declared.get("conventions") or [])
+        conventions = load_conventions(named)
+    if "convention" in ctx.options.assume:
+        ctx.conventions = conventions
+        ctx.catalog.conventions = conventions
+    pa.conventions = ctx.conventions.names
     wanted = set(select) if select else None
     order = manifest.order()
     for uid, n in manifest.nodes.items():
@@ -266,6 +285,7 @@ class _Context:
         self.trust_unique_key = trust_unique_key
         self.trust_constraints = trust_constraints
         self.assume_relations_exist = assume_relations_exist
+        self.conventions = Conventions()
         self.current: Node | None = None
         self._renderer: Renderer | None = None
         self._vars = {**manifest.vars, **dict(vars or {})}
@@ -361,9 +381,20 @@ class _Context:
     def source(self, node: Node) -> ModelResult:
         res = ModelResult(node, status="source")
         base = RelType(tuple(node.columns), True, Props())
+        if self.conventions:
+            base = self.conventions.apply(base, self._names(node), source=True)
         res.known = self._apply_facts(base, node, self._facts(node))
         self._register(node, res.known)
         return res
+
+    @staticmethod
+    def _names(node: Node) -> list[str]:
+        """The ``schema.table`` spellings a convention rule can match: as declared and as stored."""
+        out = []
+        if node.resource_type == "source":
+            out.append(f"{node.config.get('source_name')}.{node.config.get('table_name')}")
+        out.append(f"{node.schema}.{node.alias or node.name}")
+        return [n for n in out if "None" not in n]
 
     def _register(self, node: Node, rel: RelType) -> None:
         self.catalog.add(node.catalog_name, rel, label=node.unique_id)
@@ -554,6 +585,10 @@ class _Context:
             elif st is not None:
                 d.verdict = "proven"
                 narrower = next((k for k in batch.keys if k.cols and k.cols < cset), None)
+                if narrower is not None and any(b.startswith("convention:") for b in narrower.basis):
+                    # narrower only by convention (the day determines the month): keys carry such
+                    # columns on purpose, for partition pruning
+                    narrower = None
                 if narrower is not None:
                     d.verdict = "narrower"
                     d.detail = f"{format_key(narrower)} alone is already unique; the declared key is wider than the grain"

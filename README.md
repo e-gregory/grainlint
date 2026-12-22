@@ -68,7 +68,8 @@ Useful options for `sql`:
 | `--catalog grains.json` | known tables and their keys (JSON or YAML) |
 | `--manifest target/manifest.json` | take table grains from a dbt project |
 | `--format text\|json\|annotate` | `annotate` prints the SQL back with the grain as comments |
-| `--strict` | use no injectivity assumptions (see below) |
+| `--strict` | use no assumptions (see below) |
+| `--conventions dune` | assume the keys a naming convention gives undeclared tables (see below) |
 | `--fail-on fanout` | exit 1 on a kind of finding: `fanout`, `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
 | `-v` | also report grain-preserving joins |
 
@@ -109,6 +110,37 @@ key that needs one: a hash of a key does not collide (`assume:hash`), a cast kee
 distinct (`assume:cast`), `a || '-' || b` keeps pairs distinct (`assume:concat`), and
 `COALESCE(x, '<sentinel>')` does not collide with a real value (`assume:coalesce`). They are
 what makes `dbt_utils.generate_surrogate_key` traceable. `--strict` turns them off.
+
+**Convention packs.** A raw table has no test, so its grain is unknown and every join to it is
+a `GL03`. Often the platform fixes the key by convention. A pack states such rules once, and
+`--conventions <pack>` (or `vars: {grainlint: {conventions: [dune]}}` in `dbt_project.yml`)
+assumes them:
+
+```yaml
+# conventions.yml             grainlint dbt --conventions conventions.yml
+rules:
+  - match: "raw_*.*_events"   # glob on <schema or dbt source name>.<table>
+    unique: [[event_id]]      # unique where non-NULL, like a dbt unique test
+    keys: [[batch, line_no]]  # unique with NULL counted as a value
+    depends: {event_id: [occurred_at]}       # for rows whose event_id is not NULL
+  - match: "*"
+    scope: any                # every relation with these columns, CTEs included
+    derived: {order_date: [order_month]}     # computed from it: holds for NULL too
+```
+
+The built-in pack `dune` covers Dune's decoded tables: `<project>_<chain>.<Contract>_evt_<Event>`
+is one row per `(evt_tx_hash, evt_index)`, `…_call_<function>` per `(call_tx_hash,
+call_trace_address)`, `<chain>.logs` per `(tx_hash, index)`, `<chain>.traces` per `(tx_hash,
+trace_address)`, Solana `instruction_calls` and decoded calls per `(tx_id,
+outer_instruction_index, inner_instruction_index)`; the block columns of a row follow from its
+transaction, and `block_month` from `block_date` from `block_time`. With it a join to such a
+table on the transaction alone is a `GL02` fan-out instead of a `GL03`, and a join on its whole
+key is many-to-one. A join on columns the convention says nothing about (a pool address) stays
+`GL03`: the row identity of a raw table tells nothing about its other columns.
+
+These are assumptions about data grainlint cannot see, not proofs. A key or dependency taken
+from a pack carries `convention:<pack>` in its basis, a test proven with its help lists it
+among its assumptions, and `--strict` ignores every pack. No pack is used unless named.
 
 ## dbt
 

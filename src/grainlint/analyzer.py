@@ -42,9 +42,11 @@ class Options:
     ``cast``      casts other than to DATE/TIME/BOOLEAN keep values distinct
     ``concat``    ``a || '-' || b`` keeps (a, b) pairs distinct
     ``coalesce``  ``COALESCE(x, <literal>)`` never collides with a real value
+    ``convention``  the keys and dependencies of convention packs (:mod:`grainlint.conventions`)
+                    hold; without it the packs are ignored
     """
 
-    assume: frozenset = frozenset({"hash", "cast", "concat", "coalesce"})
+    assume: frozenset = frozenset({"hash", "cast", "concat", "coalesce", "convention"})
     #: give up on a statement after this many seconds (None: no limit)
     timeout: float | None = None
 
@@ -724,6 +726,12 @@ class Analyzer:
         scope.tables[src.alias] = src.tables
 
     def _source(self, node: exp.Expression, scope: _Scope) -> _Source:
+        src = self._source_inner(node, scope)
+        if self._local.conventions and self._assume("convention") and src.kind in ("table", "cte", "subquery", "unknown"):
+            src = _conventional(src, self._local.conventions)
+        return src
+
+    def _source_inner(self, node: exp.Expression, scope: _Scope) -> _Source:
         alias_node = node.args.get("alias")
         alias = norm(node.alias) if getattr(node, "alias", "") else ""
         col_names = [norm(c.name) for c in (alias_node.columns if isinstance(alias_node, exp.TableAlias) else [])]
@@ -767,6 +775,9 @@ class Analyzer:
                         self._unknown.add(label)
                         self._tables.add(label)
                         tables = frozenset([label])
+                        if self._assume("convention"):
+                            # a table nobody declared: a convention pack may know its key by its name
+                            rel = self._local.assumed(parts)
                 if node.args.get("pivots"):
                     rel = RelType.unknown()
                     self._issue("pivot", "PIVOT/UNPIVOT: grain not inferred", node)
@@ -813,7 +824,7 @@ class Analyzer:
             a = alias or fresh("values")
             return _mk_source(a, named(_values_rel(node, col_names)), "values", "values", frozenset())
         if isinstance(node, exp.Paren):
-            return self._source(node.this, scope)
+            return self._source_inner(node.this, scope)
         self._issue("unsupported", f"unsupported FROM item {type(node).__name__}", node)
         return _mk_source(alias or fresh("src"), RelType.unknown(), "unknown", "unknown", frozenset())
 
@@ -1737,6 +1748,13 @@ class Analyzer:
         lp_t = self._apply(scope.props, l_facts)
         ru = _side_unique(rp_t, r_eq)
         lu = _side_unique(lp_t, l_eq)
+        # a key known only by convention is the row identity of a raw table (transaction and log
+        # index).  A join on part of it (the transaction alone) repeats rows; a join on other
+        # columns (a pool address) is a lookup the convention says nothing about: unknown
+        if ru is False and _only_conventional(rp_t, r_eq):
+            ru = None
+        if lu is False and _only_conventional(lp_t, l_eq):
+            lu = None
         # what the uniqueness of each side rests on: a key that survives because the *other*
         # side is unique depends on those facts too
         rb = _side_basis(rp_t, r_eq) if ru is True else frozenset()
@@ -2091,6 +2109,14 @@ class Analyzer:
             seen.add(name)
             outs.append((name, term))
 
+        if any(s.open for s in scope.sources.values()):
+            # ``SELECT *, ROW_NUMBER() OVER (PARTITION BY k ...)`` over a table whose columns are not
+            # known: naming k shows that the table has it, so the star stands for it too.  Read the
+            # other expressions first, or a key over k would be lost for want of an output column
+            for e in sel.expressions:
+                inner = _unwrap(e)
+                if not isinstance(inner, exp.Star) and not (isinstance(inner, exp.Column) and isinstance(inner.this, exp.Star)):
+                    self._term(scope, e)
         for i, e in enumerate(sel.expressions):
             inner = _unwrap(e)
             star = inner if isinstance(inner, exp.Star) else None
@@ -2335,6 +2361,12 @@ def _mk_source(alias: str, rel: RelType, name: str, kind: str, tables: frozenset
     return _Source(alias, rel, dict.fromkeys(rel.all_columns()), name, kind, tables)
 
 
+def _conventional(src: _Source, conventions) -> _Source:
+    """``src`` with the dependencies a convention pack states for every relation (``scope: any``)."""
+    rel = conventions.apply(src.rel, [src.name], source=False)
+    return src if rel is src.rel else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables)
+
+
 def _prefixed(src: _Source) -> Props:
     cols = src.rel.all_columns()
     m = {c: f"{src.alias}.{c}" for c in cols}
@@ -2414,6 +2446,15 @@ def _side_unique(p: Props, eq: Sequence[tuple[str, bool]]) -> bool | None:
         if cl.has_all(k.cols) and (k.strict or all(c in cl.nn for c in k.cols)):
             return True
     return False
+
+
+def _only_conventional(p: Props, eq: Sequence[tuple[str, bool]]) -> bool:
+    """Every key of this side is assumed by a convention pack, and the join columns touch none of them."""
+    keys = [k for k in p.keys if ALL not in k.cols]
+    if not keys or not all(any(b.startswith("convention:") for b in k.basis) for k in keys):
+        return False
+    joined = p.closure([t for t, _ in eq], assume_nn=[t for t, null_safe in eq if not null_safe]).cols
+    return not any(k.cols & joined for k in keys)
 
 
 def _side_basis(p: Props, eq: Sequence[tuple[str, bool]]) -> frozenset:
