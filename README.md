@@ -244,8 +244,8 @@ models:
 By default this is only checked against the inferred grain. `--trust-documented-grain` also
 takes it as a fact for everything downstream, on models, sources and seeds. Text that names no
 columns (`grain: one row per order`) is ignored, but a single word in `primary_key` or
-`unique_key` is read as a column name. A note that a join in the model itself breaks is not
-trusted; the report lists such notes. Nothing verifies such a note, so a test that
+`unique_key` is read as a column name. A note is not trusted when a fan-out join in the
+model itself can repeat it (add a `unique` test if it does hold); the report lists such notes. Nothing verifies such a note, so a test that
 follows only from one is `declared`, never redundant.
 
 Each `unique` test gets a verdict:

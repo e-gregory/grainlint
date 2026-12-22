@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -269,7 +270,7 @@ def test_a_claim_the_models_own_join_breaks_is_not_trusted():
     off, on = analyze_manifest(m.data), trusted(m)
     assert [len(pa.double_counts()) for pa in (off, on)] == [1, 1]
     assert on.by_name("wide").grain == off.by_name("wide").grain
-    line = "wide: meta.grain (order_id) not used: a fan-out join in the model breaks it"
+    line = "wide: meta.grain (order_id) not used: a fan-out join in the model can repeat it"
     assert line in project_text(on)
     assert line in project_markdown(on)
     assert "not trusted" not in project_text(off)
@@ -296,3 +297,19 @@ def test_a_declared_verdict_keeps_what_else_is_known_about_the_test():
     (t,) = trusted(m).by_name("b").tests
     assert (t.verdict, t.narrower) == ("declared", ("x",))
     assert "warn-only" in t.note
+
+
+@pytest.mark.parametrize("how", ["test", "unique_key"])
+def test_a_note_that_repeats_a_known_key_is_not_reported(how):
+    m = orders_and_lines()
+    m.unique("o", "order_id")
+    kw: dict[str, Any] = (
+        {"materialized": "incremental", "config": {"unique_key": "order_id"}} if how == "unique_key" else {}
+    )
+    m.model("w", f"select o.order_id, l.line_id from {rel('o')} o join {rel('l')} l on o.order_id = l.order_id",
+            deps=["o", "l"], meta={"grain": ["order_id"]}, **kw)  # fmt: skip
+    if how == "test":
+        m.unique("w", "order_id")
+    off, on = analyze_manifest(m.data), trusted(m)
+    assert on.by_name("w").unused_grains == []
+    assert on.by_name("w").grain == off.by_name("w").grain

@@ -400,12 +400,14 @@ class _Context:
         return facts
 
     def _documented(self, node: Node, rel: RelType, res: ModelResult) -> list[TestFact]:
-        """The grains written in ``meta``, when they are trusted and name columns the relation can have."""
+        """The documented grains to take as facts: those that ``rel`` (tests applied) does not already have."""
         if not self.trust_documented_grain:
             return []
         out = []
         known = {*rel.columns, *node.columns} if rel.open else set(rel.columns)
         for f in documented_keys(node):
+            if rel.key_status(f.columns) is not None:
+                continue
             missing = [c for c in f.columns if c not in known]
             # a bare word may be prose (`grain: customer`): it needs a column of that name
             prose = f.name == "meta.grain" and isinstance(node.meta["grain"], str)
@@ -419,7 +421,7 @@ class _Context:
                 and res.analysis is not None
                 and breaks_grain(res.analysis, Declared(f.columns), res.inferred)
             ):
-                why = "a fan-out join in the model breaks it"
+                why = "a fan-out join in the model can repeat it; a unique test makes it a fact"
             else:
                 out.append(f)
                 continue
@@ -459,7 +461,8 @@ class _Context:
         base = RelType(tuple(node.columns), True, Props())
         if self.conventions:
             base = self.conventions.apply(base, self._names(node), source=True)
-        res.known = self._apply_facts(base, node, self._facts(node) + self._documented(node, base, res))
+        tested = self._apply_facts(base, node, self._facts(node))
+        res.known = self._apply_facts(tested, node, self._documented(node, tested, res))
         self._register(node, res.known)
         self.tested.add(node.catalog_name, res.known, label=node.unique_id)
         return res
@@ -491,8 +494,8 @@ class _Context:
         res.inferred = base
         stored = self._stored(node, res, base)
         facts = self._facts(node)
-        # documented grains go last, so that a key a test also asserts rests on the test
-        res.known = self._apply_facts(stored, node, facts + self._documented(node, stored, res))
+        tested = self._apply_facts(stored, node, facts)
+        res.known = self._apply_facts(tested, node, self._documented(node, tested, res))
         if node.resource_type in ("model", "snapshot"):
             self._judge_tests(node, res, stored, facts)
             if res.analysis is not None and res.status == "ok":
@@ -848,8 +851,9 @@ def _judge_without_documentation(pa: ProjectAnalysis, base: ProjectAnalysis) -> 
     """Take the verdicts of ``pa`` (documented grains trusted) from ``base`` (not trusted) wherever that matters.
 
     Nothing checks a documented grain, so trusting one may not make a test look redundant, nor say that another
-    declared key is wrong (joins are different: what a documented grain says about them is reported). Comparing two analyses decides this without relying on the basis of a key,
-    which names the facts a proof cites but not every fact it used.
+    declared key is wrong (joins are different: what a documented grain says about them is reported). Comparing
+    two analyses decides this without relying on the basis of a key, which names the facts a proof cites but not
+    every fact it used.
     """
     for uid, r in pa.results.items():
         b = base.results[uid]
