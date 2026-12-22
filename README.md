@@ -330,7 +330,7 @@ in `pyproject.toml`. A `# noqa` or `# type: ignore` names its code and says why.
 
 * Column types are not known, so some proofs rest on the named assumptions.
 * Calendar logic is not modelled (`day_of_month = 1` on a date dimension).
-* Right-nested joins, recursive CTEs, `PIVOT` and table functions are reported as unknown.
+* Right-nested joins, recursive CTEs, `PIVOT` and table functions (other than sequence generators) are reported as unknown.
 * An unqualified column over several tables with unknown columns cannot be attributed, and no
   fact is derived from it. Qualifying columns, or providing a catalog, removes these.
 
