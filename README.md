@@ -102,6 +102,10 @@ The bracket after a key is its *basis*: the facts the proof used, such as `[ROW_
 | GL07 | something the analysis could not see |
 | GL08 | a declared merge key (`unique_key`) may be NULL, so a MERGE re-inserts those rows |
 
+A fan-out whose repeated rows the same SELECT groups away, with no `SUM`, `AVG` or `COUNT(x)`
+reading them, is *absorbed*: shown as information, not as a warning. `GL05` covers `SUM`,
+`AVG`, `COUNT(x)` and `COUNTIF`; `COUNT(*)` and anything `DISTINCT` are left alone.
+
 A fan-out is judged against the keys grainlint knows. If a table has a second key that no
 test or constraint declares, a join on it is reported as a fan-out until it is declared.
 
@@ -191,6 +195,12 @@ Each `unique` test gets a verdict:
 | `declared` | restates an incremental `unique_key` the query does not prove. Keep it |
 | `unproven` | the test is doing real work. Keep it |
 | `conditional` | has a `where` filter; not evaluated |
+
+"Proven" follows the DAG: the proof may rest on the grain inferred from the SQL of an upstream
+table, which holds as long as every row in that table was written by that SQL. A manual insert
+or a backfill breaks it, and the downstream test is then the only check left. With
+`--conservative-tests` a test counts as redundant only when its proof needs no such table: the
+model's own SQL, upstream views, and upstream tests that still run.
 
 A proven test can also be flagged *wider than needed* when a subset of its columns is already
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred

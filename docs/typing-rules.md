@@ -223,10 +223,19 @@ as a fan-out until that key is declared.
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
 
 **Double counting (GL05).** Let `a` be a joined relation with key `K`, and `G` the grouping
-columns. `SUM(a.x)` or `AVG(a.x)` counts a row of `a` at most once per group iff `K ∪ G` is a
-key of the joined, filtered relation. If it is not, and a join repeated the rows of `a`, the
-aggregate is flagged. `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by repetition and
-are never flagged. A date-spine join grouped by the spine's date is not flagged, because the
+columns. `SUM(a.x)`, `AVG(a.x)`, `COUNT(a.x)` or `COUNTIF(<condition on a>)` counts a row of
+`a` at most once per group iff `K ∪ G` is a key of the joined, filtered relation. If it is
+not, and a join repeated the rows of `a`, the aggregate is flagged. `COUNT(*)` counts the
+joined rows, which is what it says; `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by
+repetition. None of these is flagged.
+
+**Absorbed fan-outs.** A fan-out join in a SELECT with GROUP BY, where no `SUM`, `AVG`,
+`COUNT(x)` or `COUNTIF` reads a side whose rows the join repeats, is the usual way to roll a
+many side up (`orders JOIN items GROUP BY order_id` with `SUM(items.qty)`). It is still
+labelled a fan-out, but reported as information (`absorbed`), and does not count as a
+fan-out for `--fail-on fanout` or for a declared key's "the query contains a fan-out join".
+An aggregate that reads the repeated side keeps the warning even when each row provably
+appears once per group: summed into two groups, it is counted twice all the same. A date-spine join grouped by the spine's date is not flagged, because the
 spine column is in `G`.
 
 ## 7. Set operations
@@ -309,6 +318,14 @@ taken as facts for *downstream* models; for the model itself each test gets a ve
 | `declared` | restates an incremental `unique_key` the batch query does not prove. It is the only check of that key: keep it |
 | `unproven` | the analysis cannot derive it. The test is doing real work |
 | `conditional` | the test has a `where` filter and was not evaluated |
+
+**Conservative mode** (`--conservative-tests`). The induction over the DAG treats the grain
+inferred for an upstream model as a fact. For a view or an ephemeral model that is exact: it
+is its SQL. For a table, an incremental model or a snapshot it assumes that every stored row
+was written by that SQL. In conservative mode each model is typed a second time against a
+catalog in which stored relations carry only the facts their own tests assert (no inferred
+key, and no `unique_key`). A `proven` test is `independent` when that second typing proves it
+too, and only independent tests are listed as redundant.
 
 A proven test may also be marked **wider than needed**: a strict subset of its columns is
 already a key, so the test would keep passing after the real key had broken.
