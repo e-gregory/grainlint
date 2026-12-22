@@ -132,3 +132,117 @@ def test_cli_flag(tmp_path, capsys):
     assert "report: unknown" in capsys.readouterr().out
     main([*args, "--trust-documented-grain"])
     assert "report: (order_id)?  [inferred]" in capsys.readouterr().out
+
+
+def last_test(m: Mini, model: str):
+    """The verdict of ``model``'s test with and without the flag; the flag may never make one redundant."""
+    off, on = analyze_manifest(m.data), trusted(m)
+    names = [{(r.name, t.test.unique_id) for r, t in pa.redundant_tests()} for pa in (off, on)]
+    assert names[1] <= names[0]
+    return [pa.by_name(model).tests[-1].verdict for pa in (off, on)]
+
+
+def rel(name: str) -> str:
+    return f'"db"."main"."{name}"'
+
+
+def test_claim_through_a_left_join():
+    m = Mini()
+    m.seed("p", ["order_id", "line_id"])
+    m.seed("a", ["order_id", "customer"])
+    m.data["nodes"][m.uid("a")]["meta"] = {"grain": ["order_id"]}
+    m.not_null("a", "order_id")
+    m.model("j", f"select x.order_id, x.line_id, y.customer from {rel('p')} x left join {rel('a')} y "
+                 "on x.order_id = y.order_id", deps=["p", "a"])  # fmt: skip
+    m.combo("j", ["customer", "line_id"])
+    m.model("k", f"select order_id, line_id, customer from {rel('j')}", deps=["j"])
+    m.combo("k", ["order_id", "line_id"])
+    assert last_test(m, "k") == ["unproven", "declared"]
+
+
+def test_claim_through_a_self_join():
+    m = Mini()
+    m.seed("a", ["line_id", "order_id", "amount"])
+    m.data["nodes"][m.uid("a")]["meta"] = {"grain": ["order_id"]}
+    m.unique("a", "line_id")
+    m.not_null("a", "line_id")
+    m.not_null("a", "order_id")
+    m.model("b", f"select x.line_id, x.order_id, y.amount from {rel('a')} x join {rel('a')} y on x.line_id = y.line_id",
+            deps=["a"])  # fmt: skip
+    m.unique("b", "order_id")
+    assert last_test(m, "b") == ["unproven", "declared"]
+
+
+def test_claim_through_rank():
+    m = Mini()
+    m.seed("a", ["customer", "order_id"])
+    m.data["nodes"][m.uid("a")]["meta"] = {"grain": ["customer", "order_id"]}
+    m.not_null("a", "customer")
+    m.not_null("a", "order_id")
+    m.model("b", f"select customer, order_id from {rel('a')} "
+                 "qualify rank() over (partition by customer order by order_id) = 1", deps=["a"])  # fmt: skip
+    m.unique("b", "customer")
+    assert last_test(m, "b") == ["unproven", "declared"]
+
+
+def test_claim_through_a_full_join():
+    m = Mini()
+    for name in ("a", "b"):
+        m.seed(name, ["id", "order_id"])
+        m.data["nodes"][m.uid(name)]["meta"] = {"grain": ["order_id"]}
+        m.unique(name, "id")
+        m.not_null(name, "order_id")
+    m.model("k", f"select coalesce(x.order_id, y.order_id) as order_id from {rel('a')} x full join {rel('b')} y "
+                 "on x.order_id = y.order_id", deps=["a", "b"])  # fmt: skip
+    m.unique("k", "order_id")
+    assert last_test(m, "k") == ["unproven", "declared"]
+
+
+def test_claim_used_only_by_the_incremental_branch():
+    m = Mini()
+    m.seed("t", ["order_id"])
+    m.seed("u", ["order_id"])
+    m.unique("t", "order_id")
+    m.data["nodes"][m.uid("u")]["meta"] = {"grain": ["order_id"]}
+    sql = f"select order_id from {{% if is_incremental() %}}{rel('u')}{{% else %}}{rel('t')}{{% endif %}}"
+    m.model("inc", sql, deps=["t", "u"], compiled=False, materialized="incremental", config={"unique_key": "order_id"})
+    m.unique("inc", "order_id")
+    off, on = last_test(m, "inc")
+    assert (off, on) == ("declared", "declared")
+
+
+def test_a_test_proven_without_the_claim_stays_redundant():
+    m = project({"grain": ["order_id"]}, f"select order_id, customer, sum(amount) amount from {RAW} group by 1, 2")
+    m.not_null("orders", "order_id")
+    m.model("both", f"select order_id, customer from {ORDERS}", deps=["orders"])
+    m.combo("both", ["order_id", "customer"])
+    assert last_test(m, "both") == ["proven", "proven"]
+
+
+def test_trusting_a_claim_raises_no_finding_about_another_one():
+    m = project({"grain": ["order_id"]})
+    m.not_null("orders", "order_id")
+    m.model(
+        "wide", f"select order_id, customer from {ORDERS}", deps=["orders"], meta={"grain": ["order_id", "customer"]}
+    )
+    m.combo("wide", ["order_id", "customer"])
+    off, on = analyze_manifest(m.data), trusted(m)
+    assert on.declared_issues() == off.declared_issues() == []
+    assert on.by_name("wide").tests[0].narrower is None
+
+
+def test_a_snapshot_repeats_its_documented_key_once_per_version():
+    m = project(None)
+    m.unique("orders", "order_id")
+    m.model("snap", f"select * from {ORDERS}", deps=["orders"], kind="snapshot", materialized="snapshot",
+            config={"unique_key": "order_id"}, meta={"primary_key": "order_id"})  # fmt: skip
+    m.model("uses", f"select o.order_id from {ORDERS} o join {rel('snap')} s on s.order_id = o.order_id",
+            deps=["orders", "snap"])  # fmt: skip
+    pa = trusted(m)
+    assert [j.cardinality for j in pa.by_name("uses").joins] == ["one_to_many"]
+    assert "a snapshot repeats it once per version" in pa.by_name("snap").notes[0]
+
+
+def test_a_yaml_column_the_query_does_not_return_is_not_a_key():
+    m = project({"primary_key": "region"}, f"select order_id from {RAW}", columns=["order_id", "region"])
+    assert trusted(m).by_name("orders").grain == "unknown"

@@ -29,6 +29,8 @@ from .manifest import Manifest, Node, TestFact, documented_keys, load_manifest
 from .render import Relation, Renderer, RenderError
 
 MERGE_STRATEGIES = {None, "", "merge", "delete+insert", "default"}
+#: verdicts of a declared key that are reported
+DECLARED_ISSUES = ("narrower", "coarser", "unproven", "nullable")
 
 
 @dataclass
@@ -190,7 +192,7 @@ class ProjectAnalysis:
 
     def declared_issues(self) -> list[tuple[ModelResult, DeclaredResult]]:
         return [(r, d) for r in self.models() for d in r.declared
-                if d.verdict in ("narrower", "coarser", "unproven", "nullable")]  # fmt: skip
+                if d.verdict in DECLARED_ISSUES]  # fmt: skip
 
     def summary(self) -> dict[str, Any]:
         ms = self.models()
@@ -253,8 +255,9 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                           constraints as facts rather than as claims to verify
     ``trust_documented_grain``  treat ``meta.grain``, ``meta.primary_key`` and ``meta.unique_key`` that name
                           columns as keys of the model, source or seed for everything downstream. They are
-                          still checked against the inferred grain, and a unique test that follows only
-                          from one is ``declared``, not redundant: nothing else checks the claim
+                          still checked against the inferred grain, and a unique test that is unproven
+                          without them is ``declared``, not redundant: nothing else checks the claim.
+                          Analyses the project twice, to tell those tests apart
     ``conventions``       convention packs (built-in names, files or mappings) whose keys and
                           dependencies are assumed for the sources they match; the project can
                           also name them in ``vars: {grainlint: {conventions: [...]}}``.
@@ -294,6 +297,12 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
         pa.results[node.unique_id] = res
         if progress:
             progress(i + 1, len(order))
+    if trust_documented_grain:
+        base = analyze_manifest(manifest, options=options, vars=vars, trust_unique_key=trust_unique_key,
+                                trust_constraints=trust_constraints, env_vars=env_vars,
+                                assume_relations_exist=assume_relations_exist, conventions=conventions,
+                                conservative_tests=conservative_tests)  # fmt: skip
+        _judge_without_documentation(pa, base)
     if wanted:
         pa.results = {u: r for u, r in pa.results.items() if r.node.name in wanted or u in wanted}
     pa.seconds = time.time() - t0
@@ -389,12 +398,16 @@ class _Context:
         if not self.trust_documented_grain:
             return []
         out = []
+        known = {*rel.columns, *node.columns} if rel.open else set(rel.columns)
         for f in documented_keys(node):
-            missing = [c for c in f.columns if c not in rel.columns and c not in node.columns]
+            missing = [c for c in f.columns if c not in known]
             # a bare word may be prose (`grain: customer`): it needs a column of that name
             prose = f.name == "meta.grain" and isinstance(node.meta["grain"], str)
             if missing and (prose or not rel.open):
                 res.notes.append(f"{f.name} ({', '.join(f.columns)}) not used: no column {', '.join(missing)} is known")
+            elif node.resource_type == "snapshot" and not {"dbt_valid_from", "dbt_scd_id"} & set(f.columns):
+                # the table keeps every version of a row; its unique_key already gives the grain of the current ones
+                res.notes.append(f"{f.name} ({', '.join(f.columns)}) not used: a snapshot repeats it once per version")
             else:
                 out.append(f)
         return out
@@ -431,10 +444,9 @@ class _Context:
         base = RelType(tuple(node.columns), True, Props())
         if self.conventions:
             base = self.conventions.apply(base, self._names(node), source=True)
-        tested = self._apply_facts(base, node, self._facts(node))
-        res.known = self._apply_facts(tested, node, self._documented(node, tested, res))
+        res.known = self._apply_facts(base, node, self._facts(node) + self._documented(node, base, res))
         self._register(node, res.known)
-        self.tested.add(node.catalog_name, tested, label=node.unique_id)
+        self.tested.add(node.catalog_name, res.known, label=node.unique_id)
         return res
 
     @staticmethod
@@ -464,10 +476,8 @@ class _Context:
         res.inferred = base
         stored = self._stored(node, res, base)
         facts = self._facts(node)
-        # documented grains go last, so that a key a test also asserts rests on the test; the model's own
-        # tests are judged without them, because a test is the only thing that checks the documentation
-        tested = self._apply_facts(stored, node, facts)
-        res.known = self._apply_facts(tested, node, self._documented(node, tested, res))
+        # documented grains go last, so that a key a test also asserts rests on the test
+        res.known = self._apply_facts(stored, node, facts + self._documented(node, stored, res))
         if node.resource_type in ("model", "snapshot"):
             self._judge_tests(node, res, stored, facts)
             self._judge_declared(node, res, base)
@@ -646,14 +656,12 @@ class _Context:
                 tr = TestResult(f, "declared", st[0], sorted(st[1]),
                                 note="restates the incremental unique_key, which the query does not prove for a batch")  # fmt: skip
             elif st is not None and (st[0] == "strict" or not need_strict):
-                tr = _on_documentation(f, st) or TestResult(f, "proven", st[0], sorted(st[1]))
+                tr = TestResult(f, "proven", st[0], sorted(st[1]))
             else:
                 others = self._apply_facts(stored, node, facts, skip=f)
                 st2 = others.key_status(f.columns)
                 if st2 is not None and (st2[0] == "strict" or not need_strict):
-                    tr = _on_documentation(f, st2) or TestResult(
-                        f, "implied", st2[0], sorted(st2[1]), note="implied by other tests on this model"
-                    )
+                    tr = TestResult(f, "implied", st2[0], sorted(st2[1]), note="implied by other tests on this model")
                 else:
                     tr = TestResult(f, "unproven", note=lenient)
                     if st is not None:
@@ -798,12 +806,29 @@ def _same_key(rel: RelType, k: Key, cols: frozenset[str]) -> bool:
     return cols - rel.props.closure(()).cols <= k.cols
 
 
-def _on_documentation(test: TestFact, status: tuple[str, frozenset[str]]) -> TestResult | None:
-    """The verdict of a test whose proof needs a documented grain, or ``None`` if it needs none."""
-    if not any(b.startswith("meta:") for b in status[1]):
-        return None
-    return TestResult(test, "declared", status[0], sorted(status[1]),
-                      note="follows from a documented grain (meta), which is trusted but not checked")  # fmt: skip
+def _judge_without_documentation(pa: ProjectAnalysis, base: ProjectAnalysis) -> None:
+    """Take the verdicts of ``pa`` (documented grains trusted) from ``base`` (not trusted) wherever that matters.
+
+    Nothing checks a documented grain, so trusting one may not make a test look redundant, nor raise a finding
+    against another declaration. Comparing two analyses decides this without relying on the basis of a key,
+    which names the facts a proof cites but not every fact it used.
+    """
+    for uid, r in pa.results.items():
+        b = base.results[uid]
+        tests = []
+        for t, plain in zip(r.tests, b.tests, strict=True):
+            if plain.verdict == "unproven" and t.verdict != "unproven":
+                note = "follows only from a documented grain (meta), which is trusted but not checked"
+                tests.append(TestResult(t.test, "declared", t.strength, t.basis, note=note))
+            else:
+                tests.append(plain)
+        r.tests = tests
+        if r.status != b.status:  # the analysis of one model failed in one of the runs only
+            r.declared = b.declared
+            continue
+        r.declared = [
+            plain if d.verdict in DECLARED_ISSUES else d for d, plain in zip(r.declared, b.declared, strict=True)
+        ]
 
 
 def _strictify(keys: Iterable[Key], notnull: frozenset[str]) -> list[Key]:
