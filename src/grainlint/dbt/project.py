@@ -22,7 +22,7 @@ from typing import Any
 from grainlint.analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
 from grainlint.conventions import Conventions, load_conventions
 from grainlint.diagnostics import nullable_key
-from grainlint.intent import Declared, judge_fanouts
+from grainlint.intent import Declared, breaks_grain, judge_fanouts
 from grainlint.props import ALL, FD, Cond, Key, Props
 from grainlint.relation import Catalog, RelType, format_key, format_keys, norm
 
@@ -30,6 +30,7 @@ from .manifest import Manifest, Node, TestFact, documented_keys, load_manifest
 from .render import Relation, Renderer, RenderError
 
 MERGE_STRATEGIES = {None, "", "merge", "delete+insert", "default"}
+WARN_ONLY = "warn-only test: its result is not relied on downstream"
 #: verdicts of a declared key that are reported
 DECLARED_ISSUES = ("narrower", "coarser", "unproven", "nullable")
 
@@ -97,6 +98,8 @@ class ModelResult:
     #: keys the SELECT proves per run but which do not carry over to the stored table
     per_run_only: bool = False
     notes: list[str] = field(default_factory=list)
+    #: why documented grains were not taken as facts (``trust_documented_grain`` only); also in ``notes``
+    unused_grains: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -407,12 +410,21 @@ class _Context:
             # a bare word may be prose (`grain: customer`): it needs a column of that name
             prose = f.name == "meta.grain" and isinstance(node.meta["grain"], str)
             if missing and (prose or not rel.open):
-                res.notes.append(f"{f.name} ({', '.join(f.columns)}) not used: no column {', '.join(missing)} is known")
+                why = f"no column {', '.join(missing)} is known"
             elif node.resource_type == "snapshot" and not {"dbt_valid_from", "dbt_scd_id"} & set(f.columns):
                 # the table keeps every version of a row; its unique_key already gives the grain of the current ones
-                res.notes.append(f"{f.name} ({', '.join(f.columns)}) not used: a snapshot repeats it once per version")
+                why = "a snapshot repeats it once per version"
+            elif (
+                res.status == "ok"
+                and res.analysis is not None
+                and breaks_grain(res.analysis, Declared(f.columns), res.inferred)
+            ):
+                why = "a fan-out join in the model breaks it"
             else:
                 out.append(f)
+                continue
+            res.unused_grains.append(f"{f.name} ({', '.join(f.columns)}) not used: {why}")
+        res.notes += res.unused_grains
         return out
 
     def _apply_facts(
@@ -654,7 +666,7 @@ class _Context:
             if f.where:
                 res.tests.append(TestResult(f, "conditional", note="test has a where filter; not evaluated"))
                 continue
-            lenient = "" if f.enforced else "warn-only test: its result is not relied on downstream"
+            lenient = "" if f.enforced else WARN_ONLY
             need_strict = f.strict
             st = stored.key_status(f.columns)
             own = f"config:{node.name}.unique_key"
@@ -835,8 +847,8 @@ def _same_key(rel: RelType, k: Key, cols: frozenset[str]) -> bool:
 def _judge_without_documentation(pa: ProjectAnalysis, base: ProjectAnalysis) -> None:
     """Take the verdicts of ``pa`` (documented grains trusted) from ``base`` (not trusted) wherever that matters.
 
-    Nothing checks a documented grain, so trusting one may not make a test look redundant, nor raise a finding
-    against another declaration. Comparing two analyses decides this without relying on the basis of a key,
+    Nothing checks a documented grain, so trusting one may not make a test look redundant, nor say that another
+    declared key is wrong (joins are different: what a documented grain says about them is reported). Comparing two analyses decides this without relying on the basis of a key,
     which names the facts a proof cites but not every fact it used.
     """
     for uid, r in pa.results.items():
@@ -845,7 +857,9 @@ def _judge_without_documentation(pa: ProjectAnalysis, base: ProjectAnalysis) -> 
         for t, plain in zip(r.tests, b.tests, strict=True):
             if plain.verdict == "unproven" and t.verdict != "unproven":
                 note = "follows only from a documented grain (meta), which is trusted but not checked"
-                tests.append(TestResult(t.test, "declared", t.strength, t.basis, note=note))
+                if not t.test.enforced:
+                    note += f"; {WARN_ONLY}"
+                tests.append(replace(plain, verdict="declared", strength=t.strength, basis=t.basis, note=note))
             else:
                 tests.append(plain)
         r.tests = tests

@@ -8,6 +8,7 @@ import pytest
 
 from grainlint.cli import main
 from grainlint.dbt import analyze_manifest
+from grainlint.report import project_markdown, project_text
 
 from .mini import Mini
 
@@ -246,3 +247,52 @@ def test_a_snapshot_repeats_its_documented_key_once_per_version():
 def test_a_yaml_column_the_query_does_not_return_is_not_a_key():
     m = project({"primary_key": "region"}, f"select order_id from {RAW}", columns=["order_id", "region"])
     assert trusted(m).by_name("orders").grain == "unknown"
+
+
+def orders_and_lines() -> Mini:
+    m = Mini()
+    m.seed("o", ["order_id", "amount"])
+    m.seed("l", ["line_id", "order_id"])
+    m.unique("l", "line_id")
+    m.not_null("l", "line_id")
+    return m
+
+
+def test_a_claim_the_models_own_join_breaks_is_not_trusted():
+    m = orders_and_lines()
+    m.unique("o", "order_id")
+    m.not_null("o", "order_id")
+    m.model("wide", f"select o.order_id, l.line_id from {rel('o')} o join {rel('l')} l on o.order_id = l.order_id",
+            deps=["o", "l"], meta={"grain": ["order_id"]})  # fmt: skip
+    m.model("rev", f"select sum(o.amount) t from {rel('o')} o join {rel('wide')} w on o.order_id = w.order_id",
+            deps=["o", "wide"])  # fmt: skip
+    off, on = analyze_manifest(m.data), trusted(m)
+    assert [len(pa.double_counts()) for pa in (off, on)] == [1, 1]
+    assert on.by_name("wide").grain == off.by_name("wide").grain
+    line = "wide: meta.grain (order_id) not used: a fan-out join in the model breaks it"
+    assert line in project_text(on)
+    assert line in project_markdown(on)
+    assert "not trusted" not in project_text(off)
+
+
+def test_a_claim_can_show_that_a_join_breaks_a_declared_grain():
+    m = orders_and_lines()
+    m.data["nodes"][m.uid("o")]["meta"] = {"grain": ["order_id"]}
+    m.model("j", f"select o.order_id from {rel('o')} o join {rel('l')} l on o.order_id = l.order_id", deps=["o", "l"])
+    m.unique("j", "order_id")
+    off, on = analyze_manifest(m.data), trusted(m)
+    assert [[j.intent for j in pa.by_name("j").joins] for pa in (off, on)] == [[None], ["breaks"]]
+    assert on.declared_issues() == off.declared_issues()
+
+
+def test_a_declared_verdict_keeps_what_else_is_known_about_the_test():
+    m = Mini()
+    m.seed("a", ["x", "y"])
+    m.unique("a", "x")
+    m.not_null("a", "y")
+    m.data["nodes"][m.uid("a")]["meta"] = {"grain": ["y"]}
+    m.model("b", f"select x, y from {rel('a')}", deps=["a"])
+    m.combo("b", ["x", "y"], severity="warn")
+    (t,) = trusted(m).by_name("b").tests
+    assert (t.verdict, t.narrower) == ("declared", ("x",))
+    assert "warn-only" in t.note
