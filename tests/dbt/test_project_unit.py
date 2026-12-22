@@ -330,3 +330,26 @@ def test_model_order_does_not_depend_on_the_order_of_the_manifest():
     assert [r.name for r in again.results.values()] == names
     assert names.index("order_items") > max(names.index("orders"), names.index("items"))
     assert again.by_name("order_items").grain == "(line_no, order_id)"
+
+
+def test_a_dedup_flag_built_in_a_staging_model_is_a_key_once_filtered_downstream():
+    # Fivetran: stg_x has `row_number() over (partition by id ...) = 1 as is_most_recent_record`
+    m = Mini()
+    m.source("raw", "account_history", ["id", "name", "updated_at"])
+    m.source("raw", "messages", ["message_id", "account_id"])
+    m.model("stg_history", "select id as account_id, name, updated_at, "
+                           "row_number() over (partition by id order by updated_at desc) = 1 as is_most_recent_record "
+                           'from "raw"."raw"."account_history"')  # fmt: skip
+    m.model("stg_messages", 'select message_id, account_id from "raw"."raw"."messages"')
+    m.unique("stg_messages", "message_id")
+    m.not_null("stg_messages", "message_id")
+    joined = ('select m.message_id, h.name from "db"."main"."stg_messages" m left join {h} h on h.account_id = m.account_id')
+    m.model("every_version", joined.format(h='"db"."main"."stg_history"'), deps=["stg_messages", "stg_history"])
+    m.model("latest", joined.format(h='(select * from "db"."main"."stg_history" where is_most_recent_record)'),
+            deps=["stg_messages", "stg_history"])  # fmt: skip
+    pa = analyze_manifest(m.data)
+    assert pa.by_name("stg_history").inferred.describe() == "unknown"
+    assert [j.cardinality for j in pa.by_name("every_version").joins] == ["unknown"]
+    assert pa.by_name("every_version").inferred.describe() == "unknown"
+    assert [j.cardinality for j in pa.by_name("latest").joins] == ["many_to_one"]
+    assert pa.by_name("latest").inferred.describe() == "(message_id)"

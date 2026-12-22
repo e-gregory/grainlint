@@ -46,6 +46,25 @@ CASES = [
     ("select * from events qualify count(*) over (partition by user_id) = 1", "(user_id)"),
     ("select user_id, type from (select *, count(*) over (partition by user_id, type) as c from events) t where c = 1",
      "(type, user_id)"),
+    # a boolean flag "this is row 1 of its partition", filtered later (every Fivetran staging model has one)
+    (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where is_latest", "(user_id)"),
+    (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where is_latest = true", "(user_id)"),
+    (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where t.is_latest is true", "(user_id)"),
+    (f"with f as (select user_id as uid, type, {RN} <= 1 as is_latest from events), g as (select * from f) "
+     "select uid, type from g where is_latest", "(uid)"),
+    (f"with r as (select *, {RN} as rn from events), f as (select *, rn = 1 as is_latest from r) "
+     "select user_id, type from f where is_latest", "(user_id)"),
+    (f"select user_id, ts from (select *, case when {RN} = 1 then true else false end as is_latest from events) t "
+     "where is_latest", "(user_id)"),
+    # the other rows, any other test of the flag, a flag over a rank with ties, a hidden partition column: no key
+    (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where not is_latest", "unknown"),
+    (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where is_latest = false", "unknown"),
+    (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where is_latest or type = 'x'", "unknown"),
+    (f"select user_id, ts from (select *, {RN} = 2 as is_second from events) t where is_second", "unknown"),
+    (f"select user_id, ts from (select *, case when {RN} = 1 then false else true end as f from events) t where f", "unknown"),
+    ("select user_id, ts from (select *, rank() over (partition by user_id order by ts desc) = 1 as f from events) t where f",
+     "unknown"),
+    (f"select ts from (select ts, {RN} = 1 as is_latest from events) t where is_latest", "unknown"),
     # window functions never change the grain on their own
     ("select order_id, sum(amount) over (partition by customer_id) s from orders", "(order_id)"),
     ("select order_id, lag(amount) over (partition by customer_id order by created_at) prev from orders", "(order_id)"),

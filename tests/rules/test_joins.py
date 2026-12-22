@@ -47,6 +47,16 @@ INNER = [
     ("select o.order_id from orders o cross join customers c", "unknown", ["cross"]),
     # cross join with a single-row relation preserves the grain
     ("select o.order_id, t.m from orders o cross join (select max(amount) m from orders) t", "(order_id)", ["many_to_one"]),
+    # ... and so does a single-row relation on the left, attached with ON TRUE (BigQuery's "count the input" idiom)
+    ("select t.n, o.order_id from (select count(*) n from orders) t left join orders o on true", "(order_id)", ["one_to_many"]),
+    ("select t.n, o.order_id from (select count(*) n from orders) t join orders o on o.amount > t.n", "(order_id)", ["one_to_many"]),
+    # a flag column of the joined relation makes it unique, in ON or in WHERE
+    ("select o.order_id, e.type from orders o left join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+     " as is_latest from events) e on e.user_id = o.customer_id and e.is_latest", "(order_id)", ["many_to_one"]),
+    ("select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+     " as is_latest from events) e on e.user_id = o.customer_id where e.is_latest", "(order_id)", ["many_to_one"]),
+    ("select o.order_id, e.type from orders o join (select *, row_number() over (partition by user_id order by ts desc) = 1"
+     " as is_latest from events) e on e.user_id = o.customer_id", "unknown", ["unknown"]),
     # no equality at all
     ("select o.order_id, r.day, r.currency from orders o join daily_rates r on r.day < o.created_at",
      "(currency, day, order_id)", ["many_to_many"]),

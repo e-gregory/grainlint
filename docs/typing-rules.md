@@ -86,6 +86,7 @@ relation) and adds facts from each top-level `AND` conjunct:
 | `ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) = 1` | `P` is a strict key |
 | `rn = 1` where `rn` is such a row number from an inner query | the conditional fact fires: `P` is a key |
 | `COUNT(*) OVER (PARTITION BY P) = 1` | `P` is a strict key |
+| `flag`, `flag = TRUE`, `flag IS TRUE` where `flag` is `ROW_NUMBER() OVER (PARTITION BY P …) = 1 AS flag` from an inner query or an upstream model (also `rn = 1`, `rn <= 1`, `CASE WHEN rn = 1 THEN TRUE ELSE FALSE END`) | `P` is a strict key: the flag is TRUE on exactly one row per partition and never NULL. `NOT flag`, `flag = FALSE` and a flag under `OR` give nothing |
 | `dbt_valid_to IS NULL` on a snapshot | the snapshot's `unique_key` is a key |
 
 `OR`, `NOT` and anything else add nothing. `LIMIT 1` (and `TOP 1`) gives the empty key.
@@ -183,7 +184,11 @@ as a fan-out until that key is declared.
     T-RIGHT     the mirror image of T-LEFT. The cardinality is read from the side whose rows are kept.
     T-FULL      kₗ ∪ kᵣ (strict only if anchored by a NOT NULL column);
                 both sides unique on the join columns ⇒ key (COALESCE(l.k, r.k))
-    T-CROSS     kₗ ∪ kᵣ; a cross join with a single-row relation preserves the grain
+                the merged column of FULL JOIN … USING (k) is COALESCE(l.k, r.k) whether or not the
+                join is one-to-one, so the next USING (k) of a chain is an equality on it
+    T-CROSS     kₗ ∪ kᵣ; a cross join with a single-row relation preserves the grain, and so does
+                a single-row relation on the left of an inner or left join with no equality
+                (`counts LEFT JOIN rows ON TRUE`): reported as information, not as a fan-out
     T-SEMI      EXISTS, IN (subquery), SEMI JOIN: a filter on the left side; its type is unchanged
     T-ANTI      NOT EXISTS, NOT IN, ANTI JOIN, and LEFT JOIN … WHERE r.key IS NULL: a filter;
                 the fan-out of the join cannot reach the output
@@ -321,7 +326,7 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
 * A filter is applied where it is written. A `WHERE` on the right side of a join does not
   change that join's label, although the grain of the result takes it into account. The
   exception is deduplication: a top-level `WHERE r.rn = 1` (or `rn <= 1`) on a ROW_NUMBER
-  column of the joined `r` is read as written inside `r`, as long as no RIGHT or FULL join
+  column of the joined `r`, or `WHERE r.is_latest` on a dedup flag of `r`, is read as written inside `r`, as long as no RIGHT or FULL join
   follows. On a LEFT JOIN that filter removes the unmatched rows, so the join is typed as an
   inner join.
 * Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table

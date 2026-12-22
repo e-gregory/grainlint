@@ -108,7 +108,8 @@ class JoinInfo:
 
     @property
     def fans_out(self) -> bool:
-        return self.cardinality in ("one_to_many", "many_to_many")
+        """A join that repeats rows; not the attachment of a single-row relation, which is reported as information."""
+        return self.cardinality in ("one_to_many", "many_to_many") and self.severity == "warning"
 
     def to_dict(self) -> dict[str, Any]:
         d = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
@@ -199,6 +200,9 @@ class Analysis:
 
 @dataclass
 class _EInfo:
+    """What is known about one expression.  ``flag``: the partition terms P when the expression is
+    TRUE exactly on the rows numbered 1 by ``ROW_NUMBER() OVER (PARTITION BY P ...)``."""
+
     term: str | None
     deps: frozenset = frozenset()
     inj: str | None = None  # 'strict' | 'lax'
@@ -211,6 +215,7 @@ class _EInfo:
     assumptions: frozenset = frozenset()
     is_col: bool = False
     node: exp.Expression | None = None
+    flag: frozenset | None = None
 
 
 @dataclass
@@ -1133,6 +1138,9 @@ class Analyzer:
         det = all(k.det for k in kids)
         if isinstance(e, exp.Func) and _func_name(e) in _NONDET_FUNCS:
             det = False
+        flag = self._dedup_flag(scope, e) if need_term else None
+        if flag is not None:
+            return _EInfo(term(), deps, null_free=True, det=det, window=any(k.window for k in kids), flag=flag)
         null_free = False
         if isinstance(e, (exp.Binary, exp.Not, exp.Upper, exp.Lower, exp.Trim)) and not isinstance(e, (exp.Div, exp.Mod, exp.IntDiv)):
             null_free = bool(kids) and all(k.null_free for k in kids)
@@ -1141,6 +1149,41 @@ class Analyzer:
         elif isinstance(e, (exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime)):
             null_free = True
         return _EInfo(term(), deps, null_free=null_free, det=det, window=any(k.window for k in kids))
+
+    def _dedup_flag(self, scope: _Scope, e: exp.Expression) -> frozenset | None:
+        """The partition terms P when ``e`` is ``rn = 1`` (``rn <= 1``, ``rn < 2``) for a row number over P.
+
+        ``ROW_NUMBER() OVER (PARTITION BY P ORDER BY ...) = 1 AS is_latest`` is TRUE on exactly one
+        row of each partition and never NULL, so among the rows where the flag is TRUE, P is a key.
+        ``rn`` is the window itself or a column that carries one (a key (P, rn) built by ROW_NUMBER).
+        ``CASE WHEN rn = 1 THEN TRUE ELSE FALSE END`` and ``IF(rn = 1, TRUE, FALSE)`` are the same flag.
+        """
+        if isinstance(e, exp.Case):
+            ifs = e.args.get("ifs") or []
+            if len(ifs) == 1 and e.args.get("this") is None and _literal(ifs[0].args["true"]) == "TRUE" \
+                    and e.args.get("default") is not None and _literal(e.args["default"]) == "FALSE":  # fmt: skip
+                return self._dedup_flag(scope, _unwrap(ifs[0].this))
+            return None
+        if isinstance(e, exp.If):
+            if _literal(e.args["true"]) == "TRUE" and e.args.get("false") is not None and _literal(e.args["false"]) == "FALSE":
+                return self._dedup_flag(scope, _unwrap(e.this))
+            return None
+        var = _at_most_one(e)
+        if var is None and isinstance(e, exp.EQ):
+            la, lb = _literal(e.this), _literal(e.expression)
+            if la == "1" and lb is None:
+                var = e.expression
+            elif lb == "1" and la is None:
+                var = e.this
+        if var is None:
+            return None
+        info = self._einfo(scope, var, True)
+        if info.term is None:
+            return None
+        for k in scope.props.keys:
+            if info.term in k.cols and "ROW_NUMBER" in k.basis and k.strict:
+                return k.cols - {info.term}
+        return None
 
     def _concat_skips_nulls(self, e: exp.Expression) -> bool:
         """Does this concatenation treat a NULL part as an empty string (instead of returning NULL)?
@@ -1322,6 +1365,9 @@ class Analyzer:
         p = scope.props.with_fds(fds)
         if info.null_free:
             p = p.with_notnull([term])
+        if info.flag is not None:
+            cond = Cond(term, "=", "TRUE", key=Key(info.flag, True, frozenset(["ROW_NUMBER = 1 flag"])))
+            p = replace(p, conds=p.conds + (cond,))
         if info.const is not None and info.const != "NULL":
             consts = dict(p.consts)
             consts[term] = info.const
@@ -1643,6 +1689,9 @@ class Analyzer:
         written = jtype
         if pushed:
             jtype = "inner"
+            # the filter holds for every row of the right side that reaches the output: its conditional
+            # facts (the key behind a dedup flag) are facts of the joined relation
+            rp = self._apply(rp, pushed)
 
         R = right.alias
         l_eq: list[tuple[str, bool]] = []
@@ -1765,6 +1814,14 @@ class Analyzer:
                 info.message = f"many-to-one join: {info.right} is unique for each left row: {why}; the left grain is preserved"
             else:
                 info.message += f" ({R}: {why})"
+        if card == "one_to_many" and jtype in ("inner", "left") and not pairs and lp.single_row:
+            # one row (a total, a parameter) attached to every row of the other side with ON TRUE or a
+            # residual predicate: the result has that side's rows, each at most once
+            info.severity = "info"
+            info.message = (f"the left side ({info.left}) is a single-row relation, attached to every row of "
+                            f"{R}; the grain of {R} is preserved")  # fmt: skip
+            for a in [a for a, x in scope.multiplied.items() if x is info]:
+                del scope.multiplied[a]
         if pushed:
             info.kind = written
             shown = " AND ".join(f"{_show(f.a.term)} = {f.value}" for f in pushed)
@@ -1806,12 +1863,16 @@ class Analyzer:
                 la, lb = _literal(c.this), _literal(c.expression)
                 if (la is None) != (lb is None):
                     var, value = (c.this, lb) if la is None else (c.expression, la)
+            elif var is None and isinstance(c, exp.Column):
+                var, value = c, "TRUE"  # WHERE r.is_latest
+            elif var is None and isinstance(c, exp.Is) and not c.args.get("negate") and _literal(c.expression) == "TRUE":
+                var, value = c.this, "TRUE"
             if var is None or value in (None, "NULL"):
                 continue
             info = self._einfo(scope, var, True)
             if not info.is_col or info.term is None or self._side(scope, info, R) != "R":
                 continue
-            if info.term in numbered and (isinstance(c, exp.EQ) or _at_most_one(c) is not None) or (info.term, value) in conds:
+            if info.term in numbered and value == "1" and (isinstance(c, exp.EQ) or _at_most_one(c) is not None) or (info.term, value) in conds:
                 out.append(_Fact("const", info, value=value))
         return out
 
@@ -2430,17 +2491,19 @@ def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope
     fds = _anchored(list(lp.fds) + lp.keys_as_fds(l_wild), lp.notnull)
     fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), rp.notnull)
     notnull: set[str] = set()
+    merged = []
+    for a, b in pairs:
+        # the merged column of USING (and COALESCE(l.k, r.k) written out) is a value of both sides,
+        # whether or not the join is one-to-one: a later join on it has an equality condition
+        m = f"(COALESCE({a}, {b}))"
+        scope.full_terms.add(m)
+        merged.append(m)
+        scope.registered.add(m)
+        scope.term_deps[m] = frozenset([a, b])
+        fds.append(FD(frozenset([a, b]), frozenset([m])))
+        if a in lp.notnull and b in rp.notnull:
+            notnull.add(m)
     if pairs and both_unique:
-        merged = []
-        for a, b in pairs:
-            m = f"(COALESCE({a}, {b}))"
-            scope.full_terms.add(m)
-            merged.append(m)
-            scope.registered.add(m)
-            scope.term_deps[m] = frozenset([a, b])
-            fds.append(FD(frozenset([a, b]), frozenset([m])))
-            if a in lp.notnull and b in rp.notnull:
-                notnull.add(m)
         strict = all(m in notnull for m in merged)
         basis = frozenset().union(*[k.basis for k in lk[:1] + rk[:1]])
         keys.append(Key(frozenset(merged), strict, basis | frozenset(["FULL JOIN on both keys"])))
