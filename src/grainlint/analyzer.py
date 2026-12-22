@@ -114,6 +114,8 @@ class JoinInfo:
     end: int | None = None
     line: int | None = None
     col: int | None = None
+    #: offset of the last identifier of the whole clause, ON condition included (``end`` is the joined relation's)
+    clause_end: int | None = None
     #: catalog labels of the relations feeding each side (for lineage views)
     left_tables: list[str] = field(default_factory=list)
     right_tables: list[str] = field(default_factory=list)
@@ -2374,6 +2376,7 @@ class Analyzer:
             on=[(_show(a), _show(b)) for a, b in pairs], left_unique=lu, right_unique=ru, left_grain=lg, right_grain=rg,
             message=msg, severity=sev, scope=sinfo.name, start=pos[0] if pos else None,
             end=(end[1] if end else (pos[1] if pos else None)), left_tables=ltables, right_tables=sorted(right.tables),
+            clause_end=max((i.meta["end"] for i in j.find_all(exp.Identifier) if "end" in i.meta), default=None),
             _probe=probe,
         )  # fmt: skip
         if ru is False or card in ("cross", "explode"):

@@ -28,8 +28,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from .dbt import Manifest, ProjectAnalysis
+    from .github import Annotation, Changes
 
-FAIL_CHOICES = ("fanout", "unknown-join", "double-count", "unknown-grain", "redundant-test", "declared", "error")
+FAIL_CHOICES = (
+    "fanout", "unknown-join", "double-count", "unknown-grain", "redundant-test", "declared", "error", "warning",
+)  # fmt: skip
 
 
 def load_catalog(path: str) -> Catalog:
@@ -106,13 +109,43 @@ def _catalog(args: argparse.Namespace) -> tuple[Catalog, str | None]:
     return cat, dialect
 
 
+def _changes(args: argparse.Namespace, cwd: str = ".") -> Changes | None:
+    """What ``--changed-only BASE`` selects; it goes with ``--format github``."""
+    from .github import Changes
+
+    if not args.changed_only:
+        return None
+    if args.format != "github":
+        raise SystemExit("--changed-only goes with --format github")
+    try:
+        return Changes.since(args.changed_only, cwd)
+    except ValueError as e:
+        raise SystemExit(f"--changed-only {args.changed_only}: {e}") from e
+
+
+def _emit_github(found: list[Annotation], args: argparse.Namespace, cwd: str = ".") -> bool:
+    """Print the annotations in scope as workflow commands; True when a warning was among them."""
+    from .github import overflow, render, select
+
+    shown = select(found, _changes(args, cwd), cwd)
+    if shown:
+        print(render(shown))
+    note = overflow(shown)
+    if note:
+        print(note, file=sys.stderr)
+    return any(a.level == "warning" for a in shown)
+
+
 def cmd_sql(args: argparse.Namespace) -> int:
+    if args.changed_only and args.format != "github":
+        raise SystemExit("--changed-only goes with --format github")
     catalog, dialect = _catalog(args)
     dialect = args.dialect or dialect
     an = Analyzer(catalog, dialect, _options(args))
     files = args.files or ["-"]
     declared = [d for d in (parse_grain(g, "--grain") for g in args.grain or []) if d is not None]
     results: list[dict[str, Any]] = []
+    found: list[Annotation] = []
     failed = False
     for path in files:
         sql = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
@@ -133,6 +166,10 @@ def cmd_sql(args: argparse.Namespace) -> int:
             d["file"] = name
             d["diagnostics"] = [x.to_dict() for x in diags]
             results.append(d)
+        elif args.format == "github":
+            from .github import sql_annotations
+
+            found += sql_annotations(a, name, verbose=args.verbose)
         elif args.format == "annotate":
             if len(files) > 1:
                 print(f"-- {name}")
@@ -142,14 +179,26 @@ def cmd_sql(args: argparse.Namespace) -> int:
                 print(diag.format(name))
     if args.format == "json":
         print(json.dumps(results if len(results) != 1 else results[0], indent=2))
+    if args.format == "github":
+        warned = _emit_github(found, args)
+        failed |= warned and "warning" in (args.fail_on or ())
     return 1 if failed else 0
 
 
 def cmd_dbt(args: argparse.Namespace) -> int:
     from .report import project_markdown, project_text
 
+    if args.changed_only and args.format != "github":
+        raise SystemExit("--changed-only goes with --format github")
     pa = _project(args)
-    if args.format == "json":
+    warned = False
+    if args.format == "github":
+        from .github import project_annotations
+
+        root = pa.manifest.project_dir or args.project_dir or "."
+        warned = _emit_github(project_annotations(pa, root, verbose=args.verbose), args)
+        text = ""
+    elif args.format == "json":
         text = json.dumps(pa.to_dict(with_sql=args.with_sql), indent=1)
     elif args.format == "markdown":
         text = project_markdown(pa, limit=args.limit)
@@ -157,7 +206,9 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         text = project_text(pa)
         if args.show:
             text += "\n" + _show(pa, args.show, args.limit)
-    if args.output:
+    if args.format == "github":
+        pass  # the annotations are already on stdout, where GitHub reads them
+    elif args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(text if text.endswith("\n") else text + "\n")
         print(f"wrote {args.output}", file=sys.stderr)
@@ -172,6 +223,7 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         or ("double-count" in fail and pa.double_counts())
         or ("declared" in fail and pa.declared_issues())
         or ("error" in fail and any(r.status != "ok" for r in pa.models()))
+        or ("warning" in fail and warned)
     )
     return 1 if failed else 0
 
@@ -233,9 +285,12 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--conventions", action="append", metavar="PACK",
                         help="assume the keys a naming convention gives undeclared tables: a built-in pack (dune) "
                              "or a YAML/JSON file of rules; repeatable")  # fmt: skip
-        sp.add_argument(
-            "--fail-on", action="append", choices=FAIL_CHOICES, help="exit 1 when this kind of finding exists"
-        )
+        sp.add_argument("--fail-on", action="append", choices=FAIL_CHOICES,
+                        help="exit 1 when this kind of finding exists; 'warning': when --format github reported a "
+                             "warning-level annotation (after --changed-only)")  # fmt: skip
+        sp.add_argument("--changed-only", "--diff-base", metavar="BASE", dest="changed_only",
+                        help="with --format github: report only files changed against the merge base with BASE "
+                             "(git diff); in them every warning, and the notices on changed lines")  # fmt: skip
 
     def dbt_args(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--manifest", help="path to manifest.json (default: <project-dir>/target/manifest.json)")
@@ -257,7 +312,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("files", nargs="*", help="SQL files; '-' or nothing reads stdin")
     s.add_argument("--dialect", help="sqlglot dialect (snowflake, bigquery, postgres, duckdb, ...)")
     s.add_argument("--catalog", help="JSON/YAML file of known relations and their keys")
-    s.add_argument("--format", choices=("text", "json", "annotate"), default="text")
+    s.add_argument("--format", choices=("text", "json", "annotate", "github"), default="text",
+                   help="github: GitHub Actions workflow commands, shown as annotations on a pull request")  # fmt: skip
     s.add_argument("-v", "--verbose", action="store_true", help="also report grain-preserving joins")
     s.add_argument("--grain", action="append", metavar="COLS",
                    help="the grain the result is meant to have, as its columns ('order_id, sku'): a fan-out join that "
@@ -270,7 +326,10 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("dbt", help="analyse a whole dbt project from its manifest.json")
     dbt_args(d)
     d.add_argument("--select", nargs="*", help="only report these models (their upstreams are still analysed)")
-    d.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    d.add_argument("--format", choices=("text", "json", "markdown", "github"), default="text",
+                   help="github: GitHub Actions workflow commands, shown as annotations on a pull request")  # fmt: skip
+    d.add_argument("-v", "--verbose", action="store_true",
+                   help="--format github: also annotate what is reported as information (grains, intended fan-outs)")  # fmt: skip
     d.add_argument("--show", action="append", default=[],
                    choices=("grain", "redundant-tests", "double-counts", "declared", "fanout", "unknown-joins"))  # fmt: skip
     d.add_argument("--limit", type=int, default=50, help="rows per section")
