@@ -186,13 +186,28 @@ warehouse; models rendered that way say so in their notes.
 Tests switched off with `enabled: false` are not facts, so the grains they assert are
 unknown; the report warns when a project has any. `--use-disabled-tests` takes them as facts.
 
+Some projects write the grain of a model in its `meta`, which dbt itself ignores:
+
+```yaml
+models:
+  - name: orders
+    config:
+      meta:
+        grain: [order_id]        # or primary_key / unique_key; a single name works too
+```
+
+By default this is only checked against the inferred grain. `--trust-documented-grain` also
+takes it as a fact for everything downstream, on models, sources and seeds. Text that names no
+columns (`grain: one row per order`) is ignored. Nothing verifies such a note, so a test that
+follows only from one is `declared`, never redundant.
+
 Each `unique` test gets a verdict:
 
 | verdict | what to do |
 |---|---|
 | `proven` | the SQL and the upstream tests imply it. Safe to skip |
 | `implied` | follows from another test on the same model. Keep one of the group |
-| `declared` | restates an incremental `unique_key` the query does not prove. Keep it |
+| `declared` | restates an incremental `unique_key` the query does not prove, or rests on a trusted documented grain. Keep it |
 | `unproven` | the test is doing real work. Keep it |
 | `conditional` | has a `where` filter; not evaluated |
 

@@ -25,7 +25,7 @@ from grainlint.diagnostics import nullable_key
 from grainlint.props import ALL, FD, Cond, Key, Props
 from grainlint.relation import Catalog, RelType, format_key, format_keys, norm
 
-from .manifest import Manifest, Node, TestFact, load_manifest
+from .manifest import Manifest, Node, TestFact, documented_keys, load_manifest
 from .render import Relation, Renderer, RenderError
 
 MERGE_STRATEGIES = {None, "", "merge", "delete+insert", "default"}
@@ -37,7 +37,8 @@ class TestResult:
     #: proven | implied | declared | unproven | conditional
     #:   proven    the model's SQL and upstream facts already guarantee it: the test can be skipped
     #:   implied   follows from the model's other tests
-    #:   declared  only restates the model's own (unverified) incremental unique_key: keep the test
+    #:   declared  only restates the model's own (unverified) incremental unique_key, or follows from a
+    #:             documented grain that is trusted but not checked: keep the test
     verdict: str
     strength: str | None = None  # strict | lax (what was proven)
     basis: list[str] = field(default_factory=list)
@@ -50,8 +51,8 @@ class TestResult:
 
     @property
     def assumptions(self) -> list[str]:
-        """What the proof takes on trust: expression assumptions and unverified upstream ``unique_key`` configs."""
-        return [b for b in self.basis if b.startswith(("assume:", "config:", "convention:"))]
+        """What the proof takes on trust: expression assumptions and unverified upstream declarations."""
+        return [b for b in self.basis if b.startswith(("assume:", "config:", "convention:", "meta:"))]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -112,9 +113,9 @@ class ModelResult:
         if self.inferred.keys:
             return "inferred"
         if self.known.keys:
-            if any(any(b.startswith(("config:", "constraint:")) for b in k.basis) for k in self.known.keys) and not any(
-                any(b.startswith("test:") for b in k.basis) for k in self.known.keys
-            ):
+            if any(
+                any(b.startswith(("config:", "constraint:", "meta:")) for b in k.basis) for k in self.known.keys
+            ) and not any(any(b.startswith("test:") for b in k.basis) for k in self.known.keys):
                 return "declared"
             return "tested"
         return "unknown"
@@ -243,13 +244,17 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
                      progress: Callable[[int, int], None] | None = None,
                      use_disabled_tests: bool = False, assume_relations_exist: bool = False,
                      conventions: Iterable[Any] | Conventions | None = None,
-                     conservative_tests: bool = False) -> ProjectAnalysis:  # fmt: skip
+                     conservative_tests: bool = False, trust_documented_grain: bool = False) -> ProjectAnalysis:  # fmt: skip
     """Infer grain for every model of a dbt project.
 
     ``trust_unique_key``  treat an incremental model's ``unique_key`` as a key of the
                           stored table even when the batch query is not provably unique on it
     ``trust_constraints`` treat (usually unenforced) ``primary_key`` / ``unique`` model
                           constraints as facts rather than as claims to verify
+    ``trust_documented_grain``  treat ``meta.grain``, ``meta.primary_key`` and ``meta.unique_key`` that name
+                          columns as keys of the model, source or seed for everything downstream. They are
+                          still checked against the inferred grain, and a unique test that follows only
+                          from one is ``declared``, not redundant: nothing else checks the claim
     ``conventions``       convention packs (built-in names, files or mappings) whose keys and
                           dependencies are assumed for the sources they match; the project can
                           also name them in ``vars: {grainlint: {conventions: [...]}}``.
@@ -265,7 +270,8 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
         manifest = load_manifest(manifest, project_dir, use_disabled_tests)
     t0 = time.time()
     pa = ProjectAnalysis(manifest)
-    ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints, assume_relations_exist)
+    ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints, assume_relations_exist,
+                   trust_documented_grain)  # fmt: skip
     if not isinstance(conventions, Conventions):
         named = list(conventions or [])
         declared = ctx.vars.get("grainlint")
@@ -297,12 +303,13 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
 class _Context:
     def __init__(self, manifest: Manifest, options: Options | None, vars: Mapping[str, Any] | None,
                  env_vars: Mapping[str, str] | None, trust_unique_key: bool, trust_constraints: bool,
-                 assume_relations_exist: bool = False):  # fmt: skip
+                 assume_relations_exist: bool = False, trust_documented_grain: bool = False):  # fmt: skip
         self.m = manifest
         self.options = options or Options()
         self.catalog = Catalog()
         self.trust_unique_key = trust_unique_key
         self.trust_constraints = trust_constraints
+        self.trust_documented_grain = trust_documented_grain
         self.assume_relations_exist = assume_relations_exist
         self.conventions = Conventions()
         self.conservative = False
@@ -377,6 +384,21 @@ class _Context:
             facts += self.m.constraints.get(node.unique_id, [])
         return facts
 
+    def _documented(self, node: Node, rel: RelType, res: ModelResult) -> list[TestFact]:
+        """The grains written in ``meta``, when they are trusted and name columns the relation can have."""
+        if not self.trust_documented_grain:
+            return []
+        out = []
+        for f in documented_keys(node):
+            missing = [c for c in f.columns if c not in rel.columns and c not in node.columns]
+            # a bare word may be prose (`grain: customer`): it needs a column of that name
+            prose = f.name == "meta.grain" and isinstance(node.meta["grain"], str)
+            if missing and (prose or not rel.open):
+                res.notes.append(f"{f.name} ({', '.join(f.columns)}) not used: no column {', '.join(missing)} is known")
+            else:
+                out.append(f)
+        return out
+
     def _apply_facts(
         self, rel: RelType, node: Node, facts: Iterable[TestFact], skip: TestFact | None = None
     ) -> RelType:
@@ -409,9 +431,10 @@ class _Context:
         base = RelType(tuple(node.columns), True, Props())
         if self.conventions:
             base = self.conventions.apply(base, self._names(node), source=True)
-        res.known = self._apply_facts(base, node, self._facts(node))
+        tested = self._apply_facts(base, node, self._facts(node))
+        res.known = self._apply_facts(tested, node, self._documented(node, tested, res))
         self._register(node, res.known)
-        self.tested.add(node.catalog_name, res.known, label=node.unique_id)
+        self.tested.add(node.catalog_name, tested, label=node.unique_id)
         return res
 
     @staticmethod
@@ -441,7 +464,10 @@ class _Context:
         res.inferred = base
         stored = self._stored(node, res, base)
         facts = self._facts(node)
-        res.known = self._apply_facts(stored, node, facts)
+        # documented grains go last, so that a key a test also asserts rests on the test; the model's own
+        # tests are judged without them, because a test is the only thing that checks the documentation
+        tested = self._apply_facts(stored, node, facts)
+        res.known = self._apply_facts(tested, node, self._documented(node, tested, res))
         if node.resource_type in ("model", "snapshot"):
             self._judge_tests(node, res, stored, facts)
             self._judge_declared(node, res, base)
@@ -620,12 +646,14 @@ class _Context:
                 tr = TestResult(f, "declared", st[0], sorted(st[1]),
                                 note="restates the incremental unique_key, which the query does not prove for a batch")  # fmt: skip
             elif st is not None and (st[0] == "strict" or not need_strict):
-                tr = TestResult(f, "proven", st[0], sorted(st[1]))
+                tr = _on_documentation(f, st) or TestResult(f, "proven", st[0], sorted(st[1]))
             else:
                 others = self._apply_facts(stored, node, facts, skip=f)
                 st2 = others.key_status(f.columns)
                 if st2 is not None and (st2[0] == "strict" or not need_strict):
-                    tr = TestResult(f, "implied", st2[0], sorted(st2[1]), note="implied by other tests on this model")
+                    tr = _on_documentation(f, st2) or TestResult(
+                        f, "implied", st2[0], sorted(st2[1]), note="implied by other tests on this model"
+                    )
                 else:
                     tr = TestResult(f, "unproven", note=lenient)
                     if st is not None:
@@ -652,11 +680,7 @@ class _Context:
                 for c in self.m.constraints.get(node.unique_id, [])
                 if c.kind == "unique"
             )
-        for key in ("grain", "primary_key", "unique_key"):
-            v = node.meta.get(key)
-            meta_cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None
-            if meta_cols and all(isinstance(c, str) and c.replace("_", "").isalnum() for c in meta_cols):
-                decls.append((f"meta.{key}", tuple(norm(c) for c in meta_cols)))
+        decls.extend((f.name, f.columns) for f in documented_keys(node))
         if res.status != "ok":
             return
         tested = {frozenset(t.columns) for t in node.tests if t.kind == "unique" and not t.where}
@@ -772,6 +796,14 @@ def _same_key(rel: RelType, k: Key, cols: frozenset[str]) -> bool:
     mistake "wider than the grain" is there to report.
     """
     return cols - rel.props.closure(()).cols <= k.cols
+
+
+def _on_documentation(test: TestFact, status: tuple[str, frozenset[str]]) -> TestResult | None:
+    """The verdict of a test whose proof needs a documented grain, or ``None`` if it needs none."""
+    if not any(b.startswith("meta:") for b in status[1]):
+        return None
+    return TestResult(test, "declared", status[0], sorted(status[1]),
+                      note="follows from a documented grain (meta), which is trusted but not checked")  # fmt: skip
 
 
 def _strictify(keys: Iterable[Key], notnull: frozenset[str]) -> list[Key]:
