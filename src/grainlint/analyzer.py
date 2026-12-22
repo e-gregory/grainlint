@@ -20,7 +20,7 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel
 
 from .props import ALL, FD, Cond, Key, Props, Range, _prune, composite
-from .relation import Catalog, RelType, format_key, format_keys, norm
+from .relation import Catalog, Hidden, RelType, format_key, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
 #: What an offline dbt render writes where a value fetched from the database belongs
@@ -42,9 +42,11 @@ class Options:
     ``cast``      casts other than to DATE/TIME/BOOLEAN keep values distinct
     ``concat``    ``a || '-' || b`` keeps (a, b) pairs distinct
     ``coalesce``  ``COALESCE(x, <literal>)`` never collides with a real value
+    ``convention``  the keys and dependencies of convention packs (:mod:`grainlint.conventions`)
+                    hold; without it the packs are ignored
     """
 
-    assume: frozenset = frozenset({"hash", "cast", "concat", "coalesce"})
+    assume: frozenset = frozenset({"hash", "cast", "concat", "coalesce", "convention"})
     #: give up on a statement after this many seconds (None: no limit)
     timeout: float | None = None
 
@@ -103,12 +105,15 @@ class JoinInfo:
     #: catalog labels of the relations feeding each side (for lineage views)
     left_tables: list[str] = field(default_factory=list)
     right_tables: list[str] = field(default_factory=list)
+    #: a fan-out whose repeated rows the same SELECT groups away without summing or counting them
+    absorbed: bool = False
     #: right-side terms that can only be NULL on an unmatched row (anti-join detection)
     _probe: frozenset = field(default=frozenset(), repr=False, compare=False)
 
     @property
     def fans_out(self) -> bool:
-        return self.cardinality in ("one_to_many", "many_to_many")
+        """A join that repeats rows; not the attachment of a single-row relation, which is reported as information."""
+        return self.cardinality in ("one_to_many", "many_to_many") and self.severity == "warning"
 
     def to_dict(self) -> dict[str, Any]:
         d = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
@@ -199,6 +204,9 @@ class Analysis:
 
 @dataclass
 class _EInfo:
+    """What is known about one expression.  ``flag``: the partition terms P when the expression is
+    TRUE exactly on the rows numbered 1 by ``ROW_NUMBER() OVER (PARTITION BY P ...)``."""
+
     term: str | None
     deps: frozenset = frozenset()
     inj: str | None = None  # 'strict' | 'lax'
@@ -211,6 +219,7 @@ class _EInfo:
     assumptions: frozenset = frozenset()
     is_col: bool = False
     node: exp.Expression | None = None
+    flag: frozenset | None = None
 
 
 @dataclass
@@ -290,6 +299,8 @@ _HASH_FUNCS = {
     "MD5", "MD5_HEX", "MD5_BINARY", "MD5_NUMBER_LOWER64", "MD5_NUMBER_UPPER64", "SHA", "SHA1", "SHA1_HEX",
     "SHA2", "SHA2_HEX", "SHA256", "SHA512", "HASH", "FARM_FINGERPRINT", "XXHASH64", "TO_HEX", "HEX",
     "HEX_ENCODE", "BASE64_ENCODE", "TO_BASE64", "SHA224", "SHA384", "MD5DIGEST",
+    # how sqlglot names Trino's md5(), sha1(), ... (binary digests) and lower(to_hex(...))
+    "MD5_DIGEST", "S_H_A1_DIGEST", "S_H_A2_DIGEST", "SHA1_DIGEST", "SHA2_DIGEST", "LOWER_HEX",
 }  # fmt: skip
 _NONDET_FUNCS = {
     "RAND", "RANDOM", "UUID", "UUID_STRING", "GEN_RANDOM_UUID", "NEWID", "GENERATE_UUID", "RANDSTR",
@@ -676,7 +687,7 @@ class Analyzer:
                     scope.aliases.setdefault(norm(e.alias), e.this)
             if sel.args.get("connect") or sel.args.get("match"):
                 scope.props = Props()
-            self._group(scope, sel)
+            self._group(scope, sel, sinfo)
             having = sel.args.get("having")
             if having is not None:
                 scope.prefer_alias = True
@@ -719,6 +730,12 @@ class Analyzer:
         scope.tables[src.alias] = src.tables
 
     def _source(self, node: exp.Expression, scope: _Scope) -> _Source:
+        src = self._source_inner(node, scope)
+        if self._local.conventions and self._assume("convention") and src.kind in ("table", "cte", "subquery", "unknown"):
+            src = _conventional(src, self._local.conventions)
+        return src
+
+    def _source_inner(self, node: exp.Expression, scope: _Scope) -> _Source:
         alias_node = node.args.get("alias")
         alias = norm(node.alias) if getattr(node, "alias", "") else ""
         col_names = [norm(c.name) for c in (alias_node.columns if isinstance(alias_node, exp.TableAlias) else [])]
@@ -762,6 +779,9 @@ class Analyzer:
                         self._unknown.add(label)
                         self._tables.add(label)
                         tables = frozenset([label])
+                        if self._assume("convention"):
+                            # a table nobody declared: a convention pack may know its key by its name
+                            rel = self._local.assumed(parts)
                 if node.args.get("pivots"):
                     rel = RelType.unknown()
                     self._issue("pivot", "PIVOT/UNPIVOT: grain not inferred", node)
@@ -808,7 +828,7 @@ class Analyzer:
             a = alias or fresh("values")
             return _mk_source(a, named(_values_rel(node, col_names)), "values", "values", frozenset())
         if isinstance(node, exp.Paren):
-            return self._source(node.this, scope)
+            return self._source_inner(node.this, scope)
         self._issue("unsupported", f"unsupported FROM item {type(node).__name__}", node)
         return _mk_source(alias or fresh("src"), RelType.unknown(), "unknown", "unknown", frozenset())
 
@@ -1010,6 +1030,10 @@ class Analyzer:
                 window=inner.window,
                 assumptions=inner.assumptions | (frozenset(["assume:cast"]) if ok else frozenset()),
             )
+        if isinstance(e, exp.Encode) and (e.args.get("charset") is None or _literal(e.args["charset"]) is not None):
+            # TO_UTF8(x), ENCODE(x, 'utf-8'): the bytes of a string, one encoding per string
+            inner = self._einfo(scope, e.this)
+            return replace(inner, term=term(), is_col=False, const=None, node=None)
         if isinstance(e, exp.Func) and _func_name(e) in _HASH_FUNCS:
             kids = self._children(scope, e)
             real = [k for k in kids if k.const is None]
@@ -1133,6 +1157,9 @@ class Analyzer:
         det = all(k.det for k in kids)
         if isinstance(e, exp.Func) and _func_name(e) in _NONDET_FUNCS:
             det = False
+        flag = self._dedup_flag(scope, e) if need_term else None
+        if flag is not None:
+            return _EInfo(term(), deps, null_free=True, det=det, window=any(k.window for k in kids), flag=flag)
         null_free = False
         if isinstance(e, (exp.Binary, exp.Not, exp.Upper, exp.Lower, exp.Trim)) and not isinstance(e, (exp.Div, exp.Mod, exp.IntDiv)):
             null_free = bool(kids) and all(k.null_free for k in kids)
@@ -1141,6 +1168,41 @@ class Analyzer:
         elif isinstance(e, (exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime)):
             null_free = True
         return _EInfo(term(), deps, null_free=null_free, det=det, window=any(k.window for k in kids))
+
+    def _dedup_flag(self, scope: _Scope, e: exp.Expression) -> frozenset | None:
+        """The partition terms P when ``e`` is ``rn = 1`` (``rn <= 1``, ``rn < 2``) for a row number over P.
+
+        ``ROW_NUMBER() OVER (PARTITION BY P ORDER BY ...) = 1 AS is_latest`` is TRUE on exactly one
+        row of each partition and never NULL, so among the rows where the flag is TRUE, P is a key.
+        ``rn`` is the window itself or a column that carries one (a key (P, rn) built by ROW_NUMBER).
+        ``CASE WHEN rn = 1 THEN TRUE ELSE FALSE END`` and ``IF(rn = 1, TRUE, FALSE)`` are the same flag.
+        """
+        if isinstance(e, exp.Case):
+            ifs = e.args.get("ifs") or []
+            if len(ifs) == 1 and e.args.get("this") is None and _literal(ifs[0].args["true"]) == "TRUE" \
+                    and e.args.get("default") is not None and _literal(e.args["default"]) == "FALSE":  # fmt: skip
+                return self._dedup_flag(scope, _unwrap(ifs[0].this))
+            return None
+        if isinstance(e, exp.If):
+            if _literal(e.args["true"]) == "TRUE" and e.args.get("false") is not None and _literal(e.args["false"]) == "FALSE":
+                return self._dedup_flag(scope, _unwrap(e.this))
+            return None
+        var = _at_most_one(e)
+        if var is None and isinstance(e, exp.EQ):
+            la, lb = _literal(e.this), _literal(e.expression)
+            if la == "1" and lb is None:
+                var = e.expression
+            elif lb == "1" and la is None:
+                var = e.this
+        if var is None:
+            return None
+        info = self._einfo(scope, var, True)
+        if info.term is None:
+            return None
+        for k in scope.props.keys:
+            if info.term in k.cols and "ROW_NUMBER" in k.basis and k.strict:
+                return k.cols - {info.term}
+        return None
 
     def _concat_skips_nulls(self, e: exp.Expression) -> bool:
         """Does this concatenation treat a NULL part as an empty string (instead of returning NULL)?
@@ -1180,7 +1242,11 @@ class Analyzer:
             deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
             return _EInfo(None, deps, det=False, window=True)
         term = self._canon(scope, e)
-        null_free = isinstance(e, (exp.Count, exp.CountIf)) or _func_name(e) in ("COUNT", "COUNT_IF", "COUNTIF")
+        null_free = isinstance(e, exp.Count) or _func_name(e) == "COUNT"
+        if isinstance(e, exp.CountIf) or _func_name(e) in ("COUNT_IF", "COUNTIF"):
+            # 0 when no row qualifies in BigQuery, Snowflake, Trino, Spark; DuckDB returns NULL for a
+            # group in which the condition is NULL on every row
+            null_free = self.dialect != "duckdb"
         return _EInfo(term, frozenset([term]), null_free=null_free, agg=True)
 
     def _window(self, scope: _Scope, w: exp.Window) -> _EInfo:
@@ -1322,6 +1388,11 @@ class Analyzer:
         p = scope.props.with_fds(fds)
         if info.null_free:
             p = p.with_notnull([term])
+        if info.flag is not None:
+            cond = Cond(term, "=", "TRUE", key=Key(info.flag, True, frozenset(["ROW_NUMBER = 1 flag"])))
+            p = replace(p, conds=p.conds + (cond,))
+        if info.const == "NULL" and not info.deps:
+            p = replace(p, conds=p.conds + (Cond(term, "null", None),))  # a remark, see Cond
         if info.const is not None and info.const != "NULL":
             consts = dict(p.consts)
             consts[term] = info.const
@@ -1643,6 +1714,9 @@ class Analyzer:
         written = jtype
         if pushed:
             jtype = "inner"
+            # the filter holds for every row of the right side that reaches the output: its conditional
+            # facts (the key behind a dedup flag) are facts of the joined relation
+            rp = self._apply(rp, pushed)
 
         R = right.alias
         l_eq: list[tuple[str, bool]] = []
@@ -1688,6 +1762,13 @@ class Analyzer:
         lp_t = self._apply(scope.props, l_facts)
         ru = _side_unique(rp_t, r_eq)
         lu = _side_unique(lp_t, l_eq)
+        # a key known only by convention is the row identity of a raw table (transaction and log
+        # index).  A join on part of it (the transaction alone) repeats rows; a join on other
+        # columns (a pool address) is a lookup the convention says nothing about: unknown
+        if ru is False and _only_conventional(rp_t, r_eq):
+            ru = None
+        if lu is False and _only_conventional(lp_t, l_eq):
+            lu = None
         # what the uniqueness of each side rests on: a key that survives because the *other*
         # side is unique depends on those facts too
         rb = _side_basis(rp_t, r_eq) if ru is True else frozenset()
@@ -1765,6 +1846,14 @@ class Analyzer:
                 info.message = f"many-to-one join: {info.right} is unique for each left row: {why}; the left grain is preserved"
             else:
                 info.message += f" ({R}: {why})"
+        if card == "one_to_many" and jtype in ("inner", "left") and not pairs and lp.single_row:
+            # one row (a total, a parameter) attached to every row of the other side with ON TRUE or a
+            # residual predicate: the result has that side's rows, each at most once
+            info.severity = "info"
+            info.message = (f"the left side ({info.left}) is a single-row relation, attached to every row of "
+                            f"{R}; the grain of {R} is preserved")  # fmt: skip
+            for a in [a for a, x in scope.multiplied.items() if x is info]:
+                del scope.multiplied[a]
         if pushed:
             info.kind = written
             shown = " AND ".join(f"{_show(f.a.term)} = {f.value}" for f in pushed)
@@ -1806,12 +1895,16 @@ class Analyzer:
                 la, lb = _literal(c.this), _literal(c.expression)
                 if (la is None) != (lb is None):
                     var, value = (c.this, lb) if la is None else (c.expression, la)
+            elif var is None and isinstance(c, exp.Column):
+                var, value = c, "TRUE"  # WHERE r.is_latest
+            elif var is None and isinstance(c, exp.Is) and not c.args.get("negate") and _literal(c.expression) == "TRUE":
+                var, value = c.this, "TRUE"
             if var is None or value in (None, "NULL"):
                 continue
             info = self._einfo(scope, var, True)
             if not info.is_col or info.term is None or self._side(scope, info, R) != "R":
                 continue
-            if info.term in numbered and (isinstance(c, exp.EQ) or _at_most_one(c) is not None) or (info.term, value) in conds:
+            if info.term in numbered and value == "1" and (isinstance(c, exp.EQ) or _at_most_one(c) is not None) or (info.term, value) in conds:
                 out.append(_Fact("const", info, value=value))
         return out
 
@@ -1918,7 +2011,7 @@ class Analyzer:
         return ji
 
     # ----------------------------------------------------------------- grouping
-    def _group(self, scope: _Scope, sel: exp.Select) -> None:
+    def _group(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo | None = None) -> None:
         group = sel.args.get("group")
         has_agg = any(_has_aggregate(e) for e in sel.expressions)
         for clause in ("having", "qualify"):
@@ -1956,7 +2049,7 @@ class Analyzer:
                     terms.append(info.term)
             scope.prefer_alias = False
         gset = frozenset(terms)
-        self._double_counting(scope, sel, gset)
+        self._double_counting(scope, sel, gset, sinfo)
         if not keyed:
             # ROLLUP / CUBE / GROUPING SETS add subtotal rows in which grouping columns are NULL:
             # no key, dependency, constant or NOT NULL fact of the input survives, and an
@@ -1977,12 +2070,19 @@ class Analyzer:
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
 
-    def _double_counting(self, scope: _Scope, sel: exp.Select, group: frozenset) -> None:
-        """SUM/AVG over columns of a relation whose rows a fan-out join repeats *within a group*.
+    def _double_counting(self, scope: _Scope, sel: exp.Select, group: frozenset, sinfo: SelectInfo | None = None) -> None:
+        """SUM/AVG/COUNT over columns of a relation whose rows a fan-out join repeats *within a group*.
 
         Rows of ``a`` (key K) appear at most once per group iff K ∪ G is a key of the joined
         relation, G being the grouping terms.  So ``orders JOIN items GROUP BY customer`` double
-        counts ``SUM(orders.amount)``, while a date-spine join grouped by the spine's date does not.
+        counts ``SUM(orders.amount)`` and ``COUNT(orders.order_id)``, while a date-spine join
+        grouped by the spine's date does not.  ``COUNT(*)`` counts the joined rows, which is what
+        it says; ``MIN``, ``MAX`` and anything ``DISTINCT`` do not care about repetition.
+
+        A fan-out join is *absorbed* by the GROUP BY when no such aggregate reads a side whose
+        rows it repeats (whether or not a row can appear twice in one group: summed into two
+        groups it is counted twice all the same).  ``orders JOIN items GROUP BY order_id`` with
+        ``SUM(items.qty)`` is the point of the join.  It is reported as information, not as a warning.
         """
         if not scope.multiplied:
             return
@@ -1991,21 +2091,28 @@ class Analyzer:
         if having is not None:
             roots.append(having.this)
         stop = (exp.Select, exp.SetOperation, exp.Window, exp.Subquery)
+        read: set[int] = set()  # joins whose repeated side some additive aggregate reads
         for root in roots:
             for n in root.walk(prune=lambda n: isinstance(n, stop)):
-                if not isinstance(n, (exp.Sum, exp.Avg)) or isinstance(n.this, exp.Distinct) or n.find(exp.Distinct):
+                if not _additive(n):
                     continue
-                aliases = scope.aliases_of(self._einfo(scope, n.this).deps)
-                if len(aliases) != 1:
-                    continue
-                (alias,) = aliases
-                ji = scope.multiplied.get(alias)
-                src = scope.sources.get(alias)
-                if ji is None or src is None:
-                    continue
-                keys = _prefixed(src).keys
-                if not keys or any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
-                    continue  # grain unknown, or each row provably appears once per group
+                arg = n.this if n.this is not None else n
+                aliases = scope.aliases_of(self._einfo(scope, arg).deps)
+                unsafe = []
+                for alias in sorted(aliases):
+                    ji = scope.multiplied.get(alias)
+                    src = scope.sources.get(alias)
+                    if ji is None or src is None:
+                        continue
+                    read.add(id(ji))
+                    keys = _prefixed(src).keys
+                    if keys and any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
+                        continue  # each row provably appears once per group
+                    if keys:
+                        unsafe.append((alias, ji))
+                if len(aliases) != 1 or not unsafe:
+                    continue  # grain unknown, or an expression over several relations: not claimed
+                alias, ji = unsafe[0]
                 self._locate(ji)
                 other = ji.right if alias != ji.right else ji.left
                 where = f" (line {ji.line})" if ji.line else ""
@@ -2017,6 +2124,14 @@ class Analyzer:
                     n,
                     "warning",
                 )
+        if sinfo is None or (sel.args.get("group") is None and not group):
+            return
+        for ji in sinfo.joins:
+            if not ji.fans_out or id(ji) in read:
+                continue
+            ji.severity = "info"
+            ji.absorbed = True
+            ji.message += "; absorbed by this SELECT's GROUP BY: no SUM, AVG or COUNT reads a side whose rows it repeats"
 
     # --------------------------------------------------------------- projection
     def _project(self, scope: _Scope, sel: exp.Select, distinct: bool) -> RelType:
@@ -2030,6 +2145,14 @@ class Analyzer:
             seen.add(name)
             outs.append((name, term))
 
+        if any(s.open for s in scope.sources.values()):
+            # ``SELECT *, ROW_NUMBER() OVER (PARTITION BY k ...)`` over a table whose columns are not
+            # known: naming k shows that the table has it, so the star stands for it too.  Read the
+            # other expressions first, or a key over k would be lost for want of an output column
+            for e in sel.expressions:
+                inner = _unwrap(e)
+                if not isinstance(inner, exp.Star) and not (isinstance(inner, exp.Column) and isinstance(inner.this, exp.Star)):
+                    self._term(scope, e)
         for i, e in enumerate(sel.expressions):
             inner = _unwrap(e)
             star = inner if isinstance(inner, exp.Star) else None
@@ -2081,6 +2204,8 @@ class Analyzer:
             if term in first:
                 dup = f"(={name})"
                 extra += [FD(frozenset([term]), frozenset([dup]), nn_rhs=True), FD(frozenset([dup]), frozenset([term]), nn_rhs=True)]
+                if any(c.op == "null" and c.term == term for c in props.conds):
+                    props = replace(props, conds=props.conds + (Cond(dup, "null", None),))
                 if term in props.notnull:
                     props = props.with_notnull([dup])
                 if term in props.consts:
@@ -2096,6 +2221,9 @@ class Analyzer:
             props = replace(props, keys=(), conds=(), ranges=())
         p = props.project(visible)
         mapping = {term: name for name, term in final}
+        hidden = None
+        if not p.keys and not distinct:
+            hidden = self._hidden(scope, props, frozenset(visible), mapping)
         p = p.rename(mapping)
         cols = tuple(name for name, _ in final)
         if distinct:
@@ -2105,7 +2233,29 @@ class Analyzer:
                 allk = Key(frozenset(cols), True, frozenset(["DISTINCT"]))
                 tmp = replace(p, keys=p.keys + (allk,))
                 p = replace(p, keys=tuple(_prune(list(p.keys) + tmp.candidate_keys(list(cols)))))
-        return RelType(cols, open_, p)
+        return RelType(cols, open_, p, hidden)
+
+    def _hidden(self, scope: _Scope, props: Props, visible: frozenset, mapping: dict[str, str]) -> Hidden | None:
+        """The row identity a SELECT list leaves out (see :class:`~grainlint.relation.Hidden`)."""
+        base = next(iter(scope.sources.values()), None)
+        plain = base is not None and not scope.grouped and not scope.exploded
+        keys = [k for k in _prefixed(base).keys if k.cols and ALL not in k.cols] if plain else []
+        if not keys:
+            # GROUP BY, or a ROW_NUMBER over rows nothing is known about: the keys made here
+            keys = [k for k in props.keys if k.cols and ALL not in k.cols]
+        # Otherwise only the relation read first counts.  If its key is selected, what is unknown is
+        # whether a join repeats its rows, and that is the join's finding (GL02, GL03), not this one
+        if keys:
+            shown = props.closure(visible).cols  # selected, or fixed by what is selected (constants, equalities)
+            k = min(keys, key=lambda k: (len(k.cols - shown), not k.strict, len(k.cols), sorted(k.cols)))
+            missing = sorted(k.cols - shown)
+            if not missing:
+                return None
+            cols = sorted(k.cols)
+            return Hidden(tuple(mapping.get(c, _show(c)) for c in cols), tuple(_show(c) for c in missing), k.strict, k.basis)
+        if not plain:
+            return None
+        return base.rel.hidden  # no key here either: the rows are still those of the relation read first
 
 
 # --------------------------------------------------------------------------- helpers
@@ -2209,6 +2359,17 @@ def _has_aggregate(e: exp.Expression) -> bool:
     return False
 
 
+def _additive(n: exp.Expression) -> bool:
+    """An aggregate whose result changes when an input row is repeated: SUM, AVG, COUNT(x), COUNTIF."""
+    if isinstance(n, (exp.Sum, exp.Avg)):
+        return not isinstance(n.this, exp.Distinct) and n.find(exp.Distinct) is None
+    if isinstance(n, exp.Count):
+        arg = n.this
+        return arg is not None and not isinstance(arg, (exp.Star, exp.Distinct)) and _literal(arg) is None \
+            and n.find(exp.Distinct) is None  # fmt: skip
+    return isinstance(n, exp.CountIf)
+
+
 def _is_row_number(node: exp.Expression | None) -> bool:
     return isinstance(node, exp.Window) and isinstance(node.this, exp.RowNumber)
 
@@ -2272,6 +2433,12 @@ def _case_null_free(e: exp.Expression, nf) -> bool:
 
 def _mk_source(alias: str, rel: RelType, name: str, kind: str, tables: frozenset) -> _Source:
     return _Source(alias, rel, dict.fromkeys(rel.all_columns()), name, kind, tables)
+
+
+def _conventional(src: _Source, conventions) -> _Source:
+    """``src`` with the dependencies a convention pack states for every relation (``scope: any``)."""
+    rel = conventions.apply(src.rel, [src.name], source=False)
+    return src if rel is src.rel else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables)
 
 
 def _prefixed(src: _Source) -> Props:
@@ -2355,6 +2522,15 @@ def _side_unique(p: Props, eq: Sequence[tuple[str, bool]]) -> bool | None:
     return False
 
 
+def _only_conventional(p: Props, eq: Sequence[tuple[str, bool]]) -> bool:
+    """Every key of this side is assumed by a convention pack, and the join columns touch none of them."""
+    keys = [k for k in p.keys if ALL not in k.cols]
+    if not keys or not all(any(b.startswith("convention:") for b in k.basis) for k in keys):
+        return False
+    joined = p.closure([t for t, _ in eq], assume_nn=[t for t, null_safe in eq if not null_safe]).cols
+    return not any(k.cols & joined for k in keys)
+
+
 def _side_basis(p: Props, eq: Sequence[tuple[str, bool]]) -> frozenset:
     """The facts behind ``_side_unique(p, eq) is True``."""
     terms = [t for t, _ in eq]
@@ -2430,17 +2606,19 @@ def _full(lp: Props, rp: Props, l_wild, r_wild, ru, lu, l_eq, r_eq, pairs, scope
     fds = _anchored(list(lp.fds) + lp.keys_as_fds(l_wild), lp.notnull)
     fds += _anchored(list(rp.fds) + rp.keys_as_fds(r_wild), rp.notnull)
     notnull: set[str] = set()
+    merged = []
+    for a, b in pairs:
+        # the merged column of USING (and COALESCE(l.k, r.k) written out) is a value of both sides,
+        # whether or not the join is one-to-one: a later join on it has an equality condition
+        m = f"(COALESCE({a}, {b}))"
+        scope.full_terms.add(m)
+        merged.append(m)
+        scope.registered.add(m)
+        scope.term_deps[m] = frozenset([a, b])
+        fds.append(FD(frozenset([a, b]), frozenset([m])))
+        if a in lp.notnull and b in rp.notnull:
+            notnull.add(m)
     if pairs and both_unique:
-        merged = []
-        for a, b in pairs:
-            m = f"(COALESCE({a}, {b}))"
-            scope.full_terms.add(m)
-            merged.append(m)
-            scope.registered.add(m)
-            scope.term_deps[m] = frozenset([a, b])
-            fds.append(FD(frozenset([a, b]), frozenset([m])))
-            if a in lp.notnull and b in rp.notnull:
-                notnull.add(m)
         strict = all(m in notnull for m in merged)
         basis = frozenset().union(*[k.basis for k in lk[:1] + rk[:1]])
         keys.append(Key(frozenset(merged), strict, basis | frozenset(["FULL JOIN on both keys"])))
@@ -2509,6 +2687,10 @@ def _explode_rel(node: exp.Expression, names: Sequence[str]) -> RelType:
     return RelType(tuple(names), not names, Props())
 
 
+#: the part of a UNION ALL's row identity that is not a column
+BRANCH = "<UNION ALL branch>"
+
+
 def _positional(rel: RelType, cols: Sequence[str]) -> Props:
     """Re-express ``rel``'s facts under the column names ``cols`` (by position)."""
     return rel.props.rename(dict(zip(rel.columns, cols)))
@@ -2551,7 +2733,29 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
     if distinct:
         keys.append(Key(frozenset(cols), True, frozenset(["UNION"])))
     fds = tuple(FD(frozenset(), frozenset([c])) for c in consts)
-    return RelType(cols, False, Props(tuple(_prune(keys)), fds, notnull, consts))
+    out = Props(tuple(_prune(keys)), fds, notnull, consts)
+    # remarks for diagnostics (see Cond): a literal NULL column of any branch, and keys that hold
+    # in every branch of a UNION ALL without holding across the branches
+    remarks = {(c.term, c.op, c.value): c for p in ps for c in p.conds if c.op == "null" and c.term not in notnull}
+    if len(rels) > 1 and not distinct:
+        for k in ps[0].keys:
+            if not k.cols or ALL in k.cols or out.key_status(k.cols):
+                continue
+            sts = [p.key_status(k.cols) for p in ps]
+            if all(sts):
+                key = Key(k.cols, all(s[0] == "strict" for s in sts), frozenset().union(*[s[1] for s in sts]))
+                remarks[(min(k.cols), "union", str(len(rels)))] = Cond(min(k.cols), "union", str(len(rels)), key=key)
+    for p in ps if len(rels) == 1 or distinct else ():
+        for c in p.conds:
+            if c.op == "union":
+                remarks.setdefault((c.term, c.op, c.value), c)
+    hidden = None
+    per_branch = [c.key for c in remarks.values() if c.op == "union" and c.key is not None]
+    if per_branch and not out.keys:
+        # the rows are one per (key, branch), and which branch a row came from is not a column
+        k = min(per_branch, key=lambda k: (len(k.cols), sorted(k.cols)))
+        hidden = Hidden(tuple(sorted(k.cols)) + (BRANCH,), (BRANCH,), k.strict, k.basis)
+    return RelType(cols, False, replace(out, conds=tuple(remarks.values())), hidden)
 
 
 def _except_intersect_rel(left: RelType, right: RelType, intersect: bool, distinct: bool) -> RelType:

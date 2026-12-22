@@ -54,21 +54,44 @@ def _project(args: argparse.Namespace):
         raise SystemExit(f"manifest not found: {path} (run `dbt parse` or pass --manifest)")
     manifest = load_manifest(path, args.project_dir, use_disabled_tests=getattr(args, "use_disabled_tests", False))
     variables = json.loads(args.vars) if getattr(args, "vars", None) else None
+    try:
+        return _analyze(analyze_manifest, manifest, args, variables)
+    except ValueError as e:  # an unknown convention pack, a malformed rule
+        raise SystemExit(str(e)) from e
+
+
+def _analyze(analyze_manifest, manifest, args: argparse.Namespace, variables):
     return analyze_manifest(
         manifest, options=_options(args), vars=variables, select=getattr(args, "select", None) or None,
         trust_unique_key=not getattr(args, "no_trust_unique_key", False),
         trust_constraints=getattr(args, "trust_constraints", False),
         assume_relations_exist=getattr(args, "assume_relations_exist", False),
+        conventions=getattr(args, "conventions", None) or None,
+        conservative_tests=getattr(args, "conservative_tests", False),
     )  # fmt: skip
 
 
 def _catalog(args: argparse.Namespace) -> tuple[Catalog, str | None]:
     if args.catalog:
-        return load_catalog(args.catalog), None
+        cat = load_catalog(args.catalog)
+        if getattr(args, "conventions", None):
+            from .conventions import load_conventions
+
+            cat.conventions = load_conventions(args.conventions)
+        return cat, None
     if args.manifest:
         pa = _project(args)
-        return pa.catalog(), pa.manifest.dialect
-    return Catalog(), None
+        cat, dialect = pa.catalog(), pa.manifest.dialect
+    else:
+        cat, dialect = Catalog(), None
+    if getattr(args, "conventions", None) and not args.manifest:
+        from .conventions import load_conventions
+
+        try:
+            cat.conventions = load_conventions(args.conventions)
+        except ValueError as e:
+            raise SystemExit(str(e)) from e
+    return cat, dialect
 
 
 def cmd_sql(args: argparse.Namespace) -> int:
@@ -187,7 +210,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--strict", action="store_true", help="use no assumptions (hash/cast/concat/coalesce injectivity)")
+        sp.add_argument("--strict", action="store_true",
+                        help="use no assumptions (hash/cast/concat/coalesce injectivity, convention packs)")  # fmt: skip
+        sp.add_argument("--conventions", action="append", metavar="PACK",
+                        help="assume the keys a naming convention gives undeclared tables: a built-in pack (dune) "
+                             "or a YAML/JSON file of rules; repeatable")  # fmt: skip
         sp.add_argument("--fail-on", action="append", choices=FAIL_CHOICES, help="exit 1 when this kind of finding exists")
 
     def dbt_args(sp: argparse.ArgumentParser) -> None:
@@ -197,6 +224,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-trust-unique-key", action="store_true",
                         help="do not take an incremental model's unique_key as the table's key unless the SQL proves it")  # fmt: skip
         sp.add_argument("--trust-constraints", action="store_true", help="treat model contract constraints as facts")
+        sp.add_argument("--conservative-tests", action="store_true",
+                        help="count a unique test as redundant only when its proof rests on upstream tests, "
+                             "not on the grain inferred from the SQL of an upstream table")  # fmt: skip
         sp.add_argument("--assume-relations-exist", action="store_true",
                         help="offline rendering: answer adapter.get_relation with 'it exists' instead of reporting "
                              "the model as needs-database")  # fmt: skip

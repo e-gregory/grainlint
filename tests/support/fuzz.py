@@ -320,9 +320,15 @@ class QueryGen:
                 del glue
                 sql = f"select {proj} {sql_from}{where} qualify {fn} over {over} {cmp}"
                 return sql, o
-            inner = f"select {proj}, {fn} over {over} as rn {sql_from}{where}"
             a = self.fresh("w")
             keep = [x for x in o if rng.random() < 0.9] or o[:1]
+            if rng.random() < 0.3:
+                # a boolean "is the first row of its partition" flag, filtered (or not) by the outer query
+                flag = rng.choice([f"{fn} over {over} {cmp}", f"case when {fn} over {over} {cmp} then true else false end"])
+                inner = f"select {proj}, {flag} as flag {sql_from}{where}"
+                test = rng.choice(["flag", "flag", "flag = true", "flag is true", "not flag", "flag = false", "flag or flag is null"])
+                return f"select {', '.join(keep)} from ({inner}) as {a} where {test}", keep
+            inner = f"select {proj}, {fn} over {over} as rn {sql_from}{where}"
             return f"select {', '.join(keep)} from ({inner}) as {a} where rn {cmp}", keep
         # plain / distinct
         n = width or rng.randint(1, 5)

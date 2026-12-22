@@ -190,7 +190,8 @@ def test_unproven_unique_key_is_trusted_by_default_and_labelled():
     m.unique("down", "customer_id")
     pa = analyze_manifest(m.data)
     (d,) = pa.by_name("inc").declared
-    assert d.verdict == "unknown" and d.tested
+    # raw_orders is one row per id, and id is not selected: nothing makes customer_id unique
+    assert d.verdict == "unproven" and d.tested and "one row per (raw_orders.id)" in d.detail
     # the model's own test only restates the config: it is the thing that checks it, so it is not redundant
     assert [t.verdict for t in pa.by_name("inc").tests] == ["declared"]
     (t,) = pa.by_name("down").tests
@@ -240,7 +241,7 @@ def test_contract_constraints_are_checked_not_trusted_by_default():
     pa = analyze_manifest(m.data)
     assert pa.by_name("c").grain == "unknown"
     (d,) = pa.by_name("c").declared
-    assert d.source.startswith("constraint") and d.verdict == "unknown"
+    assert d.source.startswith("constraint") and d.verdict == "unproven" and "raw_orders.id is not selected" in d.detail
     assert analyze_manifest(m.data, trust_constraints=True).by_name("c").grain == "(customer_id)"
 
 
@@ -330,3 +331,26 @@ def test_model_order_does_not_depend_on_the_order_of_the_manifest():
     assert [r.name for r in again.results.values()] == names
     assert names.index("order_items") > max(names.index("orders"), names.index("items"))
     assert again.by_name("order_items").grain == "(line_no, order_id)"
+
+
+def test_a_dedup_flag_built_in_a_staging_model_is_a_key_once_filtered_downstream():
+    # Fivetran: stg_x has `row_number() over (partition by id ...) = 1 as is_most_recent_record`
+    m = Mini()
+    m.source("raw", "account_history", ["id", "name", "updated_at"])
+    m.source("raw", "messages", ["message_id", "account_id"])
+    m.model("stg_history", "select id as account_id, name, updated_at, "
+                           "row_number() over (partition by id order by updated_at desc) = 1 as is_most_recent_record "
+                           'from "raw"."raw"."account_history"')  # fmt: skip
+    m.model("stg_messages", 'select message_id, account_id from "raw"."raw"."messages"')
+    m.unique("stg_messages", "message_id")
+    m.not_null("stg_messages", "message_id")
+    joined = ('select m.message_id, h.name from "db"."main"."stg_messages" m left join {h} h on h.account_id = m.account_id')
+    m.model("every_version", joined.format(h='"db"."main"."stg_history"'), deps=["stg_messages", "stg_history"])
+    m.model("latest", joined.format(h='(select * from "db"."main"."stg_history" where is_most_recent_record)'),
+            deps=["stg_messages", "stg_history"])  # fmt: skip
+    pa = analyze_manifest(m.data)
+    assert pa.by_name("stg_history").inferred.describe() == "unknown"
+    assert [j.cardinality for j in pa.by_name("every_version").joins] == ["unknown"]
+    assert pa.by_name("every_version").inferred.describe() == "unknown"
+    assert [j.cardinality for j in pa.by_name("latest").joins] == ["many_to_one"]
+    assert pa.by_name("latest").inferred.describe() == "(message_id)"

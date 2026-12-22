@@ -97,3 +97,11 @@ def test_distinct_basis(g):
 def test_star_in_aggregate_reports_issue(g):
     a = g("select *, count(*) from orders group by order_id")
     assert "star-in-aggregate" in [i.code for i in a.issues]
+
+
+def test_count_if_is_not_null_except_in_duckdb(g):
+    # DuckDB's count_if returns NULL for a group in which the condition is NULL on every row
+    sql = "select customer_id, count_if(amount > 5) as n, count(amount) as c from orders group by 1"
+    assert "n" in g(sql, "snowflake").rel.props.notnull
+    assert "n" not in g(sql, "duckdb").rel.props.notnull
+    assert "c" in g(sql, "duckdb").rel.props.notnull

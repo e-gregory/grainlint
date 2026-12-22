@@ -92,6 +92,12 @@ class Cond:
     ``op`` is ``"="`` (value is a canonical literal) or ``"is_null"``.
     Used for ``COUNT(*) OVER (PARTITION BY p) = 1`` and for dbt snapshots
     (``dbt_valid_to IS NULL`` selects one row per ``unique_key``).
+
+    Two further ``op`` values are never activated by a filter.  They are remarks that travel
+    with the relation through projections and renames, for diagnostics about declared keys:
+
+    ``"union"``  ``key`` holds within each of ``value`` UNION ALL branches, but not across them
+    ``"null"``   ``term`` is a literal NULL (in at least one UNION ALL branch)
     """
 
     term: str
