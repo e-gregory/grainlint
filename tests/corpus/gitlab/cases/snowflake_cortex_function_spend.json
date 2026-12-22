@@ -1,0 +1,38 @@
+{
+ "catalog": {
+  "\"PREP\".snowflake.snowflake_contract_rates_source": {
+   "columns": [
+    "contract_rate_effective_date",
+    "contract_rate"
+   ],
+   "open": false
+  },
+  "\"PREP\".snowflake.snowflake_cortex_functions_usage_history_source": {
+   "columns": [
+    "cortex_function_start_at",
+    "cortex_function_end_at",
+    "cortex_function_name",
+    "cortex_model_name",
+    "warehouse_id",
+    "cortex_function_token_credits",
+    "cortex_function_tokens"
+   ],
+   "keys": [
+    [
+     "cortex_function_name",
+     "cortex_function_start_at",
+     "cortex_model_name",
+     "warehouse_id"
+    ]
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "snowflake_cortex_function_spend",
+ "path": "models/workspaces/workspace_data/snowflake/snowflake_cortex_function_spend.sql",
+ "sql": "WITH source AS (\n  SELECT *\n  FROM \"PREP\".snowflake.snowflake_cortex_functions_usage_history_source\n\n),\n\nrates AS (\n  SELECT \n    *, \n    LEAD(contract_rate_effective_date, 1, DATEADD('day',1,CURRENT_DATE())) OVER (ORDER BY contract_rate_effective_date) AS next_contract_rate_effective_date\n  FROM \"PREP\".snowflake.snowflake_contract_rates_source\n),\n\n\ninclude_rates AS (\n\n  SELECT\n    source.cortex_function_start_at,\n    source.cortex_function_end_at,\n    source.cortex_function_name,\n    source.cortex_model_name,\n    source.cortex_function_token_credits,\n    source.cortex_function_tokens,\n    source.cortex_function_token_credits * rates.contract_rate AS dollars_used,\n  FROM source\n  LEFT JOIN rates\n    ON source.cortex_function_start_at BETWEEN rates.contract_rate_effective_date AND rates.next_contract_rate_effective_date\n\n)\n\nSELECT *\nFROM include_rates",
+ "why": [
+  "join-unknown"
+ ]
+}

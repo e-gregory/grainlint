@@ -1,0 +1,102 @@
+{
+ "catalog": {
+  "\"PREP\".sensitive.bamboohr_employment_status_xf": {
+   "columns": [
+    "employee_id",
+    "employment_status",
+    "termination_type",
+    "is_rehire",
+    "next_employment_status",
+    "valid_from_date",
+    "valid_to_date"
+   ],
+   "keys": [
+    [
+     "employee_id",
+     "employment_status",
+     "valid_from_date"
+    ]
+   ],
+   "not_null": [
+    "employee_id",
+    "employment_status",
+    "is_rehire",
+    "valid_from_date"
+   ],
+   "open": false
+  },
+  "\"PREP\".workday.blended_directory_source": {
+   "columns": [
+    "employee_id",
+    "work_email",
+    "full_name",
+    "job_title",
+    "supervisor",
+    "uploaded_at",
+    "source_system",
+    "unique_filter_key",
+    "sort_order"
+   ],
+   "keys": [
+    [
+     "unique_filter_key"
+    ],
+    [
+     "employee_id",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "sort_order",
+    "source_system",
+    "unique_filter_key"
+   ],
+   "open": false
+  },
+  "\"PREP\".workday.blended_job_info_source": {
+   "columns": [
+    "employee_id",
+    "job_title",
+    "effective_date",
+    "department",
+    "division",
+    "entity",
+    "reports_to",
+    "uploaded_at",
+    "job_sequence",
+    "source_system",
+    "unique_filter_key",
+    "sort_order"
+   ],
+   "keys": [
+    [
+     "unique_filter_key"
+    ],
+    [
+     "effective_date",
+     "employee_id",
+     "job_sequence"
+    ]
+   ],
+   "not_null": [
+    "effective_date",
+    "job_sequence",
+    "sort_order",
+    "source_system",
+    "unique_filter_key"
+   ],
+   "open": false
+  },
+  "\"RAW\".sheetload.job_roles_prior_to_2020_02": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "bamboohr_job_info",
+ "path": "models/legacy/bamboohr/sensitive/bamboohr_job_info.sql",
+ "sql": "WITH source AS (\n  SELECT * \n  FROM \"PREP\".workday.blended_job_info_source\n),\n\nemployee_name AS (\n  SELECT * \n  FROM \"PREP\".workday.blended_directory_source\n  QUALIFY ROW_NUMBER() OVER(PARTITION BY employee_id ORDER BY uploaded_at DESC) = 1\n  AND ROW_NUMBER() OVER(PARTITION BY full_name ORDER BY uploaded_at DESC) = 1\n),\n\nbamboohr_employment_status AS (\n  \n    SELECT\n      employee_id,\n      valid_from_date,\n      DATEADD(day,1,valid_from_date) AS valid_to_date ---adding a day to capture termination date\n    FROM \"PREP\".sensitive.bamboohr_employment_status_xf  \n    WHERE employment_status = 'Terminated'\n\n),\n\nsheetload_job_roles AS (\n\n    SELECT *\n    FROM \"RAW\".sheetload.job_roles_prior_to_2020_02\n\n),\n\ncleaned AS (\n\n    SELECT \n      job_sequence,\n      source.employee_id,\n      source.job_title,\n      source.effective_date, --the below case when statement is also used in employee_directory_analysis until we upgrade to 0.14.0 of dbt\n      employee_name.employee_id AS reports_to_id,\n      CASE WHEN division = 'Alliances' THEN 'Alliances'\n           WHEN division = 'Customer Support' THEN 'Customer Support'\n           WHEN division = 'Customer Service' THEN 'Customer Success'\n           WHEN department = 'Data & Analytics' THEN 'Business Operations'\n           ELSE NULLIF(department, '') END                                      AS department,\n      CASE WHEN department = 'Meltano' THEN 'Meltano'\n           WHEN division = 'Employee' THEN null\n           WHEN division = 'Contractor ' THEN null\n           WHEN division = 'Alliances' Then 'Sales'\n           WHEN division = 'Customer Support' THEN 'Engineering'\n           WHEN division = 'Customer Service' THEN 'Sales'\n           ELSE NULLIF(division, '') END                                        AS division,\n      entity,\n      reports_to,\n      (LAG(DATEADD('day',-1,source.effective_date), 1) OVER (PARTITION BY source.employee_id ORDER BY source.effective_date DESC, job_sequence DESC)) AS effective_end_date\n    FROM source\n    LEFT JOIN employee_name\n      ON employee_name.full_name = source.reports_to\n\n    \n),\n\njoined AS (\n\n    SELECT \n      cleaned.job_sequence,\n      cleaned.employee_id,\n      cleaned.job_title,\n      cleaned.reports_to_id,\n      cleaned.effective_date,\n      COALESCE(bamboohr_employment_status.valid_from_date, cleaned.effective_end_date) as effective_end_date,\n      cleaned.department,\n      cleaned.division,\n      cleaned.entity,\n      cleaned.reports_to,\n      sheetload_job_roles.job_role --- This will only appear for records prior to 2020-02-28 -- after this data populates in bamboohr_job_role\n    FROM cleaned\n    LEFT JOIN sheetload_job_roles\n      ON sheetload_job_roles.job_title = cleaned.job_title\n    LEFT JOIN bamboohr_employment_status\n      ON bamboohr_employment_status.employee_id = cleaned.employee_id \n      AND bamboohr_employment_status.valid_from_date BETWEEN cleaned.effective_date AND COALESCE(cleaned.effective_end_date, date_trunc('week', dateadd(week, 3, CURRENT_DATE)))\n\n)\n\nSELECT *\nFROM joined",
+ "why": [
+  "join-range"
+ ]
+}

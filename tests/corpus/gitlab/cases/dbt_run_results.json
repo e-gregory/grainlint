@@ -1,0 +1,75 @@
+{
+ "catalog": {
+  "\"PREP\".dbt.dbt_model_source": {
+   "columns": [
+    "unique_id",
+    "name",
+    "alias",
+    "database_name",
+    "schema_name",
+    "package_name",
+    "tags",
+    "references",
+    "run_unique_key",
+    "dbt_version",
+    "schema_version",
+    "generated_at",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "run_unique_key"
+    ]
+   ],
+   "not_null": [
+    "run_unique_key",
+    "unique_id"
+   ],
+   "open": false
+  },
+  "\"PREP\".dbt.dbt_run_results_source": {
+   "columns": [
+    "model_execution_time",
+    "model_unique_id",
+    "status",
+    "message",
+    "compilation_started_at",
+    "compilation_completed_at",
+    "uploaded_at",
+    "dbt_version",
+    "schema_version",
+    "generated_at",
+    "run_unique_key"
+   ],
+   "keys": [
+    [
+     "compilation_completed_at",
+     "compilation_started_at",
+     "dbt_version",
+     "generated_at",
+     "message",
+     "model_execution_time",
+     "model_unique_id",
+     "run_unique_key",
+     "schema_version",
+     "status",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "dbt_version",
+    "message",
+    "run_unique_key",
+    "status"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "dbt_run_results",
+ "path": "models/workspaces/workspace_data/dbt/dbt_run_results.sql",
+ "sql": "WITH run_results AS (\n\n    SELECT *\n    FROM \"PREP\".dbt.dbt_run_results_source\n\n), models AS (\n\n    SELECT *\n    FROM \"PREP\".dbt.dbt_model_source\n\n), joined AS (\n\n    SELECT\n      run_results.model_execution_time,\n      run_results.model_unique_id,\n      run_results.status                     AS run_status,\n      run_results.message                    AS run_message,\n      run_results.compilation_started_at,\n      run_results.compilation_completed_at,\n      run_results.uploaded_at,\n      models.name                            AS model_name,\n      models.alias                           AS model_alias,\n      models.database_name,\n      models.schema_name,\n      models.package_name,\n      models.tags                            AS model_tags,\n      models.references                      AS model_references\n    FROM run_results\n    INNER JOIN models\n      ON run_results.model_unique_id = models.unique_id\n\n)\n\nSELECT *\nFROM joined",
+ "why": [
+  "join-many_to_many"
+ ]
+}

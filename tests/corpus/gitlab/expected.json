@@ -1,0 +1,1089 @@
+{
+ "airflow_dag_run": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "bamboohr_directionary_bonuses_xf": {
+  "double_counting": [],
+  "grain": "(bonus_date, employee_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "bamboohr_discretionary_bonuses": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    20,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "bamboohr_job_info": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    55,
+    "many_to_one"
+   ],
+   [
+    76,
+    "unknown"
+   ],
+   [
+    78,
+    "range"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "bamboohr_metafields_source": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    14,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "bamboohr_missing_emergency_contact_alert": {
+  "double_counting": [],
+  "grain": "(employee_id)",
+  "joins": [
+   [
+    32,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "bdg_epic_user_request": {
+  "double_counting": [],
+  "grain": "(dim_crm_account_id, dim_crm_opportunity_id, dim_epic_sk, dim_ticket_id, epic_id, is_request_priority_empty, is_user_request_only_in_collaboration_project, link_last_updated_at, link_type, request_priority)",
+  "joins": [
+   [
+    19,
+    "anti"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "bdg_issue_user_request": {
+  "double_counting": [],
+  "grain": "(dim_crm_account_id, dim_crm_opportunity_id, dim_issue_sk, dim_ticket_id, is_request_priority_empty, is_user_request_only_in_collaboration_project, issue_id, link_last_updated_at, link_type, request_priority)",
+  "joins": [
+   [
+    19,
+    "anti"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "blended_employee_locality": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    24,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "categories_yaml_acquisitions_source": {
+  "double_counting": [],
+  "grain": "(acquisition_key, category_name, category_stage, rank, snapshot_date)",
+  "joins": [
+   [
+    19,
+    "explode"
+   ],
+   [
+    20,
+    "explode"
+   ],
+   [
+    21,
+    "cross"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "category_handbook_people_group_merge_requests": {
+  "double_counting": [],
+  "grain": "(merge_request_created_at, merge_request_iid, merge_request_last_edited_at, merge_request_merged_at, merge_request_path, merge_request_state, merge_request_updated_at)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "category_marketing_security_merge_requests": {
+  "double_counting": [],
+  "grain": "(merge_request_created_at, merge_request_iid, merge_request_last_edited_at, merge_request_merged_at, merge_request_path, merge_request_state, merge_request_updated_at)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "clari_fields_source": {
+  "double_counting": [],
+  "grain": "(field_id)",
+  "joins": [
+   [
+    19,
+    "explode"
+   ],
+   [
+    28,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "customer_account_company": {
+  "double_counting": [],
+  "grain": "(ultimate_parent_id)",
+  "joins": [
+   [
+    31,
+    "many_to_many"
+   ],
+   [
+    35,
+    "many_to_one"
+   ],
+   [
+    37,
+    "many_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "dbt_failing_tests": {
+  "double_counting": [],
+  "grain": "(test_unique_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dbt_run_results": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    29,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "dbt_snapshot_successful_load_days": {
+  "double_counting": [],
+  "grain": "(successful_load_at, table_name)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dbt_test_results": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    27,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "demandbase_account_source": {
+  "double_counting": [],
+  "grain": "(account_domain, account_id, account_name, partition_date)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dim_behavior_browser": {
+  "double_counting": [],
+  "grain": "(browser_engine, browser_language, browser_major_version, browser_minor_version, browser_name, dim_behavior_browser_sk)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dim_behavior_event": {
+  "double_counting": [],
+  "grain": "(clean_event_label, dim_behavior_event_sk, environment, event, event_action, event_category, event_label, event_name, event_property, platform)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dim_behavior_operating_system": {
+  "double_counting": [],
+  "grain": "(device_type, dim_behavior_operating_system_sk, is_device_mobile, os, os_manufacturer, os_name, os_timezone)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dim_contact_email": {
+  "double_counting": [],
+  "grain": "(dim_contact_email_id) | (email)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "dim_subscription_snapshot_model": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    23,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "dim_user_snapshot": {
+  "double_counting": [],
+  "grain": "(dim_user_id) | (dim_user_sk) | (user_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "employee_locality": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    24,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "engineering_nvd_data": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "engineering_red_master_stats": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    11,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "fct_behavior_structured_event_ai_gateway": {
+  "double_counting": [],
+  "grain": "(behavior_at, behavior_structured_event_pk)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "fct_behavior_structured_event_experiment": {
+  "double_counting": [],
+  "grain": "(behavior_at, behavior_structured_event_pk)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "fct_behavior_structured_event_redis_hll_counters": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    63,
+    "many_to_one"
+   ],
+   [
+    65,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_board_labels_source": {
+  "double_counting": [],
+  "grain": "(board_label_relation_id)?",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_ci_build_trace_chunks_source": {
+  "double_counting": [],
+  "grain": "(ci_build_id)?",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_cluster_groups_source": {
+  "double_counting": [],
+  "grain": "(cluster_group_id)?",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_issuable_severities_source": {
+  "double_counting": [],
+  "grain": "(issue_severity_id)?",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_namespaces": {
+  "double_counting": [],
+  "grain": "(namespace_id)",
+  "joins": [
+   [
+    20,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_programming_languages_source": {
+  "double_counting": [],
+  "grain": "(programming_language_id)?",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_project_historical_monthly": {
+  "double_counting": [],
+  "grain": "(project_id, snapshot_month)",
+  "joins": [
+   [
+    22,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "gitlab_dotcom_user_details_snapshots": {
+  "double_counting": [],
+  "grain": "(user_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "gong_cloud_call_transcripts_source": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    24,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "gong_cloud_conversation_trackers_source": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    25,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "google_analytics_4_user_audiences_source": {
+  "double_counting": [],
+  "grain": "(audience_id, audience_membership_expiry_timestamp_micros, audience_membership_start_timestamp_micros, audience_name, audience_npa, date_part, pseudo_user_id)",
+  "joins": [
+   [
+    21,
+    "cross"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "greenhouse_interviewers_source": {
+  "double_counting": [],
+  "grain": "(interviewer_name)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "greenhouse_opening_custom_fields": {
+  "double_counting": [],
+  "grain": "(job_opening_id)",
+  "joins": [
+   [
+    26,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "hackerone": {
+  "double_counting": [],
+  "grain": "(id)",
+  "joins": [
+   [
+    18,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "handbook_merge_requests_files": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    16,
+    "cross"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "haproxy_backend_ratio_daily": {
+  "double_counting": [],
+  "grain": "(backend_category, date_day)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "hyperproof_roles_source": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    13,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "internal_merge_request_diffs": {
+  "double_counting": [],
+  "grain": "(merge_request_diff_id)",
+  "joins": [
+   [
+    17,
+    "many_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "map_free_instances_to_crm_account": {
+  "double_counting": [],
+  "grain": "(extracted_name, extracted_name_cleaned, host_name, host_name_chopped, is_educational, is_ip, last_date_host_name_seen, match, match_count, match_quality, matched_crm_account_name, matched_dim_crm_account_id, processed_date, source)",
+  "joins": [
+   [
+    40,
+    "many_to_one"
+   ],
+   [
+    61,
+    "anti"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "map_ip_to_country": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    55,
+    "cross"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "map_namespace_internal": {
+  "double_counting": [],
+  "grain": "(ultimate_parent_namespace_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "map_team_member_snowflake_user": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    17,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "marketing_site_merge_requests_files": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    16,
+    "cross"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "mart_cdot_invoices_manual_intervention_monthly": {
+  "double_counting": [],
+  "grain": "(period)",
+  "joins": [
+   [
+    56,
+    "anti"
+   ],
+   [
+    58,
+    "anti"
+   ],
+   [
+    60,
+    "anti"
+   ],
+   [
+    80,
+    "one_to_one"
+   ],
+   [
+    106,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "mart_processed_iia_monthly": {
+  "double_counting": [],
+  "grain": "(period)?",
+  "joins": [
+   [
+    46,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "mart_team_member_directory": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    186,
+    "many_to_many"
+   ],
+   [
+    190,
+    "many_to_many"
+   ],
+   [
+    196,
+    "unknown"
+   ],
+   [
+    202,
+    "unknown"
+   ],
+   [
+    208,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "media_buys_source": {
+  "double_counting": [],
+  "grain": "(campaign_name, country, creative_name, media_buy_date, media_buy_name, region)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "netsuite_budget_cogs_opex": {
+  "double_counting": [
+   61
+  ],
+  "grain": "unknown",
+  "joins": [
+   [
+    65,
+    "many_to_one"
+   ],
+   [
+    67,
+    "unknown"
+   ],
+   [
+    69,
+    "one_to_many"
+   ],
+   [
+    71,
+    "unknown"
+   ],
+   [
+    86,
+    "many_to_many"
+   ],
+   [
+    88,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "netsuite_departments_xf": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    20,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "prep_crm_opportunity_product_enriched": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    78,
+    "range"
+   ],
+   [
+    106,
+    "many_to_one"
+   ],
+   [
+    108,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "prep_event_all": {
+  "double_counting": [],
+  "grain": "(event_pk)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "prep_gainsight_source_model_counts": {
+  "double_counting": [],
+  "grain": "(model_name)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "prep_map_project_namespace": {
+  "double_counting": [],
+  "grain": "(project_id, project_namespace_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "prep_recurring_charge_subscription_monthly": {
+  "double_counting": [
+   107,
+   108,
+   109,
+   110,
+   111,
+   112,
+   113,
+   114,
+   115,
+   116,
+   117,
+   118
+  ],
+  "grain": "(dim_billing_account_id, dim_crm_account_id, dim_date_id, dim_subscription_id, dim_subscription_id_original, subscription_status)",
+  "joins": [
+   [
+    62,
+    "unknown"
+   ],
+   [
+    64,
+    "unknown"
+   ],
+   [
+    66,
+    "unknown"
+   ],
+   [
+    68,
+    "many_to_one"
+   ],
+   [
+    70,
+    "many_to_one"
+   ],
+   [
+    90,
+    "one_to_many"
+   ],
+   [
+    124,
+    "many_to_many"
+   ],
+   [
+    127,
+    "many_to_many"
+   ],
+   [
+    130,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "prep_renewal_fiscal_years": {
+  "double_counting": [],
+  "grain": "(fiscal_year)",
+  "joins": [
+   [
+    19,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "prep_sales_funnel_kpi": {
+  "double_counting": [],
+  "grain": "(dim_sales_funnel_kpi_sk) | (sales_funnel_kpi_name)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "prep_snowplow_unnested_events_all_30": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "prep_team_member_history": {
+  "double_counting": [],
+  "grain": "(dim_team_member_sk, hire_rank_asc) | (employee_id, hire_rank_asc) | (dim_team_member_sk, term_rank_asc)? | (employee_id, term_rank_asc)?",
+  "joins": [
+   [
+    44,
+    "many_to_many"
+   ],
+   [
+    71,
+    "many_to_many"
+   ],
+   [
+    81,
+    "anti"
+   ],
+   [
+    121,
+    "many_to_many"
+   ],
+   [
+    201,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "prep_team_member_position": {
+  "double_counting": [],
+  "grain": "(dim_team_member_sk, valid_from) | (employee_id, valid_from)",
+  "joins": [
+   [
+    231,
+    "many_to_many"
+   ],
+   [
+    234,
+    "unknown"
+   ],
+   [
+    238,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "qualtrics_nps_survey_responses": {
+  "double_counting": [],
+  "grain": "(response_id)",
+  "joins": [
+   [
+    13,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "qualtrics_survey": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    11,
+    "explode"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "rally_optouts": {
+  "double_counting": [],
+  "grain": "(email)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "rpt_crm_opportunity_snapshot_8th_calendar_day": {
+  "double_counting": [],
+  "grain": "(crm_opportunity_snapshot_id, first_day_of_month)",
+  "joins": [
+   [
+    18,
+    "many_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "rpt_gcp_billing_ai": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    25,
+    "cross"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "rpt_gcp_billing_infra_mapping_day": {
+  "double_counting": [
+   116,
+   117,
+   118,
+   119
+  ],
+  "grain": "(day, env_label, full_path, gcp_project_id, gcp_service_description, gcp_sku_description, infra_label, pricing_unit, runner_label, usage_unit)",
+  "joins": [
+   [
+    20,
+    "one_to_one"
+   ],
+   [
+    122,
+    "one_to_many"
+   ],
+   [
+    126,
+    "many_to_many"
+   ],
+   [
+    130,
+    "unknown"
+   ],
+   [
+    134,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "rpt_mgp_fy_targets": {
+  "double_counting": [
+   39
+  ],
+  "grain": "(fiscal_quarter, fiscal_quarter_name_fy, geo, include_in_target_attainment, order_type, pct_qtr_done, region, role_level_1, role_level_2, sales_qualified_source_name)",
+  "joins": [
+   [
+    41,
+    "many_to_many"
+   ],
+   [
+    63,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "secops_label_history": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    21,
+    "one_to_one"
+   ],
+   [
+    24,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "sheetload_deleted_mrs_source": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "sheetload_mapping_sdr_sfdc_bamboohr": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    29,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "sheetload_osat": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    21,
+    "one_to_many"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "snowflake_clustering_spend": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    30,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "snowflake_cortex_function_spend": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    26,
+    "unknown"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "snowflake_query_metering": {
+  "double_counting": [],
+  "grain": "(query_end_at, query_id, query_start_at)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "snowplow_gitlab_context_columns": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [
+   [
+    75,
+    "explode"
+   ],
+   [
+    150,
+    "many_to_one"
+   ],
+   [
+    161,
+    "anti"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "tdf_zuora_accounts_new_updated": {
+  "double_counting": [],
+  "grain": "(date_day)",
+  "joins": [
+   [
+    23,
+    "one_to_one"
+   ],
+   [
+    24,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "tdf_zuora_subscriptions_new_updated": {
+  "double_counting": [],
+  "grain": "(date_day)",
+  "joins": [
+   [
+    23,
+    "one_to_one"
+   ],
+   [
+    24,
+    "one_to_one"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "team_yaml_latest": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "temp_gitlab_dotcom_notes_filtered": {
+  "double_counting": [],
+  "grain": "(note_id)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "vulnmapper_advisories_dedupe_source": {
+  "double_counting": [],
+  "grain": "(uuid)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "vulnmapper_packages_dedupe_source": {
+  "double_counting": [],
+  "grain": "(uuid)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "vulnmapper_projects_dedupe_source": {
+  "double_counting": [],
+  "grain": "(uuid)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "vulnmapper_servers_dedupe_source": {
+  "double_counting": [],
+  "grain": "(uuid)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "wk_prep_crm_opportunity_share_active": {
+  "double_counting": [],
+  "grain": "unknown",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "wk_pto": {
+  "double_counting": [
+   101
+  ],
+  "grain": "(date_actual, employee_id, hire_date, last_date, term_date)",
+  "joins": [
+   [
+    103,
+    "many_to_many"
+   ],
+   [
+    106,
+    "many_to_one"
+   ],
+   [
+    109,
+    "range"
+   ]
+  ],
+  "unknown_tables": []
+ },
+ "zuora_accounts_new": {
+  "double_counting": [],
+  "grain": "(date_day)",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "zuora_revenue_approval_detail_snapshots": {
+  "double_counting": [],
+  "grain": "(approval_rule_id, approver_sequence, rc_appr_id) | (approval_rule_id, approver_sequence, snapshot_id)?",
+  "joins": [],
+  "unknown_tables": []
+ },
+ "zuora_revenue_share_calendar_snapshots": {
+  "double_counting": [],
+  "grain": "(accountingperiodid)",
+  "joins": [],
+  "unknown_tables": []
+ }
+}

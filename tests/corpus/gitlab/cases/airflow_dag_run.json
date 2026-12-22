@@ -1,0 +1,24 @@
+{
+ "catalog": {
+  "\"PREP\".airflow.airflow_dag_run_source": {
+   "columns": [
+    "dag_id",
+    "execution_date",
+    "run_state"
+   ],
+   "not_null": [
+    "dag_id",
+    "execution_date",
+    "run_state"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "airflow_dag_run",
+ "path": "models/workspaces/workspace_data/airflow/airflow_dag_run.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"PREP\".airflow.airflow_dag_run_source\n\n), renamed AS (\n\n    SELECT\n      dag_id,\n      execution_date,\n      run_state\n    FROM source\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "unknown-no-join"
+ ]
+}

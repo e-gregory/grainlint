@@ -1,0 +1,44 @@
+{
+ "catalog": {
+  "\"PROD\".restricted_safe_common_prep.prep_sales_funnel_target": {
+   "columns": [
+    "kpi_name",
+    "month",
+    "sales_qualified_source",
+    "order_type",
+    "area",
+    "allocated_target",
+    "user_segment",
+    "user_geo",
+    "user_geo_pubsec_segment",
+    "user_region",
+    "user_area",
+    "user_business_unit",
+    "user_role_name",
+    "role_level_1",
+    "role_level_2",
+    "role_level_3",
+    "role_level_4",
+    "role_level_5",
+    "dim_crm_user_hierarchy_sk",
+    "fiscal_year",
+    "first_day_of_month"
+   ],
+   "not_null": [
+    "dim_crm_user_hierarchy_sk",
+    "first_day_of_month",
+    "fiscal_year",
+    "kpi_name",
+    "month"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "prep_sales_funnel_kpi",
+ "path": "models/common_prep/prep_sales_funnel_kpi.sql",
+ "sql": "\n\nWITH prep_sales_funnel_target AS (\n\n    SELECT kpi_name\n    FROM \"PROD\".restricted_safe_common_prep.prep_sales_funnel_target\n\n), additional_kpi AS (\n\n    SELECT 'Trials' AS kpi_name -- this is the one kpi_name not contained within the targets sheet so we manually include it here.\n\n    UNION -- the rest will be removed once partner targets have been integrated into the sales targets lineage\n\n    SELECT 'Partner Focus Net ARR Company'\n\n    UNION\n\n    SELECT 'Partner Target Net ARR Company'\n    \n    UNION\n    \n    SELECT 'Partner Target Net ARR'\n\n    UNION\n    \n    SELECT 'Partner Focus Net ARR'\n\n), unioned AS (\n\n    SELECT kpi_name\n    FROM prep_sales_funnel_target\n\n    UNION\n\n    SELECT kpi_name\n    FROM additional_kpi\n\n)\n\nSELECT\n  md5(cast(coalesce(cast(kpi_name as string), '_dbt_utils_surrogate_key_null_') as string)) AS dim_sales_funnel_kpi_sk,\n  kpi_name                                   AS sales_funnel_kpi_name\nFROM unioned",
+ "why": [
+  "union-keyed"
+ ]
+}

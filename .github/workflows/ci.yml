@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *" # nightly: long fuzz with fresh seeds
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Unit, rule, CLI, SQLFluff, corpus and soundness tests (DuckDB oracle, short fuzz).
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -m "not slow and not browser" -q
+        env:
+          HYPOTHESIS_PROFILE: ci
+
+  # The dbt fixture project is parsed and built with dbt-duckdb; grainlint's verdicts
+  # are compared with what `dbt build` found in the data.
+  dbt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]" dbt-core dbt-duckdb
+      - run: pytest tests/dbt -m "slow or not slow" -q
+        env:
+          HYPOTHESIS_PROFILE: ci
+
+  # The playground in a real browser: Monaco, the analyzer in Pyodide, the lineage view.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e ".[dev]"
+      - run: npm ci
+        working-directory: playground
+      - run: python playground/build.py vendor
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - run: pytest tests/browser -m browser -q
+
+  # Long differential fuzz against DuckDB, starting from a different seed every night.
+  fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: |
+          export GRAINLINT_FUZZ_START=$(( (GITHUB_RUN_NUMBER * 5000) % 2000000000 ))
+          echo "fuzz seeds start at $GRAINLINT_FUZZ_START"
+          pytest tests/soundness tests/unit -m "slow or not slow" -q
+        env:
+          GRAINLINT_FUZZ_SEEDS: "5000"

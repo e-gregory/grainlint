@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".engineering_extracts.nvd_data": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "engineering_nvd_data",
+ "path": "models/sources/engineering/engineering_nvd_data.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"RAW\".engineering_extracts.nvd_data\n\n), renamed AS (\n\n    SELECT\n      \"0\"::NUMBER       AS year,\n      \"1\"::NUMBER       AS count\n    FROM source\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "unknown-no-join"
+ ]
+}

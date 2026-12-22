@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".greenhouse.interviewers": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "greenhouse_interviewers_source",
+ "path": "models/sources/greenhouse/greenhouse_interviewers_source.sql",
+ "sql": "WITH source as (\n\n    SELECT *\n    FROM \"RAW\".greenhouse.interviewers\n    -- intentionally excluded record, details in https://gitlab.com/gitlab-data/analytics/-/issues/10211\n    -- hide PII columns, just exclude one record intentionally\n    WHERE NOT (user IS NULL\n    AND scorecard_id IS NULL\n    AND interview_id = 101187575002)\n\n), renamed as (\n\n  SELECT distinct user AS interviewer_name\n  FROM source\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "distinct"
+ ]
+}

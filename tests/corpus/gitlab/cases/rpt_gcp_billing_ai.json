@@ -1,0 +1,69 @@
+{
+ "catalog": {
+  "\"PREP\".seed_engineering.gcp_billing_ai_mapping": {
+   "columns": [
+    "parsed_resource_name",
+    "ai_category",
+    "ai_subcategory",
+    "release_status"
+   ],
+   "open": true
+  },
+  "\"PROD\".workspace_engineering.gcp_billing_detailed_export_xf": {
+   "columns": [
+    "source_primary_key",
+    "billing_account_id",
+    "service_id",
+    "service_description",
+    "sku_id",
+    "sku_description",
+    "invoice_month",
+    "usage_start_time",
+    "usage_end_time",
+    "project_id",
+    "project_name",
+    "project_labels",
+    "folder_id",
+    "resource_location",
+    "resource_zone",
+    "resource_region",
+    "resource_country",
+    "resource_labels",
+    "resource_name",
+    "resource_global_name",
+    "system_labels",
+    "cost_before_credits",
+    "total_credits",
+    "total_cost",
+    "usage_amount",
+    "usage_unit",
+    "usage_amount_in_pricing_units",
+    "pricing_unit",
+    "currency",
+    "currency_conversion_rate",
+    "cost_type",
+    "credits",
+    "export_time",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "source_primary_key"
+    ]
+   ],
+   "not_null": [
+    "billing_account_id",
+    "source_primary_key",
+    "uploaded_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "rpt_gcp_billing_ai",
+ "path": "models/workspaces/workspace_engineering/restricted_safe/ai/rpt_gcp_billing_ai.sql",
+ "sql": "\n\n\nWITH\n  mapping AS (\n  SELECT\n    *\n  FROM\n    \"PREP\".seed_engineering.gcp_billing_ai_mapping  ),\n\nsource as (\n\n  SELECT * FROM \"PROD\".workspace_engineering.gcp_billing_detailed_export_xf\n  WHERE\n  DATE(usage_start_time) >= '2023-04-01'\n  AND project_id = 'unreview-poc-390200e5'\n\n),\n\nsubq AS (\nSELECT \n    *\n  FROM\n    source\n  CROSS JOIN\n    mapping\n  WHERE\n    source.resource_name LIKE mapping.parsed_resource_name\n)\n\n\nSELECT\n  DATE(subq.usage_start_time) AS day,\n  CASE \n    WHEN MIN(subq.ai_category) IS NULL THEN 'Other' \n    ELSE subq.ai_category\n    END AS ai_category,\n  CASE \n    WHEN MIN(subq.ai_subcategory) IS NULL THEN 'Other' \n    ELSE subq.ai_subcategory\n    END AS ai_subcategory,\n  CASE \n    WHEN MIN(subq.release_status) IS NULL THEN 'Other' \n    ELSE subq.release_status\n    END AS release_status,\n  SUM(total_cost) as net_cost\nFROM\n  subq\nGROUP BY\n  day, subq.ai_category, subq.ai_subcategory, subq.release_status\nORDER BY\n  5 DESC",
+ "why": [
+  "join-cross"
+ ]
+}

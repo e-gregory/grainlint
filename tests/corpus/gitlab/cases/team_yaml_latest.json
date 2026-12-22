@@ -1,0 +1,28 @@
+{
+ "catalog": {
+  "\"PROD\".legacy.team_yaml_historical": {
+   "columns": [
+    "departments",
+    "gitlab_username",
+    "name",
+    "projects",
+    "yaml_slug",
+    "type",
+    "snapshot_date",
+    "rank"
+   ],
+   "not_null": [
+    "rank",
+    "snapshot_date"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "team_yaml_latest",
+ "path": "models/legacy/gitlab_data_yaml/base/team_yaml_latest.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"PROD\".legacy.team_yaml_historical\n\n), max_date AS (\n\n    SELECT *\n    FROM source\n    WHERE snapshot_date = (SELECT max(snapshot_date) FROM source)\n\n)\n\nSELECT *\nFROM max_date",
+ "why": [
+  "unknown-no-join"
+ ]
+}

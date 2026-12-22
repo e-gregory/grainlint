@@ -1,0 +1,19 @@
+{
+ "catalog": {
+  "\"RAW\".clari.net_arr": {
+   "columns": [],
+   "open": true
+  },
+  "\"RAW\".clari.new_logo": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "clari_fields_source",
+ "path": "models/sources/clari/clari_fields_source.sql",
+ "sql": "\n\nWITH\nnet_arr_source AS (\n  SELECT * FROM\n    \"RAW\".clari.net_arr\n),\n\nnew_logo_source AS (\n  SELECT * FROM\n    \"RAW\".clari.new_logo\n),\n\nnet_arr_intermediate AS (\n  SELECT\n    d.value,\n    source.uploaded_at\n  FROM\n    net_arr_source AS source,\n    LATERAL FLATTEN(input => jsontext['data']['fields']) AS d\n),\n\nnew_logo_intermediate AS (\n  SELECT\n    d.value,\n    source.uploaded_at\n  FROM\n    new_logo_source AS source,\n    LATERAL FLATTEN(input => jsontext['data']['fields']) AS d\n),\n\ncombined_intermediate AS (\n  SELECT * FROM net_arr_intermediate\n  UNION ALL\n  SELECT * FROM new_logo_intermediate\n),\n\nparsed AS (\n  SELECT\n    value['fieldId']::VARCHAR   AS field_id,\n    value['fieldName']::VARCHAR AS field_name,\n    value['fieldType']::VARCHAR AS field_type,\n    uploaded_at\n  FROM\n    combined_intermediate\n  -- remove dups in case of overlapping data from daily/quarter loads\n  QUALIFY\n    ROW_NUMBER() OVER (\n      PARTITION BY\n        field_id\n      ORDER BY\n        uploaded_at DESC\n    ) = 1\n  ORDER BY field_id\n),\n\nrenamed AS (\n  SELECT\n    field_id,\n    CASE WHEN field_id = 'fc_50_50' THEN 'Professional Services Most Likely'\n      WHEN field_id = 'fc_best_case' THEN 'Professional Services Best Case'\n      ELSE field_name\n    END AS field_name,\n    field_type,\n    uploaded_at\n  FROM parsed\n)\n\nSELECT *\nFROM\n  renamed",
+ "why": [
+  "union-keyed"
+ ]
+}

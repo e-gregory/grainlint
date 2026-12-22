@@ -1,0 +1,42 @@
+{
+ "catalog": {
+  "\"PROD\".legacy.category_handbook_merge_requests": {
+   "columns": [
+    "merge_request_state",
+    "merge_request_updated_at",
+    "merge_request_created_at",
+    "merge_request_last_edited_at",
+    "merge_request_merged_at",
+    "merge_request_iid",
+    "merge_request_path",
+    "merge_request_department_list"
+   ],
+   "keys": [
+    [
+     "merge_request_created_at",
+     "merge_request_iid",
+     "merge_request_last_edited_at",
+     "merge_request_merged_at",
+     "merge_request_path",
+     "merge_request_state",
+     "merge_request_updated_at"
+    ]
+   ],
+   "not_null": [
+    "merge_request_created_at",
+    "merge_request_department_list",
+    "merge_request_iid",
+    "merge_request_state",
+    "merge_request_updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "category_handbook_people_group_merge_requests",
+ "path": "models/legacy/handbook/xf/category_handbook_people_group_merge_requests.sql",
+ "sql": "\n\nWITH handbook_categories AS (\n\n    SELECT *\n    FROM \"PROD\".legacy.category_handbook_merge_requests\n\n), filtered_to_people_group AS (\n\n    SELECT *\n    FROM handbook_categories\n    WHERE ARRAY_CONTAINS('people_group'::VARIANT, merge_request_department_list)\n\n)\nSELECT *\nFROM filtered_to_people_group",
+ "why": [
+  "group-by"
+ ]
+}

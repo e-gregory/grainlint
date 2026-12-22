@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".google_analytics_4_bigquery.pseudonymous_users": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "google_analytics_4_user_audiences_source",
+ "path": "models/sources/google_analytics_4/google_analytics_4_user_audiences_source.sql",
+ "sql": "WITH source AS (\n\n  SELECT *\n  FROM \"RAW\".google_analytics_4_bigquery.pseudonymous_users\n\n),\n\nflattened AS (\n\n\n  SELECT DISTINCT\n\n    pseudonymous_users.value['pseudo_user_id']::VARCHAR                          AS pseudo_user_id,\n    audiences.value['id']::NUMBER                                                AS audience_id,\n    audiences.value['name']::VARCHAR                                             AS audience_name,\n    TO_TIMESTAMP(audiences.value['membership_expiry_timestamp_micros']::VARCHAR) AS audience_membership_expiry_timestamp_micros,\n    TO_TIMESTAMP(audiences.value['membership_start_timestamp_micros']::VARCHAR)  AS audience_membership_start_timestamp_micros,\n    audiences.value['npa']::BOOLEAN                                              AS audience_npa,\n    pseudonymous_users.value['date_part']::DATE                                  AS date_part\n\n  FROM source AS pseudonymous_users,\n    TABLE(FLATTEN(value['audiences'])) AS audiences\n\n)\n\nSELECT *\nFROM flattened",
+ "why": [
+  "join-cross"
+ ]
+}

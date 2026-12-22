@@ -1,0 +1,75 @@
+{
+ "catalog": {
+  "\"PREP\".dbt.dbt_test_results_source": {
+   "columns": [
+    "test_execution_time_elapsed",
+    "test_unique_id",
+    "status",
+    "message",
+    "dbt_version",
+    "schema_version",
+    "generated_at",
+    "test_unique_key",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "dbt_version",
+     "generated_at",
+     "message",
+     "schema_version",
+     "status",
+     "test_execution_time_elapsed",
+     "test_unique_id",
+     "test_unique_key",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "dbt_version",
+    "generated_at",
+    "status",
+    "test_execution_time_elapsed",
+    "test_unique_id",
+    "test_unique_key"
+   ],
+   "open": false
+  },
+  "\"PREP\".dbt.dbt_test_source": {
+   "columns": [
+    "unique_id",
+    "name",
+    "alias",
+    "test_type",
+    "package_name",
+    "tags",
+    "severity",
+    "referrences",
+    "depends_on",
+    "run_unique_key",
+    "dbt_version",
+    "schema_version",
+    "generated_at",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "run_unique_key"
+    ]
+   ],
+   "not_null": [
+    "run_unique_key",
+    "test_type",
+    "unique_id"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "dbt_test_results",
+ "path": "models/workspaces/workspace_data/dbt/dbt_test_results.sql",
+ "sql": "WITH test_results AS (\n\n    SELECT *\n    FROM \"PREP\".dbt.dbt_test_results_source\n\n), tests AS (\n\n    SELECT *\n    FROM \"PREP\".dbt.dbt_test_source\n\n), joined AS (\n\n    SELECT\n      test_results.test_execution_time_elapsed,\n      test_results.test_unique_id,\n      test_results.status                        AS test_status,\n      test_results.message                       AS test_message,\n      test_results.generated_at                  AS results_generated_at,\n      tests.name                                 AS test_name,\n      tests.alias                                AS test_alias,\n      tests.test_type,\n      tests.package_name,\n      tests.tags                                 AS test_tags,\n      tests.severity                             AS test_severity,\n      tests.referrences                          AS test_references\n    FROM test_results\n    INNER JOIN tests\n      ON test_results.test_unique_id = tests.unique_id\n\n)\n\nSELECT *\nFROM joined",
+ "why": [
+  "join-many_to_many"
+ ]
+}

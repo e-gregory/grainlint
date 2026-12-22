@@ -1,0 +1,46 @@
+{
+ "catalog": {
+  "\"PREP\".dbt.dbt_test_results_source": {
+   "columns": [
+    "test_execution_time_elapsed",
+    "test_unique_id",
+    "status",
+    "message",
+    "dbt_version",
+    "schema_version",
+    "generated_at",
+    "test_unique_key",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "dbt_version",
+     "generated_at",
+     "message",
+     "schema_version",
+     "status",
+     "test_execution_time_elapsed",
+     "test_unique_id",
+     "test_unique_key",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "dbt_version",
+    "generated_at",
+    "status",
+    "test_execution_time_elapsed",
+    "test_unique_id",
+    "test_unique_key"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "dbt_failing_tests",
+ "path": "models/workspaces/workspace_data/dbt/dbt_failing_tests.sql",
+ "sql": "WITH base AS (\n\n    SELECT *\n    FROM \"PREP\".dbt.dbt_test_results_source\n    QUALIFY row_number() OVER (PARTITION BY test_unique_id ORDER BY generated_at DESC) = 1\n\n), failures AS (\n\n    SELECT *\n    FROM base\n    WHERE status != 'pass'\n\n)\n\nSELECT *\nFROM failures",
+ "why": [
+  "redundant-unique-test"
+ ]
+}

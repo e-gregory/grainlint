@@ -1,0 +1,118 @@
+{
+ "catalog": {
+  "\"PROD\".legacy.gitlab_dotcom_merge_request_diffs": {
+   "columns": [
+    "merge_request_diff_id",
+    "base_commit_sha",
+    "head_commit_sha",
+    "start_commit_sha",
+    "merge_request_diff_status",
+    "merge_request_id",
+    "merge_request_real_size",
+    "commits_count",
+    "created_at",
+    "updated_at",
+    "external_diff",
+    "external_diff_store",
+    "stored_externally",
+    "files_count",
+    "sorted",
+    "diff_type",
+    "_uploaded_at"
+   ],
+   "keys": [
+    [
+     "merge_request_diff_id"
+    ]
+   ],
+   "not_null": [
+    "created_at",
+    "merge_request_diff_id",
+    "merge_request_id",
+    "updated_at"
+   ],
+   "open": false
+  },
+  "\"PROD\".workspace_engineering.internal_merge_requests": {
+   "columns": [
+    "merge_request_id",
+    "merge_request_iid",
+    "merge_request_title",
+    "merge_request_description",
+    "target_branch",
+    "is_merge_to_master",
+    "merge_error",
+    "assignee_id",
+    "updated_by_id",
+    "merge_user_id",
+    "last_edited_by_id",
+    "milestone_id",
+    "head_pipeline_id",
+    "latest_merge_request_diff_id",
+    "approvals_before_merge",
+    "lock_version",
+    "time_estimate",
+    "project_id",
+    "target_project_id",
+    "author_id",
+    "merge_request_state_id",
+    "merge_request_state",
+    "merge_request_status",
+    "does_merge_when_pipeline_succeeds",
+    "does_squash",
+    "is_discussion_locked",
+    "does_allow_maintainer_to_push",
+    "created_at",
+    "updated_at",
+    "merge_request_last_edited_at",
+    "merge_commit_sha",
+    "rebase_commit_sha",
+    "sprint_id",
+    "draft",
+    "prepared_at",
+    "imported_from",
+    "retargeted",
+    "override_requested_changes",
+    "is_deleted",
+    "is_deleted_updated_at",
+    "namespace_id",
+    "ultimate_parent_id",
+    "merge_request_created_at",
+    "merge_request_updated_at",
+    "milestone_title",
+    "milestone_description",
+    "label_title",
+    "labels",
+    "merged_at",
+    "is_included_in_engineering_metrics",
+    "is_part_of_product",
+    "is_community_contributor_related",
+    "hours_to_merged_status",
+    "total_checkboxes",
+    "completed_checkboxes"
+   ],
+   "not_null": [
+    "created_at",
+    "is_community_contributor_related",
+    "is_included_in_engineering_metrics",
+    "is_part_of_product",
+    "merge_request_created_at",
+    "merge_request_id",
+    "merge_request_state",
+    "merge_request_state_id",
+    "merge_request_updated_at",
+    "target_project_id",
+    "ultimate_parent_id",
+    "updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "internal_merge_request_diffs",
+ "path": "models/workspaces/workspace_engineering/merge_request_diffs/internal_merge_request_diffs.sql",
+ "sql": "/*\nCurrently limited to any internal diff_ids >= 208751592\n*/\n\n\n\nWITH internal_merge_requests AS (\n  SELECT DISTINCT merge_request_id\n  FROM\n    \"PROD\".workspace_engineering.internal_merge_requests\n),\n\ninternal_merge_request_diffs AS (\n  SELECT mrd.*\n  FROM\n    \"PROD\".legacy.gitlab_dotcom_merge_request_diffs AS mrd\n  INNER JOIN internal_merge_requests mr ON mr.merge_request_id = mrd.merge_request_id\n  WHERE\n    -- corresponds to created_at=2021-07-01 00:00:01.446\n    mrd.merge_request_diff_id >= 208751592\n)\n\nSELECT * FROM internal_merge_request_diffs",
+ "why": [
+  "distinct"
+ ]
+}

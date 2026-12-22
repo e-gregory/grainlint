@@ -1,0 +1,82 @@
+{
+ "catalog": {
+  "\"PREP\".sfdc.sfdc_users_source": {
+   "columns": [
+    "user_id",
+    "name",
+    "user_email",
+    "employee_number",
+    "profile_id",
+    "user_name",
+    "title",
+    "team",
+    "department",
+    "manager_id",
+    "manager_name",
+    "is_active",
+    "user_role_id",
+    "user_role_type",
+    "user_role_level_1",
+    "user_role_level_2",
+    "user_role_level_3",
+    "user_role_level_4",
+    "user_role_level_5",
+    "start_date",
+    "ramping_quota",
+    "user_segment",
+    "user_geo",
+    "user_geo_pubsec_segment",
+    "user_region",
+    "user_area",
+    "user_sub_area",
+    "user_business_unit",
+    "user_segment_geo_region_area",
+    "user_timezone",
+    "user_segment_grouped",
+    "user_segment_region_grouped",
+    "is_hybrid_user",
+    "created_by_id",
+    "created_date",
+    "last_modified_id",
+    "last_modified_date",
+    "systemmodstamp",
+    "_last_dbt_run"
+   ],
+   "keys": [
+    [
+     "user_id"
+    ]
+   ],
+   "not_null": [
+    "user_id"
+   ],
+   "open": false
+  },
+  "\"PREP\".sheetload.sheetload_mapping_sdr_sfdc_bamboohr_source": {
+   "columns": [
+    "user_id",
+    "first_name",
+    "last_name",
+    "username",
+    "active",
+    "profile",
+    "eeid",
+    "sdr_segment",
+    "sdr_region",
+    "sdr_order_type"
+   ],
+   "not_null": [
+    "eeid",
+    "user_id"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "sheetload_mapping_sdr_sfdc_bamboohr",
+ "path": "models/legacy/sheetload/sheetload_mapping_sdr_sfdc_bamboohr.sql",
+ "sql": "WITH mapping_table AS (\n\n    SELECT *\n    FROM \"PREP\".sheetload.sheetload_mapping_sdr_sfdc_bamboohr_source\n\n), sfdc_users AS (\n\n    SELECT\n      *,\n      substr(user_id, 1, 15)         AS trim_mapping\n    FROM \"PREP\".sfdc.sfdc_users_source\n\n)\n\nSELECT\n  sfdc_users.user_id,\n  mapping_table.user_id              AS fifteen_length_user_id,\n  mapping_table.first_name,\n  mapping_table.last_name,\n  mapping_table.username,\n  mapping_table.active,\n  mapping_table.profile,\n  mapping_table.eeid,\n  mapping_table.sdr_segment,\n  mapping_table.sdr_region,\n  mapping_table.sdr_order_type\n\nFROM mapping_table\nLEFT JOIN sfdc_users\n  ON mapping_table.user_id = sfdc_users.trim_mapping",
+ "why": [
+  "join-one_to_many"
+ ]
+}

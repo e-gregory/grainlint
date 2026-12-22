@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grainlint playground</title>
+<meta name="claude:search" content="Grainlint playground: a SQL editor that works out the grain (unique key) of a query as you type and flags fan-out joins, unknown-granularity joins and double counting. A second view draws the lineage graph of a dbt project with the grain on every model and risky joins highlighted. The analyzer is Python running in the browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M12 7c-3 0-5-2-5-4M12 7c3 0 5-2 5-4M12 12c-3 0-5-2-5-4M12 12c3 0 5-2 5-4M12 17c-3 0-5-2-5-4M12 17c3 0 5-2 5-4"/></svg>
+    <span class="name">grainlint</span>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <a class="tab" id="tab-query" role="tab" href="#query" aria-controls="view-query">Query</a>
+    <a class="tab" id="tab-lineage" role="tab" href="#lineage" aria-controls="view-lineage">dbt lineage</a>
+  </nav>
+  <div class="status" id="engine-status" role="status" aria-live="polite" data-state="loading">
+    <span class="dot" aria-hidden="true"></span><span id="engine-text">Starting analyzer</span>
+  </div>
+</header>
+
+<main>
+  <!-- ------------------------------------------------------------ Query view -->
+  <section class="view" id="view-query" role="tabpanel" aria-labelledby="tab-query">
+    <div class="toolbar">
+      <label class="field"><span>Example</span>
+        <select id="example"></select>
+      </label>
+      <label class="field"><span>Dialect</span>
+        <select id="dialect">
+          <option value="">Generic SQL</option>
+          <option value="snowflake">Snowflake</option>
+          <option value="bigquery">BigQuery</option>
+          <option value="postgres">PostgreSQL</option>
+          <option value="duckdb">DuckDB</option>
+          <option value="redshift">Redshift</option>
+          <option value="databricks">Databricks</option>
+          <option value="tsql">SQL Server</option>
+          <option value="mysql">MySQL</option>
+          <option value="trino">Trino</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="show-safe" checked> <span>Label safe joins</span></label>
+      <label class="check"><input type="checkbox" id="strict"> <span>Strict mode</span></label>
+      <p class="about" id="example-about"></p>
+    </div>
+    <div class="workspace">
+      <div class="editors">
+        <div class="pane-tabs" role="tablist" aria-label="Editor panes">
+          <button class="pane-tab" id="pane-sql" role="tab" aria-selected="true" type="button">Query</button>
+          <button class="pane-tab" id="pane-schema" role="tab" aria-selected="false" type="button">Tables and keys <span class="count" id="schema-count"></span></button>
+          <span class="context" id="context-note" hidden></span>
+        </div>
+        <div class="editor-host" id="editor-sql" aria-label="SQL query"></div>
+        <div class="editor-host" id="editor-schema" aria-label="Table definitions" hidden></div>
+      </div>
+      <aside class="results" id="results" aria-live="polite">
+        <div class="result-head">
+          <div class="eyebrow">Grain of the result</div>
+          <div class="grain" id="grain"><span class="skeleton">waiting for the analyzer</span></div>
+          <div class="why" id="grain-why"></div>
+        </div>
+        <section class="block" id="block-findings" hidden>
+          <h2>Findings <span class="count" id="findings-count"></span></h2>
+          <ul class="list" id="findings"></ul>
+        </section>
+        <section class="block" id="block-joins" hidden>
+          <h2>Joins <span class="count" id="joins-count"></span></h2>
+          <ul class="list" id="joins"></ul>
+        </section>
+        <section class="block" id="block-steps" hidden>
+          <h2>CTEs</h2>
+          <ul class="list" id="steps"></ul>
+        </section>
+        <section class="block" id="block-tables" hidden>
+          <h2>Tables read</h2>
+          <ul class="list" id="tables"></ul>
+        </section>
+        <p class="foot" id="timing"></p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ---------------------------------------------------------- Lineage view -->
+  <section class="view" id="view-lineage" role="tabpanel" aria-labelledby="tab-lineage" hidden>
+    <div class="toolbar">
+      <label class="field"><span>Project</span>
+        <select id="project"></select>
+      </label>
+      <label class="field grow"><span>Model</span>
+        <input id="model-search" type="search" placeholder="Search models" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field"><span>Show</span>
+        <select id="model-filter">
+          <option value="all">All models</option>
+          <option value="double">Double counting</option>
+          <option value="fanout">Fan-out joins</option>
+          <option value="unknown">Unknown-granularity joins</option>
+          <option value="misdeclared">Declared grain not confirmed</option>
+          <option value="redundant">Unique tests already proven</option>
+          <option value="nograin">Grain unknown</option>
+        </select>
+      </label>
+      <label class="field"><span>Upstream</span>
+        <select id="depth-up"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+      </label>
+      <label class="field"><span>Downstream</span>
+        <select id="depth-down"><option>0</option><option selected>1</option><option>2</option><option>3</option></select>
+      </label>
+    </div>
+    <div class="lineage">
+      <div class="picker">
+        <div class="picker-head" id="picker-head"></div>
+        <ul class="picker-list" id="model-list" role="listbox" aria-label="Models"></ul>
+      </div>
+      <div class="graph-wrap">
+        <div class="graph-note" id="graph-note"></div>
+        <svg id="graph" role="img" aria-label="Lineage graph"><g id="graph-root"></g></svg>
+        <div class="zoom">
+          <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" id="zoom-out" aria-label="Zoom out">&minus;</button>
+          <button type="button" id="zoom-fit" aria-label="Fit graph to view">Fit</button>
+        </div>
+        <ul class="legend" aria-label="Legend">
+          <li><i class="edge e-fan"></i>fan-out join</li>
+          <li><i class="edge e-unk"></i>unknown granularity</li>
+          <li><i class="edge e-safe"></i>many-to-one or one-to-one</li>
+          <li><i class="edge e-from"></i>read without a join</li>
+          <li><i class="swatch s-inferred"></i>grain proven from SQL</li>
+          <li><i class="swatch s-tested"></i>from a test</li>
+          <li><i class="swatch s-declared"></i>declared only</li>
+          <li><i class="swatch s-unknown"></i>unknown</li>
+        </ul>
+      </div>
+      <aside class="detail" id="detail" aria-live="polite"></aside>
+    </div>
+    <p class="foot" id="project-source"></p>
+  </section>
+</main>
+
+<script src="vendor/dagre/dagre.min.js"></script>
+<script src="vendor/monaco/vs/loader.js"></script>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

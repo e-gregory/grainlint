@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".qualtrics.survey": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "qualtrics_survey",
+ "path": "models/sources/qualtrics/qualtrics_survey.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"RAW\".qualtrics.survey\n    ORDER BY uploaded_at DESC\n    LIMIT 1\n\n), intermediate AS (\n\n    SELECT d.value as data_by_row\n    FROM source,\n    LATERAL FLATTEN(INPUT => parse_json(jsontext), outer => true) d\n\n), parsed AS (\n\n    SELECT \n      data_by_row['id']::VARCHAR    AS survey_id,\n      data_by_row['name']::VARCHAR  AS survey_name\n    FROM intermediate\n    WHERE data_by_row IS NOT NULL\n\n)\nSELECT *\nFROM parsed",
+ "why": [
+  "join-explode"
+ ]
+}

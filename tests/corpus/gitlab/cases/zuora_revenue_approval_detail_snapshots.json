@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".zuora_revenue.bi3_appr_dtl": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "zuora_revenue_approval_detail_snapshots",
+ "path": "snapshots/zuora_revenue/zuora_revenue_approval_detail_snapshots.sql",
+ "sql": "\n\n\n\n  SELECT\n    *,\n    rc_id || '-' || rc_appr_id || '-' || COALESCE(approval_status, '_') AS snapshot_id\n  FROM \"RAW\".zuora_revenue.bi3_appr_dtl\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY rc_appr_id, approver_sequence, approval_rule_id ORDER BY incr_updt_dt DESC) = 1\n",
+ "why": [
+  "assumption"
+ ]
+}

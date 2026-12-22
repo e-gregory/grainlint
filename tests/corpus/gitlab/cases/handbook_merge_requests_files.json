@@ -1,0 +1,20 @@
+{
+ "catalog": {
+  "\"PREP\".handbook.handbook_merge_requests_source": {
+   "columns": [
+    "file_diffs",
+    "source_branch_name",
+    "merge_request_version_diffs",
+    "plain_diff_url_path"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "handbook_merge_requests_files",
+ "path": "models/legacy/handbook/ephemeral/handbook_merge_requests_files.sql",
+ "sql": "\n\nWITH base AS (\n\n    SELECT *\n    FROM \"PREP\".handbook.handbook_merge_requests_source\n\n), exploded_file_paths AS ( -- explodes the files in the list of diffs\n    \n    SELECT \n      file_diffs.value:file_path::VARCHAR AS handbook_file_edited,\n      base.plain_diff_url_path            AS plain_diff_url_path,\n      base.merge_request_version_diffs    AS merge_request_version_diffs,\n      base.source_branch_name             AS source_branch_name\n    FROM base\n    INNER JOIN TABLE(FLATTEN(INPUT => file_diffs, outer => true)) AS file_diffs\n    WHERE LOWER(file_diffs.value:file_path) LIKE '%/handbook/%'\n    OR LOWER(file_diffs.value:file_path) LIKE '%data/performance_indicators%'\n\n)\nSELECT * \nFROM exploded_file_paths",
+ "why": [
+  "join-cross"
+ ]
+}

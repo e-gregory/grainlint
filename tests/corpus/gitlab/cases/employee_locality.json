@@ -1,0 +1,104 @@
+{
+ "catalog": {
+  "\"PREP\".workday.blended_employee_mapping_source": {
+   "columns": [
+    "employee_number",
+    "employee_id",
+    "first_name",
+    "last_name",
+    "hire_date",
+    "termination_date",
+    "first_inactive_date",
+    "greenhouse_candidate_id",
+    "cost_center",
+    "gitlab_username",
+    "jobtitle_speciality_single_select",
+    "jobtitle_speciality_multi_select",
+    "locality",
+    "nationality",
+    "gender_dropdown",
+    "region",
+    "job_role",
+    "sales_geo_differential",
+    "date_of_birth",
+    "employee_status_date",
+    "employment_history_status",
+    "ethnicity",
+    "gender",
+    "country",
+    "age",
+    "job_grade",
+    "pay_frequency",
+    "uploaded_at",
+    "uploaded_row_number_desc",
+    "source_system",
+    "unique_filter_key",
+    "sort_order"
+   ],
+   "keys": [
+    [
+     "unique_filter_key"
+    ],
+    [
+     "employee_id",
+     "uploaded_at"
+    ],
+    [
+     "employee_number",
+     "source_system",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "employee_id",
+    "sort_order",
+    "source_system",
+    "unique_filter_key",
+    "uploaded_row_number_desc"
+   ],
+   "open": false
+  },
+  "\"PROD\".common.dim_locality": {
+   "columns": [
+    "dim_locality_id",
+    "locality",
+    "location_factor",
+    "locality_country",
+    "valid_from",
+    "valid_to",
+    "is_current_source_file",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "locality",
+     "valid_from"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "dim_locality_id",
+    "locality",
+    "model_created_date",
+    "model_updated_date",
+    "updated_by",
+    "valid_from"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "employee_locality",
+ "path": "models/legacy/bamboohr/sensitive/employee_locality.sql",
+ "sql": "\n\nWITH bamboohr_locality AS (\n\n    SELECT * \n    FROM \"PREP\".workday.blended_employee_mapping_source\n\n), locality AS (\n\n    SELECT * \n    FROM \"PROD\".common.dim_locality\n\n)\n\n, final AS (\n\n    SELECT \n      bamboohr_locality.employee_number,\n      bamboohr_locality.employee_id,\n      bamboohr_locality.uploaded_at::DATE AS updated_at,\n      bamboohr_locality.locality          AS bamboo_locality,\n      locality.location_factor\n    FROM bamboohr_locality\n    LEFT JOIN locality\n      ON LOWER(bamboohr_locality.locality) = LOWER(locality.locality)\n      AND DATE_TRUNC('day',bamboohr_locality.uploaded_at) >= locality.valid_from \n      AND DATE_TRUNC('day',bamboohr_locality.uploaded_at) < locality.valid_to\n    WHERE bamboohr_locality.locality IS NOT NULL\n    --1st time we started capturing locality\n      AND bamboohr_locality.uploaded_at >= '2020-03-24'\n    \n\n)\n\nSELECT *\nFROM final",
+ "why": [
+  "join-many_to_many"
+ ]
+}

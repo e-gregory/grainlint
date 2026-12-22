@@ -1,0 +1,40 @@
+{
+ "catalog": {
+  "\"PROD\".legacy.bamboohr_discretionary_bonuses": {
+   "columns": [
+    "employee_id",
+    "bonus_date",
+    "bonus_type",
+    "uploaded_at",
+    "bonus_sequence",
+    "source_system",
+    "unique_filter_key",
+    "sort_order",
+    "department",
+    "division"
+   ],
+   "keys": [
+    [
+     "unique_filter_key"
+    ]
+   ],
+   "not_null": [
+    "bonus_date",
+    "bonus_sequence",
+    "bonus_type",
+    "employee_id",
+    "sort_order",
+    "source_system",
+    "unique_filter_key"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "bamboohr_directionary_bonuses_xf",
+ "path": "models/legacy/bamboohr/sensitive/bamboohr_directionary_bonuses_xf.sql",
+ "sql": "WITH bamboohr_discretionary_bonuses AS (\n\n    SELECT *\n    FROM \"PROD\".legacy.bamboohr_discretionary_bonuses\n)\n\nSELECT\n  employee_id,\n  bonus_date,\n  COUNT(*) AS total_discretionary_bonuses\nFROM bamboohr_discretionary_bonuses\nGROUP BY 1,2",
+ "why": [
+  "group-by"
+ ]
+}

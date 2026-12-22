@@ -1,0 +1,332 @@
+{
+ "catalog": {
+  "\"PREP\".seed_finance.netsuite_expense_cost_category": {
+   "columns": [
+    "account_number",
+    "account_name",
+    "unique_account_name",
+    "account_short_name",
+    "cost_category_level_1",
+    "cost_category_level_2"
+   ],
+   "open": true
+  },
+  "\"PROD\".legacy.date_details": {
+   "columns": [
+    "date_id",
+    "date_day",
+    "date_actual",
+    "day_name",
+    "month_actual",
+    "year_actual",
+    "quarter_actual",
+    "day_of_week",
+    "first_day_of_week",
+    "week_of_year",
+    "day_of_month",
+    "day_of_quarter",
+    "day_of_year",
+    "fiscal_year",
+    "fiscal_quarter",
+    "day_of_fiscal_quarter",
+    "day_of_fiscal_year",
+    "month_name",
+    "first_day_of_month",
+    "last_day_of_month",
+    "first_day_of_year",
+    "last_day_of_year",
+    "first_day_of_quarter",
+    "last_day_of_quarter",
+    "first_day_of_fiscal_quarter",
+    "last_day_of_fiscal_quarter",
+    "first_day_of_fiscal_year",
+    "last_day_of_fiscal_year",
+    "week_of_fiscal_year",
+    "week_of_fiscal_quarter",
+    "month_of_fiscal_year",
+    "last_day_of_week",
+    "quarter_name",
+    "fiscal_quarter_name",
+    "fiscal_quarter_name_fy",
+    "fiscal_quarter_number_absolute",
+    "fiscal_month_name",
+    "fiscal_month_name_fy",
+    "holiday_desc",
+    "is_holiday",
+    "last_month_of_fiscal_quarter",
+    "is_first_day_of_last_month_of_fiscal_quarter",
+    "last_month_of_fiscal_year",
+    "is_first_day_of_last_month_of_fiscal_year",
+    "snapshot_date_fpa",
+    "snapshot_date_fpa_fifth",
+    "snapshot_date_fpa_fourth",
+    "snapshot_date_billings",
+    "days_in_month_count",
+    "days_in_fiscal_quarter_count",
+    "week_of_month_normalised",
+    "day_of_fiscal_quarter_normalised",
+    "week_of_fiscal_quarter_normalised",
+    "day_of_fiscal_year_normalised",
+    "is_first_day_of_fiscal_quarter_week",
+    "days_until_last_day_of_month",
+    "is_third_business_day_of_fiscal_quarter",
+    "is_last_week_from_current_date",
+    "current_date_actual",
+    "current_day_name",
+    "current_first_day_of_week",
+    "current_day_of_fiscal_quarter_normalised",
+    "current_week_of_fiscal_quarter_normalised",
+    "current_week_of_fiscal_quarter",
+    "current_week_of_fiscal_year",
+    "current_fiscal_year",
+    "current_first_day_of_fiscal_year",
+    "current_fiscal_quarter_name_fy",
+    "current_first_day_of_month",
+    "current_first_day_of_fiscal_quarter",
+    "current_days_in_fiscal_quarter_count",
+    "current_day_of_month",
+    "current_day_of_fiscal_quarter",
+    "current_day_of_fiscal_year",
+    "is_fiscal_month_to_date",
+    "is_fiscal_quarter_to_date",
+    "is_fiscal_year_to_date",
+    "fiscal_days_ago",
+    "fiscal_weeks_ago",
+    "fiscal_months_ago",
+    "fiscal_quarters_ago",
+    "fiscal_years_ago",
+    "is_current_date",
+    "is_last_week_of_prior_quarter",
+    "created_by",
+    "updated_by",
+    "model_created_date",
+    "model_updated_date",
+    "dbt_updated_at",
+    "dbt_created_at"
+   ],
+   "keys": [
+    [
+     "date_actual"
+    ],
+    [
+     "date_day"
+    ],
+    [
+     "date_id"
+    ]
+   ],
+   "not_null": [
+    "created_by",
+    "current_date_actual",
+    "current_day_of_fiscal_quarter",
+    "current_day_of_fiscal_year",
+    "current_days_in_fiscal_quarter_count",
+    "date_actual",
+    "date_day",
+    "date_id",
+    "day_name",
+    "day_of_fiscal_quarter",
+    "day_of_fiscal_year",
+    "day_of_month",
+    "day_of_quarter",
+    "day_of_week",
+    "day_of_year",
+    "days_in_fiscal_quarter_count",
+    "days_in_month_count",
+    "dbt_created_at",
+    "dbt_updated_at",
+    "first_day_of_fiscal_quarter",
+    "first_day_of_fiscal_year",
+    "first_day_of_month",
+    "first_day_of_quarter",
+    "first_day_of_week",
+    "first_day_of_year",
+    "fiscal_month_name",
+    "fiscal_month_name_fy",
+    "fiscal_quarter",
+    "fiscal_quarter_name",
+    "fiscal_quarter_name_fy",
+    "fiscal_quarter_number_absolute",
+    "fiscal_year",
+    "is_current_date",
+    "is_first_day_of_fiscal_quarter_week",
+    "is_first_day_of_last_month_of_fiscal_quarter",
+    "is_first_day_of_last_month_of_fiscal_year",
+    "is_fiscal_month_to_date",
+    "is_fiscal_quarter_to_date",
+    "is_fiscal_year_to_date",
+    "is_holiday",
+    "is_last_week_from_current_date",
+    "is_last_week_of_prior_quarter",
+    "is_third_business_day_of_fiscal_quarter",
+    "last_day_of_fiscal_quarter",
+    "last_day_of_fiscal_year",
+    "last_day_of_month",
+    "last_day_of_quarter",
+    "last_day_of_week",
+    "last_day_of_year",
+    "last_month_of_fiscal_quarter",
+    "last_month_of_fiscal_year",
+    "model_created_date",
+    "model_updated_date",
+    "month_actual",
+    "month_name",
+    "month_of_fiscal_year",
+    "quarter_actual",
+    "quarter_name",
+    "snapshot_date_billings",
+    "snapshot_date_fpa",
+    "snapshot_date_fpa_fifth",
+    "snapshot_date_fpa_fourth",
+    "updated_by",
+    "week_of_fiscal_year",
+    "week_of_year",
+    "year_actual"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.netsuite_accounting_periods": {
+   "columns": [
+    "accounting_period_unique_id",
+    "accounting_period_id",
+    "parent_id",
+    "year_id",
+    "accounting_period_name",
+    "accounting_period_full_name",
+    "fiscal_calendar_id",
+    "accounting_period_close_date",
+    "accounting_period_end_date",
+    "accounting_period_starting_date",
+    "is_accounts_payable_locked",
+    "is_accounts_receivables_locked",
+    "is_all_locked",
+    "is_payroll_locked",
+    "is_accouting_period_closed",
+    "is_accounts_payable_closed",
+    "is_accounts_receivables_closed",
+    "is_all_closed",
+    "is_payroll_closed",
+    "is_accounting_period_inactive",
+    "is_accounting_period_adjustment",
+    "is_quarter",
+    "is_year"
+   ],
+   "keys": [
+    [
+     "accounting_period_unique_id"
+    ]
+   ],
+   "not_null": [
+    "accounting_period_end_date",
+    "accounting_period_full_name",
+    "accounting_period_id",
+    "accounting_period_name",
+    "accounting_period_starting_date",
+    "accounting_period_unique_id",
+    "fiscal_calendar_id",
+    "is_accounting_period_adjustment",
+    "is_accounting_period_inactive",
+    "is_accounts_payable_closed",
+    "is_accounts_payable_locked",
+    "is_accounts_receivables_closed",
+    "is_accounts_receivables_locked",
+    "is_accouting_period_closed",
+    "is_all_closed",
+    "is_all_locked",
+    "is_payroll_closed",
+    "is_payroll_locked",
+    "is_quarter",
+    "is_year",
+    "year_id"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.netsuite_accounts_xf": {
+   "columns": [
+    "account_id",
+    "account_number",
+    "parent_account_id",
+    "parent_account_number",
+    "unique_account_number",
+    "currency_id",
+    "account_name",
+    "account_full_name",
+    "account_full_description",
+    "account_type",
+    "general_rate_type",
+    "is_account_inactive",
+    "is_balancesheet_account",
+    "is_leftside_account"
+   ],
+   "not_null": [
+    "account_number"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.netsuite_budget": {
+   "columns": [
+    "budget_id",
+    "accounting_period_id",
+    "account_id",
+    "department_id",
+    "subsidiary_id",
+    "category_id",
+    "budget_amount",
+    "is_fivetran_deleted"
+   ],
+   "keys": [
+    [
+     "budget_id"
+    ]
+   ],
+   "not_null": [
+    "account_id",
+    "accounting_period_id",
+    "budget_amount",
+    "budget_id",
+    "category_id",
+    "is_fivetran_deleted",
+    "subsidiary_id"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.netsuite_budget_category": {
+   "columns": [
+    "budget_category_id",
+    "is_inactive",
+    "is_global",
+    "budget_category",
+    "is_fivetran_deleted"
+   ],
+   "keys": [
+    [
+     "budget_category_id"
+    ]
+   ],
+   "not_null": [
+    "budget_category",
+    "budget_category_id",
+    "is_fivetran_deleted"
+   ],
+   "open": false
+  },
+  "\"PROD\".legacy.netsuite_departments_xf": {
+   "columns": [
+    "department_id",
+    "department_name",
+    "department_full_name",
+    "is_department_inactive",
+    "parent_department_id",
+    "parent_department_name"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "netsuite_budget_cogs_opex",
+ "path": "models/legacy/netsuite/restricted_safe/netsuite_budget_cogs_opex.sql",
+ "sql": "WITH budget AS (\n\n     SELECT *\n     FROM \"PROD\".legacy.netsuite_budget\n\n), budget_category AS (\n\n     SELECT *\n     FROM \"PROD\".legacy.netsuite_budget_category\n\n), accounts AS (\n\n     SELECT *\n     FROM \"PROD\".legacy.netsuite_accounts_xf\n\n), accounting_periods AS (\n\n     SELECT *\n     FROM \"PROD\".legacy.netsuite_accounting_periods\n\n), departments AS (\n\n     SELECT *\n     FROM \"PROD\".legacy.netsuite_departments_xf\n\n), date_details AS (\n\n     SELECT DISTINCT\n       first_day_of_month,\n       fiscal_year,\n       fiscal_quarter,\n       fiscal_quarter_name\n     FROM \"PROD\".legacy.date_details\n\n), cost_category AS (\n\n     SELECT *\n     FROM \"PREP\".seed_finance.netsuite_expense_cost_category\n\n), budget_forecast_cogs_opex AS (\n\n    SELECT\n      a.account_id,\n      a.account_number || ' - ' || a.account_name                                 AS unique_account_name,\n      a.account_name,\n      a.account_full_name,\n      a.account_number,\n      a.parent_account_number,\n      a.unique_account_number,\n      ap.accounting_period_id,\n      ap.accounting_period_starting_date::DATE                                    AS accounting_period,\n      ap.accounting_period_name,\n      ap.accounting_period_full_name,\n      d.department_id,\n      d.department_name,\n      COALESCE(d.parent_department_name, 'zNeed Accounting Reclass')              AS parent_department_name,\n      bc.budget_category,\n      CASE WHEN account_number BETWEEN '5000' AND '5999' THEN '2-cost of sales'\n           WHEN account_number BETWEEN '6000' AND '6999' THEN '3-expense'\n      END                                                                         AS income_statement_grouping,\n      SUM(CASE WHEN b.budget_amount IS NULL THEN 0\n               ELSE b.budget_amount\n          END)                                                                    AS budget_amount\n    FROM budget b\n    LEFT JOIN budget_category bc\n      ON b.category_id = bc.budget_category_id\n    LEFT JOIN accounts a\n      ON b.account_id = a.account_id\n    LEFT JOIN accounting_periods ap\n      ON b.accounting_period_id = ap.accounting_period_id\n    LEFT JOIN departments d\n      ON b.department_id = d.department_id\n    WHERE ap.fiscal_calendar_id = 2\n      AND a.account_number between '5000' and '6999'\n    group by 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16\n\n), cost_category_grouping AS (\n\n    SELECT b.*,\n           dd.fiscal_year,\n           dd.fiscal_quarter,\n           dd.fiscal_quarter_name,\n           cc.cost_category_level_1,\n           cc.cost_category_level_2\n    FROM budget_forecast_cogs_opex b\n    LEFT JOIN date_details dd\n      ON dd.first_day_of_month = b.accounting_period\n    LEFT JOIN cost_category cc\n      ON b.unique_account_name = cc.unique_account_name\n\n)\n\nSELECT *\nFROM cost_category_grouping\nORDER BY accounting_period_id, account_full_name",
+ "why": [
+  "double-counting"
+ ]
+}

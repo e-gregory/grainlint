@@ -1,0 +1,58 @@
+version: 2
+models:
+  - name: customer_orders
+    columns:
+      - name: customer_id
+        data_tests: [unique]               # redundant: GROUP BY customer_id
+  - name: order_items_enriched
+    data_tests:
+      - unique_combination_of_columns:     # redundant: many-to-one joins keep the item grain
+          arguments:
+            combination_of_columns: [order_id, line_no]
+      - unique_combination_of_columns:     # wider than the grain: (order_id, line_no) is already unique
+          arguments:
+            combination_of_columns: [order_id, line_no, customer_id]
+    columns:
+      - name: order_item_id
+        data_tests: [unique]
+  - name: order_revenue
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]     # redundant: one-to-one joins on order_id
+  - name: order_revenue_buggy
+    columns:
+      - name: order_id
+        data_tests: [unique]
+  - name: customer_payments
+    meta:
+      grain: [customer_id]                 # misannotated: the SQL is one row per payment
+    columns:
+      - name: payment_id
+        data_tests: [unique]
+  - name: latest_event
+    columns:
+      - name: user_id
+        data_tests: [unique]               # redundant: ROW_NUMBER() ... = 1 per user_id
+  - name: customer_360
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]     # redundant: both lookups are unique on the join key
+  - name: daily_activity
+    data_tests:
+      - unique_combination_of_columns:     # redundant: GROUP BY + merge on the same key
+          arguments:
+            combination_of_columns: [user_id, activity_date]
+  - name: activity_feed
+    data_tests:
+      - unique_combination_of_columns:     # redundant: UNION ALL branches are told apart by `source`
+          arguments:
+            combination_of_columns: [source, source_id]
+  - name: region_sales
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [region, status]
+  - name: current_customers
+    columns:
+      - name: customer_id
+        data_tests: [unique]               # redundant: a snapshot has one current row per unique_key

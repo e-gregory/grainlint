@@ -1,0 +1,142 @@
+{
+ "catalog": {
+  "\"PREP\".bamboohr.bamboohr_employment_status_source": {
+   "columns": [
+    "status_id",
+    "employee_id",
+    "effective_date",
+    "employment_status",
+    "termination_type",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "status_id"
+    ],
+    [
+     "effective_date",
+     "employee_id",
+     "employment_status"
+    ]
+   ],
+   "not_null": [
+    "employee_id",
+    "status_id"
+   ],
+   "open": false
+  },
+  "\"PREP\".bamboohr.bamboohr_id_employee_number_mapping_source": {
+   "columns": [
+    "employee_number",
+    "employee_id",
+    "first_name",
+    "last_name",
+    "hire_date",
+    "termination_date",
+    "greenhouse_candidate_id",
+    "cost_center",
+    "gitlab_username",
+    "jobtitle_speciality_single_select",
+    "jobtitle_speciality_multi_select",
+    "locality",
+    "nationality",
+    "gender_dropdown",
+    "region",
+    "job_role",
+    "sales_geo_differential",
+    "date_of_birth",
+    "employee_status_date",
+    "employment_history_status",
+    "ethnicity",
+    "gender",
+    "country",
+    "age",
+    "job_grade",
+    "pay_frequency",
+    "uploaded_at",
+    "uploaded_row_number_desc"
+   ],
+   "keys": [
+    [
+     "employee_number",
+     "uploaded_at"
+    ]
+   ],
+   "not_null": [
+    "hire_date",
+    "uploaded_row_number_desc"
+   ],
+   "open": false
+  },
+  "\"PREP\".workday.staffing_history_approved_source": {
+   "columns": [
+    "employee_id",
+    "workday_id",
+    "business_process_type",
+    "business_process_category",
+    "business_process_reason",
+    "hire_date",
+    "termination_date",
+    "country_past",
+    "country_current",
+    "region_past",
+    "region_current",
+    "department_workday_id_past",
+    "department_workday_id_current",
+    "department_past",
+    "department_current",
+    "employee_type_past",
+    "employee_type_current",
+    "entity_past",
+    "entity_current",
+    "job_code_past",
+    "job_code_current",
+    "job_specialty_multi_past",
+    "job_specialty_multi_current",
+    "job_specialty_single_past",
+    "job_specialty_single_current",
+    "locality_past",
+    "locality_current",
+    "location_past",
+    "location_current",
+    "city_current",
+    "manager_past",
+    "manager_current",
+    "suporg_past",
+    "suporg_current",
+    "team_id_past",
+    "team_id_current",
+    "team_workday_id_past",
+    "team_workday_id_current",
+    "job_workday_id_past",
+    "job_workday_id_current",
+    "job_title_past",
+    "job_title_current",
+    "does_job_title_current_match_profile",
+    "business_title_past",
+    "business_title_current",
+    "does_business_title_current_match_profile",
+    "date_time_initiated",
+    "effective_date"
+   ],
+   "keys": [
+    [
+     "date_time_initiated",
+     "effective_date",
+     "employee_id"
+    ]
+   ],
+   "not_null": [
+    "employee_id"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "prep_team_member_history",
+ "path": "models/common_prep/prep_team_member_history.sql",
+ "sql": "WITH bamboohr_employee_id_mapping_source AS (\n  SELECT *\n  FROM \"PREP\".bamboohr.bamboohr_id_employee_number_mapping_source\n  WHERE uploaded_row_number_desc = 1 --excludes team members deleted from BambooHR\n),\n\nstaffing_history_approved_source AS (\n  SELECT *\n  FROM \"PREP\".workday.staffing_history_approved_source\n  WHERE effective_date <= CURRENT_DATE()\n),\n\nbamboohr_status AS (\n  SELECT *\n  FROM \"PREP\".bamboohr.bamboohr_employment_status_source\n)\n,\nbamboohr_employee_mapping AS (\n  SELECT DISTINCT\n    employee_id     AS bhr_employee_id,\n    employee_number AS wk_employee_id\n  FROM bamboohr_employee_id_mapping_source\n),\n\nbamboohr_terminations AS (\n  SELECT DISTINCT\n    employee_number AS wk_employee_id,\n    hire_date,\n    termination_date\n  FROM bamboohr_employee_id_mapping_source\n  WHERE termination_date <= '2020-12-31' --use Workday data for 2021-01-01 or later\n    AND hire_date <= '2020-12-31'      --use Workday data for 2021-01-01 or later\n    AND wk_employee_id != '11595'      --incorrect hire date in bhr_map, listed as 2020-09-10. Correct date is 2020-06-09\n    OR wk_employee_id = '11202'        --not in Workday and terminated on 2021-10-29 so WHERE clause would have excluded this team member\n),\n\n\nbamboohr_termination_status AS (\n  SELECT\n    bamboohr_employee_mapping.wk_employee_id,\n    bamboohr_status.effective_date,\n    bamboohr_status.employment_status\n  FROM bamboohr_status\n  LEFT JOIN bamboohr_employee_mapping ON bamboohr_status.employee_id = bamboohr_employee_mapping.bhr_employee_id\n  WHERE bamboohr_status.employment_status = 'Terminated'\n    AND bamboohr_status.effective_date <= '2020-12-31'\n),\n\nbamboohr_rehires AS (\n  SELECT\n    *,\n    IFF(employment_status = 'Terminated', 1, 0) AS is_terminated,\n    LEAD(employment_status) OVER (\n      PARTITION BY\n        employee_id ORDER BY effective_date DESC,\n      is_terminated DESC\n    )                                           AS prior_reason\n  FROM bamboohr_status\n  WHERE effective_date <= '2020-12-31'\n  QUALIFY\n    prior_reason = 'Terminated'\n    AND employment_status != 'Terminated'\n  ORDER BY\n    employee_id ASC,\n    effective_date DESC\n),\n\nbamboohr_hires1 AS (-- displays first non-terminated record for any team members in bamboohr_rehires CTE to capture original hire dateAS (\n  SELECT bamboohr_status.*\n  FROM bamboohr_status\n  INNER JOIN bamboohr_rehires ON bamboohr_status.employee_id = bamboohr_rehires.employee_id\n  WHERE bamboohr_status.effective_date <= '2020-12-31'\n    AND bamboohr_status.employment_status != 'Terminated' QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY bamboohr_status.employee_id ORDER BY bamboohr_status.effective_date ASC\n  ) = 1\n),\n\nbamboohr_hires2 AS ( --displays non-terminated record for team members not in bamboohr_rehires CTEAS (\n  SELECT bamboohr_status.*\n  FROM bamboohr_status\n  LEFT JOIN bamboohr_rehires ON bamboohr_status.employee_id = bamboohr_rehires.employee_id\n  WHERE bamboohr_status.effective_date <= '2020-12-31'\n    AND bamboohr_status.employment_status != 'Terminated'\n    AND bamboohr_rehires.employee_id IS NULL\n    AND bamboohr_status.status_id NOT IN (\n      '32108',\n      '27971',\n      '29556'\n    ) -- no hire date\n  QUALIFY ROW_NUMBER() OVER (\n    PARTITION BY bamboohr_status.employee_id ORDER BY bamboohr_status.effective_date ASC\n  ) = 1\n),\n\nbamboohr_hires AS (\n  SELECT\n    employee_id,\n    effective_date\n  FROM bamboohr_hires1\n\n  UNION\n\n  SELECT\n    employee_id,\n    effective_date\n  FROM bamboohr_rehires\n\n  UNION\n\n  SELECT\n    employee_id,\n    effective_date\n  FROM bamboohr_hires2\n),\n\nhires_stage AS (\n  SELECT\n    bamboohr_employee_mapping.wk_employee_id,\n    bamboohr_hires.effective_date\n  FROM bamboohr_hires\n  LEFT JOIN bamboohr_employee_mapping ON bamboohr_hires.employee_id = bamboohr_employee_mapping.bhr_employee_id\n\n  UNION\n\n  SELECT\n    employee_id    AS hire_id,\n    effective_date AS hire_date\n  FROM staffing_history_approved_source\n  WHERE business_process_type IN (\n      'Hire',\n      'Contract Contingent Worker'\n    )\n\n  UNION\n\n  SELECT\n    wk_employee_id,\n    hire_date\n  FROM bamboohr_terminations\n),\n\nterminations_stage AS (\n  SELECT\n    wk_employee_id,\n    termination_date\n  FROM bamboohr_terminations\n\n  UNION\n\n  SELECT\n    employee_id,\n    effective_date\n  FROM staffing_history_approved_source\n  WHERE business_process_type IN (\n      'Termination',\n      'End Contingent Worker Contract'\n    )\n\n\n  UNION\n\n  SELECT\n    wk_employee_id,\n    effective_date\n  FROM bamboohr_termination_status\n  WHERE employment_status = 'Terminated'\n),\n\nstart_date AS (\n  SELECT\n    wk_employee_id AS hire_id,\n    effective_date AS hire_date,\n    ROW_NUMBER() OVER (\n      PARTITION BY wk_employee_id ORDER BY effective_date ASC\n    )              AS hire_rank_asc\n  FROM hires_stage\n),\n\nend_date AS (\n  SELECT\n    wk_employee_id   AS term_id,\n    termination_date AS term_date,\n    ROW_NUMBER() OVER (\n      PARTITION BY wk_employee_id ORDER BY termination_date ASC\n    )                AS term_rank_asc\n  FROM terminations_stage\n),\n\ncombined AS (\n  SELECT\n    -- Surrogate keys\n    md5(cast(coalesce(cast(start_date.hire_id as string), '_dbt_utils_surrogate_key_null_') as string)) AS dim_team_member_sk,\n    -- Team member history attributes\n    start_date.hire_id                                                                              AS employee_id,\n    start_date.hire_rank_asc,\n    start_date.hire_date                                                                            AS hired_date,\n    end_date.term_date                                                                              AS term_date,\n    end_date.term_rank_asc,\n    COALESCE(end_date.term_date, CURRENT_DATE())                                                    AS last_date\n  FROM start_date\n  LEFT JOIN end_date ON start_date.hire_id = end_date.term_id\n    AND start_date.hire_rank_asc = end_date.term_rank_asc\n),\n\nfinal AS (\n  SELECT\n    dim_team_member_sk,\n    employee_id,\n    hire_rank_asc,\n    CASE\n      WHEN employee_id = '11595'\n        AND hire_rank_asc = 1\n        THEN '2020-09-10'\n      WHEN employee_id = '10718'\n        AND hire_rank_asc = 2\n        THEN '2021-02-15'\n      ELSE hired_date\n    END AS hire_date,\n    term_date,\n    term_rank_asc,\n    last_date\n  FROM combined\n  ORDER BY\n    employee_id ASC,\n    hire_rank_asc DESC\n)\n\nSELECT *\nFROM final",
+ "why": [
+  "join-anti"
+ ]
+}

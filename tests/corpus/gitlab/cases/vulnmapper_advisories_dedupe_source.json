@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".vulnmapper.advisories": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "vulnmapper_advisories_dedupe_source",
+ "path": "models/sources/vulnmapper/dedupe/vulnmapper_advisories_dedupe_source.sql",
+ "sql": "\n\nselect *\n    from \"RAW\".vulnmapper.advisories\n    qualify\n        row_number() over (\n            partition by uuid\n            order by coalesce(updated_at, created_at, loaded_at) desc, loaded_at desc\n        ) = 1",
+ "why": [
+  "dedupe-row-number"
+ ]
+}

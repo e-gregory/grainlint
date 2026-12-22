@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".bamboohr.meta_fields": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "bamboohr_metafields_source",
+ "path": "models/sources/bamboohr/bamboohr_metafields_source.sql",
+ "sql": "WITH source AS (\n\n    SELECT *\n    FROM \"RAW\".bamboohr.meta_fields\n    ORDER BY uploaded_at DESC\n    LIMIT 1\n  \n), renamed AS (\n\n    SELECT\n      metafield.value['id']::INT               AS metafield_id,\n      metafield.value['name']::VARCHAR         AS metafield_name,\n      metafield.value['alias']::VARCHAR        AS metafield_alias_name\n    FROM source,\n    LATERAL FLATTEN(INPUT => parse_json(jsontext), OUTER => true) metafield\n\n)\n\nSELECT *\nFROM renamed",
+ "why": [
+  "join-explode"
+ ]
+}

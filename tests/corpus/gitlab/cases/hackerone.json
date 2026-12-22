@@ -1,0 +1,26 @@
+{
+ "catalog": {
+  "\"PREP\".hackerone.hackerone_source": {
+   "columns": [
+    "id",
+    "state",
+    "created_at",
+    "bounties_array",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "id"
+    ]
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "hackerone",
+ "path": "models/workspaces/workspace_engineering/hackerone.sql",
+ "sql": "WITH source AS (\n\n  SELECT *\n  FROM \"PREP\".hackerone.hackerone_source\n\n),\n\nbase AS (\n\n  SELECT\n    id,\n    state,\n    created_at,\n    bounties_array,\n    SUM(f.value:attributes:amount::NUMBER)                                                                        AS total_amount,\n    REPLACE(bounties_array[0].relationships.report.data.attributes.issue_tracker_reference_url::VARIANT, '\"', '') AS issue_url,\n    uploaded_at\n  FROM source,\n    LATERAL FLATTEN(source.bounties_array, outer => TRUE) AS f\n  GROUP BY\n    ALL\n\n)\n\nSELECT *\nFROM base",
+ "why": [
+  "join-explode"
+ ]
+}

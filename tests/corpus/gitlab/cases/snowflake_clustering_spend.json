@@ -1,0 +1,42 @@
+{
+ "catalog": {
+  "\"PREP\".snowflake.snowflake_automatic_clustering_history_source": {
+   "columns": [
+    "clustering_start_at",
+    "clustering_end_at",
+    "credits_used",
+    "bytes_reclustered",
+    "rows_reclustered",
+    "table_id",
+    "table_name",
+    "schema_id",
+    "schema_name",
+    "database_id",
+    "database_name",
+    "instance_id",
+    "full_table_name"
+   ],
+   "keys": [
+    [
+     "clustering_start_at",
+     "table_id"
+    ]
+   ],
+   "open": false
+  },
+  "\"PREP\".snowflake.snowflake_contract_rates_source": {
+   "columns": [
+    "contract_rate_effective_date",
+    "contract_rate"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "snowflake_clustering_spend",
+ "path": "models/workspaces/workspace_data/snowflake/snowflake_clustering_spend.sql",
+ "sql": "WITH source AS (\n  SELECT *\n  FROM \"PREP\".snowflake.snowflake_automatic_clustering_history_source\n\n),\n\nrates AS (\n  SELECT \n    *, \n    LEAD(contract_rate_effective_date, 1, current_date) OVER (ORDER BY contract_rate_effective_date) AS next_contract_rate_effective_date\n  FROM \"PREP\".snowflake.snowflake_contract_rates_source\n),\n\n\ninclude_rates AS (\n\n  SELECT\n    source.table_id,\n    source.full_table_name,\n    source.database_name,\n    source.schema_name,\n    source.table_name,\n    source.clustering_start_at,\n    source.clustering_end_at,\n    source.bytes_reclustered,\n    source.rows_reclustered,\n    source.credits_used,\n    source.credits_used * rates.contract_rate AS dollars_used\n  FROM source\n  LEFT JOIN rates\n    ON source.clustering_start_at BETWEEN rates.contract_rate_effective_date AND rates.next_contract_rate_effective_date\n\n)\n\nSELECT *\nFROM include_rates",
+ "why": [
+  "join-unknown"
+ ]
+}

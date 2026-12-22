@@ -1,0 +1,10 @@
+{
+  "name": "grainlint-playground",
+  "private": true,
+  "description": "Third-party browser assets for the grainlint playground (copied into vendor/ by build.py)",
+  "devDependencies": {
+    "@dagrejs/dagre": "^1.1.4",
+    "monaco-editor": "^0.52.2",
+    "pyodide": "^0.28.0"
+  }
+}

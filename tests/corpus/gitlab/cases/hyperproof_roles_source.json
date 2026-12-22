@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".hyperproof.roles": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "hyperproof_roles_source",
+ "path": "models/sources/hyperproof/hyperproof_roles_source.sql",
+ "sql": "WITH source AS (\n  \n    SELECT * \n    FROM \"RAW\".hyperproof.roles\n    \n), metric_per_row AS (\n\n    SELECT\n      data_by_row.value['id']::VARCHAR                              AS role_id,\n      data_by_row.value['name']::VARCHAR                            AS role_name,\n      data_by_row.value['scope']::VARCHAR                           AS scope,\n      uploaded_at\n    FROM source,\n    LATERAL FLATTEN(input => PARSE_JSON(jsontext), OUTER => True) data_by_row\n)\n\nSELECT *\nFROM metric_per_row",
+ "why": [
+  "join-explode"
+ ]
+}

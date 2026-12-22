@@ -1,0 +1,50 @@
+{
+ "catalog": {
+  "\"PROD\".workspace_data.snowflake_query_spend_attribution": {
+   "columns": [
+    "attribution_id",
+    "query_id",
+    "warehouse_id",
+    "query_start_at",
+    "query_execution_start_at",
+    "query_end_at",
+    "execution_time",
+    "total_elapsed_time",
+    "spend_start_at",
+    "spend_end_at",
+    "credits_used_total",
+    "start_during_end_after",
+    "start_before_end_after",
+    "start_before_end_during",
+    "start_during_end_during",
+    "query_spend_duration",
+    "total_query_duration",
+    "query_spend_fraction",
+    "attributed_query_credits"
+   ],
+   "keys": [
+    [
+     "attribution_id"
+    ]
+   ],
+   "not_null": [
+    "attribution_id",
+    "spend_start_at",
+    "start_before_end_after",
+    "start_before_end_during",
+    "start_during_end_after",
+    "start_during_end_during",
+    "warehouse_id"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "snowflake_query_metering",
+ "path": "models/workspaces/workspace_data/snowflake/snowflake_query_metering.sql",
+ "sql": "\n\nWITH source AS (\n  SELECT *\n  FROM \"PROD\".workspace_data.snowflake_query_spend_attribution\n  \n),\n\nquery_aggregation AS (\n\n  SELECT\n    query_id,\n    query_start_at,\n    query_end_at,\n    SUM(attributed_query_credits) AS total_attributed_credits\n  FROM source\n  GROUP BY 1, 2, 3\n)\n\nSELECT *\nFROM query_aggregation",
+ "why": [
+  "group-by",
+  "misdeclared"
+ ]
+}

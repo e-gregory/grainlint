@@ -1,0 +1,61 @@
+{
+  "schema": "-- Tables the query can read. Keys come from PRIMARY KEY and UNIQUE;\n-- edit them and watch the grain change.\ncreate table customers (\n  customer_id int primary key,\n  name        text not null,\n  email       text unique,\n  region      text\n);\n\ncreate table orders (\n  order_id    int primary key,\n  customer_id int not null,\n  status      text not null,\n  ordered_at  date not null,\n  amount      numeric(12, 2)\n);\n\ncreate table order_items (\n  order_item_id int primary key,\n  order_id      int not null,\n  line_no       int not null,\n  product_id    int not null,\n  qty           int not null,\n  price         numeric(12, 2) not null,\n  unique (order_id, line_no)\n);\n\ncreate table payments (\n  payment_id int primary key,\n  order_id   int not null,\n  method     text,\n  amount     numeric(12, 2) not null\n);\n\ncreate table products (\n  product_id int primary key,\n  sku        text not null unique,\n  category   text\n);\n\ncreate table events (\n  event_id text primary key,\n  user_id  int,\n  ts       timestamp not null,\n  type     text\n);\n",
+  "examples": [
+    {
+      "id": "many-to-one",
+      "title": "Lookup joins keep the grain",
+      "about": "Each order item finds one order, one customer and one product, so the result is still one row per order item.",
+      "sql": "select\n    i.order_item_id,\n    i.order_id,\n    i.line_no,\n    o.customer_id,\n    c.name as customer_name,\n    p.sku,\n    i.qty * i.price as line_amount\nfrom order_items i\njoin orders o on o.order_id = i.order_id\njoin customers c on c.customer_id = o.customer_id\njoin products p on p.product_id = i.product_id\n",
+      "expect": {"grain": "(order_item_id) | (line_no, order_id)", "cardinalities": ["many_to_one", "many_to_one", "many_to_one"], "codes": []}
+    },
+    {
+      "id": "double-count",
+      "title": "Fan-out join that double counts",
+      "about": "Orders are joined to both their items and their payments. An order with 3 items and 2 payments becomes 6 rows, and SUM(o.amount) counts the order 6 times.",
+      "sql": "select\n    o.customer_id,\n    sum(o.amount) as order_total,\n    sum(p.amount) as paid,\n    count(distinct i.product_id) as products\nfrom orders o\njoin order_items i on i.order_id = o.order_id\njoin payments p on p.order_id = o.order_id\ngroup by o.customer_id\n",
+      "expect": {"grain": "(customer_id)", "cardinalities": ["one_to_many", "many_to_many"], "codes": ["GL05", "GL05", "GL02", "GL02"]}
+    },
+    {
+      "id": "pre-aggregate",
+      "title": "The fix: aggregate before joining",
+      "about": "Each CTE is brought to one row per order first. The joins are then one-to-one or many-to-one and nothing is counted twice.",
+      "sql": "with items as (\n    select order_id, sum(qty * price) as items_total, count(*) as lines\n    from order_items\n    group by order_id\n),\n\npaid as (\n    select order_id, sum(amount) as paid\n    from payments\n    group by order_id\n)\n\nselect\n    o.order_id,\n    o.customer_id,\n    o.amount,\n    items.items_total,\n    items.lines,\n    paid.paid\nfrom orders o\nleft join items on items.order_id = o.order_id\nleft join paid on paid.order_id = o.order_id\n",
+      "expect": {"grain": "(order_id)", "cardinalities": ["one_to_one", "one_to_one"], "codes": ["GL04", "GL04"]}
+    },
+    {
+      "id": "row-number",
+      "title": "Latest row per user with ROW_NUMBER",
+      "about": "Filtering a ROW_NUMBER to 1 leaves one row per partition key. QUALIFY works the same way.",
+      "sql": "with ranked as (\n    select\n        user_id,\n        event_id,\n        ts,\n        type,\n        row_number() over (partition by user_id order by ts desc) as rn\n    from events\n)\n\nselect c.customer_id, c.name, r.ts as last_seen_at, r.type as last_event\nfrom customers c\nleft join (select * from ranked where rn = 1) r on r.user_id = c.customer_id\n",
+      "expect": {"grain": "(customer_id)", "cardinalities": ["one_to_one"], "codes": ["GL04"]}
+    },
+    {
+      "id": "full-join",
+      "title": "Full join of two aggregates",
+      "about": "Both sides are one row per day, so the full join on that key is one row per COALESCE of the two keys.",
+      "sql": "with orders_by_day as (\n    select ordered_at as day, count(*) as orders, sum(amount) as revenue\n    from orders\n    group by ordered_at\n),\n\nevents_by_day as (\n    select cast(ts as date) as day, count(*) as events\n    from events\n    group by cast(ts as date)\n)\n\nselect\n    coalesce(o.day, e.day) as day,\n    o.orders,\n    o.revenue,\n    e.events\nfrom orders_by_day o\nfull join events_by_day e on e.day = o.day\n",
+      "expect": {"grain": "(day)", "cardinalities": ["one_to_one"], "codes": ["GL04"]}
+    },
+    {
+      "id": "unknown",
+      "title": "Join on a table with no known key",
+      "about": "Nothing says what makes a row of web_sessions unique, so the join's cardinality is unknown and so is the grain. Declare the table in the schema pane to resolve it.",
+      "sql": "select\n    o.order_id,\n    o.customer_id,\n    s.landing_page,\n    s.utm_source\nfrom orders o\nleft join web_sessions s on s.customer_id = o.customer_id\n",
+      "expect": {"grain": "unknown", "cardinalities": ["unknown"], "codes": ["GL03"]}
+    },
+    {
+      "id": "anti-join",
+      "title": "Anti join and email lookup",
+      "about": "LEFT JOIN ... WHERE right key IS NULL keeps unmatched rows only, so it can never multiply rows. email is UNIQUE, so it is a second candidate key.",
+      "sql": "select c.customer_id, c.email, c.region\nfrom customers c\nleft join orders o on o.customer_id = c.customer_id\nwhere o.order_id is null\n  and c.email is not null\n",
+      "expect": {"grain": "(customer_id) | (email)", "cardinalities": ["anti"], "codes": []}
+    },
+    {
+      "id": "union",
+      "title": "UNION ALL of disjoint branches",
+      "about": "Each branch has its own key and a constant tag, so the tag plus the id is a key of the union.",
+      "sql": "select 'order' as source, cast(order_id as text) as source_id, customer_id as user_id, ordered_at as happened_on\nfrom orders\n\nunion all\n\nselect 'event' as source, event_id as source_id, user_id, cast(ts as date) as happened_on\nfrom events\n",
+      "expect": {"grain": "(source, source_id)", "cardinalities": [], "codes": []}
+    }
+  ]
+}

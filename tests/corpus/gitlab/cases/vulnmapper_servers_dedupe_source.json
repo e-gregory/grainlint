@@ -1,0 +1,15 @@
+{
+ "catalog": {
+  "\"RAW\".vulnmapper.servers": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "vulnmapper_servers_dedupe_source",
+ "path": "models/sources/vulnmapper/dedupe/vulnmapper_servers_dedupe_source.sql",
+ "sql": "\n\nSELECT *\nFROM \"RAW\".vulnmapper.servers\nWHERE uuid IS NOT NULL\n\n\n\nQUALIFY ROW_NUMBER() OVER (\n    PARTITION BY uuid\n    ORDER BY COALESCE(updated_at, created_at, loaded_at) DESC, loaded_at DESC\n) = 1",
+ "why": [
+  "dedupe-row-number"
+ ]
+}

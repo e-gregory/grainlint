@@ -1,0 +1,57 @@
+{
+ "catalog": {
+  "\"PREP\".zuora.zuora_account_source": {
+   "columns": [
+    "account_id",
+    "communication_profile_id",
+    "crm_id",
+    "default_payment_method_id",
+    "invoice_template_id",
+    "parent_id",
+    "sold_to_contact_id",
+    "bill_to_contact_id",
+    "tax_exempt_certificate_id",
+    "tax_exempt_certificate_type",
+    "account_number",
+    "account_name",
+    "account_notes",
+    "purchase_order_number",
+    "sfdc_account_code",
+    "status",
+    "sfdc_entity",
+    "auto_pay",
+    "balance",
+    "credit_balance",
+    "bill_cycle_day",
+    "currency",
+    "sfdc_conversion_rate",
+    "payment_term",
+    "allow_invoice_edit",
+    "batch",
+    "invoice_delivery_prefs_email",
+    "invoice_delivery_prefs_print",
+    "payment_gateway",
+    "customer_service_rep_name",
+    "sales_rep_name",
+    "additional_email_addresses",
+    "sfdc_parent",
+    "ssp_channel",
+    "po_required",
+    "last_invoice_date",
+    "created_by_id",
+    "created_date",
+    "updated_by_id",
+    "updated_date",
+    "is_deleted"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "zuora_accounts_new",
+ "path": "models/trusted_data_framework/zuora/source_counts/zuora_accounts_new.sql",
+ "sql": "\n\nwith model_data AS (\n\n  SELECT\n    CAST(created_date AS DATE) AS grouped_date,\n    COUNT(*)                            AS num_rows\n  FROM \"PREP\".zuora.zuora_account_source\n  GROUP BY CAST(created_date AS DATE)\n\n)\n\nSELECT\n    DISTINCT\n      db.grouped_date                   AS date_day,\n      IFNULL(db.num_rows, 0)            AS rowcount\nFROM model_data db\n\n",
+ "why": [
+  "group-by"
+ ]
+}

@@ -1,0 +1,277 @@
+{
+ "catalog": {
+  "\"PREP\".customers.customers_db_license_seat_links_source": {
+   "columns": [
+    "zuora_subscription_id",
+    "zuora_subscription_name",
+    "hostname",
+    "uuid",
+    "order_id",
+    "report_timestamp",
+    "report_date",
+    "license_starts_on",
+    "created_at",
+    "updated_at",
+    "active_user_count",
+    "license_user_count",
+    "max_historical_user_count",
+    "add_on_metrics_user_count"
+   ],
+   "keys": [
+    [
+     "hostname",
+     "report_date",
+     "uuid",
+     "zuora_subscription_id"
+    ],
+    [
+     "hostname",
+     "report_timestamp",
+     "uuid",
+     "zuora_subscription_id"
+    ]
+   ],
+   "not_null": [
+    "order_id",
+    "report_date",
+    "report_timestamp"
+   ],
+   "open": false
+  },
+  "\"PREP\".version_db.version_raw_usage_data_source": {
+   "columns": [
+    "raw_usage_data_id",
+    "raw_usage_data_payload",
+    "created_at",
+    "recorded_at",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "raw_usage_data_id"
+    ]
+   ],
+   "not_null": [
+    "raw_usage_data_id",
+    "uploaded_at"
+   ],
+   "open": false
+  },
+  "\"PREP\".version_db.version_usage_data_source": {
+   "columns": [
+    "id",
+    "source_ip",
+    "version",
+    "instance_user_count",
+    "license_md5",
+    "license_sha256",
+    "historical_max_users",
+    "license_user_count",
+    "license_starts_at",
+    "license_expires_at",
+    "license_add_ons",
+    "recorded_at",
+    "created_at",
+    "updated_at",
+    "mattermost_enabled",
+    "uuid",
+    "edition",
+    "hostname",
+    "host_id",
+    "license_trial",
+    "source_license_id",
+    "installation_type",
+    "license_plan",
+    "database_adapter",
+    "database_version",
+    "git_version",
+    "gitlab_pages_enabled",
+    "gitlab_pages_version",
+    "container_registry_enabled",
+    "elasticsearch_enabled",
+    "geo_enabled",
+    "gitlab_shared_runners_enabled",
+    "gravatar_enabled",
+    "ldap_enabled",
+    "omniauth_enabled",
+    "reply_by_email_enabled",
+    "signup_enabled",
+    "prometheus_metrics_enabled",
+    "usage_activity_by_stage",
+    "usage_activity_by_stage_monthly",
+    "gitaly_clusters",
+    "gitaly_version",
+    "gitaly_servers",
+    "gitaly_filesystems",
+    "gitpod_enabled",
+    "object_store",
+    "is_dependency_proxy_enabled",
+    "recording_ce_finished_at",
+    "recording_ee_finished_at",
+    "stats_used",
+    "counts",
+    "is_ingress_modsecurity_enabled",
+    "topology",
+    "is_grafana_link_enabled",
+    "analytics_unique_visits",
+    "raw_usage_data_id",
+    "container_registry_vendor",
+    "container_registry_version",
+    "raw_usage_data_payload_reconstructed",
+    "uploaded_at"
+   ],
+   "keys": [
+    [
+     "id"
+    ]
+   ],
+   "not_null": [
+    "created_at",
+    "id",
+    "updated_at",
+    "uploaded_at"
+   ],
+   "open": false
+  },
+  "\"PREP\".zuora.zuora_rate_plan_source": {
+   "columns": [
+    "rate_plan_id",
+    "rate_plan_name",
+    "subscription_id",
+    "product_id",
+    "product_rate_plan_id",
+    "amendement_id",
+    "amendement_type",
+    "updated_by_id",
+    "updated_date",
+    "created_by_id",
+    "created_date",
+    "is_deleted"
+   ],
+   "open": false
+  },
+  "\"PREP\".zuora.zuora_subscription_source": {
+   "columns": [
+    "subscription_id",
+    "amendment_id",
+    "subscription_name",
+    "subscription_name_slugify",
+    "namespace_name",
+    "account_id",
+    "creator_account_id",
+    "creator_invoice_owner_id",
+    "invoice_owner_id",
+    "sfdc_opportunity_id",
+    "crm_opportunity_name",
+    "original_id",
+    "previous_subscription_id",
+    "sfdc_recurly_id",
+    "cpq_bundle_json_id",
+    "namespace_id",
+    "subscription_status",
+    "auto_renew_native_hist",
+    "auto_renew_customerdot_hist",
+    "version",
+    "term_type",
+    "notes",
+    "is_invoice_separate",
+    "current_term",
+    "current_term_period_type",
+    "sfdc_end_customer_details",
+    "eoa_starter_bronze_offer_accepted",
+    "turn_on_cloud_licensing",
+    "turn_on_operational_metrics",
+    "contract_operational_metrics",
+    "multi_year_deal_subscription_linkage",
+    "ramp_id",
+    "cancelled_date",
+    "contract_acceptance_date",
+    "contract_effective_date",
+    "initial_term",
+    "initial_term_period_type",
+    "term_end_date",
+    "term_start_date",
+    "subscription_end_date",
+    "subscription_start_date",
+    "service_activiation_date",
+    "opportunity_close_date",
+    "original_created_date",
+    "opportunity_name",
+    "sfdc_purchase_order",
+    "quote_business_type",
+    "quote_number",
+    "quote_type",
+    "renewal_setting",
+    "zuora_renewal_subscription_name",
+    "zuora_renewal_subscription_name_slugify",
+    "renewal_term",
+    "renewal_term_period_type",
+    "exclude_from_renewal_report",
+    "contract_auto_renewal",
+    "turn_on_auto_renewal",
+    "contract_seat_reconciliation",
+    "turn_on_seat_reconciliation",
+    "is_usage_overage_billing_allowed",
+    "is_usage_overage_terms_accepted",
+    "is_trial_subscription",
+    "updated_by_id",
+    "updated_date",
+    "created_by_id",
+    "created_date",
+    "is_deleted",
+    "exclude_from_analysis"
+   ],
+   "open": false
+  },
+  "\"PROD\".common_prep.prep_order_union": {
+   "columns": [
+    "order_id",
+    "customer_id",
+    "billing_account_id",
+    "product_rate_plan_id",
+    "subscription_id",
+    "subscription_name",
+    "subscription_name_slugify",
+    "order_start_date",
+    "order_end_date",
+    "order_quantity",
+    "order_created_at",
+    "order_updated_at",
+    "gitlab_namespace_id",
+    "gitlab_namespace_name",
+    "amendment_type",
+    "order_is_trial",
+    "last_extra_ci_minutes_sync_at",
+    "zuora_account_id",
+    "increased_billing_rate_notified_at",
+    "order_source",
+    "task_instance",
+    "trial_id",
+    "data_source"
+   ],
+   "keys": [
+    [
+     "order_id"
+    ],
+    [
+     "data_source",
+     "order_id"
+    ]
+   ],
+   "not_null": [
+    "data_source",
+    "order_created_at",
+    "order_id",
+    "order_updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "prep_gainsight_source_model_counts",
+ "path": "models/common_prep/prep_gainsight_source_model_counts.sql",
+ "sql": "WITH filtered_seats AS (\n\n  SELECT *\n  FROM \"PREP\".customers.customers_db_license_seat_links_source\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY zuora_subscription_id, report_date ORDER BY updated_at DESC) = 1\n\n),\n\ncounts AS (\n\n  SELECT\n    'version_raw_usage_data_source' AS model_name,\n    COUNT(*)                        AS row_count\n  FROM \"PREP\".version_db.version_raw_usage_data_source\n\n  UNION ALL\n\n  SELECT\n    'version_usage_data_source' AS model_name,\n    COUNT(*)                    AS row_count\n  FROM \"PREP\".version_db.version_usage_data_source\n\n  UNION ALL\n\n  SELECT\n    'zuora_subscription_source' AS model_name,\n    COUNT(*)                    AS row_count\n  FROM \"PREP\".zuora.zuora_subscription_source\n\n  UNION ALL\n\n  SELECT\n    'zuora_rate_plan_source' AS model_name,\n    COUNT(*)                 AS row_count\n  FROM \"PREP\".zuora.zuora_rate_plan_source\n\n  UNION ALL\n\n  SELECT\n    'customers_db_orders_source' AS model_name,\n    COUNT(*)                     AS row_count\n  FROM \"PROD\".common_prep.prep_order_union\n\n  UNION ALL\n\n  SELECT\n    'customers_db_license_seat_links_source' AS model_name,\n    COUNT(*)                                 AS row_count\n  FROM filtered_seats\n\n)\n\nSELECT *\nFROM counts",
+ "why": [
+  "union-keyed"
+ ]
+}

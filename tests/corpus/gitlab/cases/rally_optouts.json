@@ -1,0 +1,36 @@
+{
+ "catalog": {
+  "\"PREP\".rally_initial_export.rally_initial_export_optouts_source": {
+   "columns": [
+    "email",
+    "opted_out",
+    "updated_at"
+   ],
+   "not_null": [
+    "email",
+    "updated_at"
+   ],
+   "open": true
+  },
+  "\"PREP\".rally_initial_export.rally_webhook_stitch_optouts_source": {
+   "columns": [
+    "email",
+    "opted_out",
+    "updated_at"
+   ],
+   "not_null": [
+    "email",
+    "opted_out",
+    "updated_at"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "rally_optouts",
+ "path": "models/common/sensitive/rally_optouts.sql",
+ "sql": "\n\n\n\nWITH initial_export AS (\n\n    SELECT * \n    FROM \"PREP\".rally_initial_export.rally_initial_export_optouts_source\n\n), webhook AS (\n\n    SELECT * \n    FROM \"PREP\".rally_initial_export.rally_webhook_stitch_optouts_source\n\n),\n\ncombined AS (\n  SELECT *\n  FROM initial_export\n  UNION ALL\n  SELECT *\n  FROM webhook\n),\n\ndedupped AS (\n  SELECT *\n  FROM combined\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY email ORDER BY updated_at DESC) = 1\n)\n\n\nSELECT *\nFROM dedupped",
+ "why": [
+  "union-keyed"
+ ]
+}

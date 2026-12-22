@@ -1,0 +1,110 @@
+{
+ "catalog": {
+  "\"PREP\".sensitive.employee_directory": {
+   "columns": [
+    "employee_id",
+    "employee_number",
+    "first_name",
+    "last_name",
+    "full_name",
+    "region_modified",
+    "country",
+    "last_work_email",
+    "hire_date",
+    "rehire_date",
+    "termination_date",
+    "first_inactive_date",
+    "last_job_title",
+    "last_supervisor",
+    "last_department",
+    "last_division",
+    "last_cost_center",
+    "hire_location_factor",
+    "greenhouse_candidate_id"
+   ],
+   "keys": [
+    [
+     "employee_id"
+    ],
+    [
+     "employee_number"
+    ],
+    [
+     "employee_id",
+     "hire_date",
+     "hire_location_factor",
+     "last_cost_center",
+     "last_department",
+     "last_division",
+     "last_job_title",
+     "last_supervisor",
+     "rehire_date"
+    ],
+    [
+     "employee_number",
+     "hire_date",
+     "hire_location_factor",
+     "last_cost_center",
+     "last_department",
+     "last_division",
+     "last_job_title",
+     "last_supervisor",
+     "rehire_date"
+    ]
+   ],
+   "not_null": [
+    "employee_id",
+    "employee_number"
+   ],
+   "open": false,
+   "unique": [
+    [
+     "greenhouse_candidate_id",
+     "hire_date",
+     "hire_location_factor",
+     "last_cost_center",
+     "last_department",
+     "last_division",
+     "last_job_title",
+     "last_supervisor",
+     "rehire_date"
+    ]
+   ]
+  },
+  "\"PREP\".workday.blended_emergency_contacts_source": {
+   "columns": [
+    "employee_id",
+    "full_name",
+    "home_phone",
+    "mobile_phone",
+    "work_phone",
+    "uploaded_at",
+    "source_system",
+    "unique_filter_key",
+    "sort_order"
+   ],
+   "keys": [
+    [
+     "unique_filter_key"
+    ],
+    [
+     "employee_id",
+     "full_name"
+    ]
+   ],
+   "not_null": [
+    "sort_order",
+    "source_system",
+    "unique_filter_key"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "bamboohr_missing_emergency_contact_alert",
+ "path": "models/legacy/bamboohr/rpt/bamboohr_missing_emergency_contact_alert.sql",
+ "sql": "\n\nWITH employees as (\n\n    SELECT *\n    FROM \"PREP\".sensitive.employee_directory\n    WHERE termination_date IS NULL\n      AND hire_date <= CURRENT_DATE()\n\n), contacts AS (\n\n    SELECT *\n    FROM \"PREP\".workday.blended_emergency_contacts_source\n\n), contacts_aggregated AS (\n\n    SELECT\n      employee_id, \n      SUM(IFF(home_phone IS NOT NULL OR mobile_phone IS NOT NULL OR work_phone IS NOT NULL,1,0)) AS total_emergency_contact_numbers\n    FROM contacts\n    GROUP BY 1\n\n), final AS (\n\n    SELECT \n      employees.employee_id,\n      employees.full_name,\n      employees.hire_date,\n      employees.last_work_email,\n      COALESCE(contacts_aggregated.total_emergency_contact_numbers,0) AS total_emergency_contacts\n    FROM employees\n    LEFT JOIN contacts_aggregated\n      ON employees.employee_id = contacts_aggregated.employee_id\n\n)\n\nSELECT *\nFROM final\nWHERE total_emergency_contacts = 0",
+ "why": [
+  "join-one_to_one"
+ ]
+}

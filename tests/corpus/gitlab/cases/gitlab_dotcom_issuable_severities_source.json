@@ -1,0 +1,24 @@
+{
+ "catalog": {
+  "\"PREP\".gitlab_dotcom.gitlab_dotcom_issuable_severities_dedupe_source": {
+   "columns": [
+    "id",
+    "_uploaded_at"
+   ],
+   "open": true,
+   "unique": [
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gitlab_dotcom_issuable_severities_source",
+ "path": "models/sources/gitlab_dotcom/renamed/gitlab_dotcom_issuable_severities_source.sql",
+ "sql": "WITH source AS (\n\n  SELECT *\n  FROM \"PREP\".gitlab_dotcom.gitlab_dotcom_issuable_severities_dedupe_source\n\n), renamed AS (\n\n    SELECT\n      id::NUMBER            AS issue_severity_id,\n      issue_id::NUMBER      AS issue_id,\n      severity::NUMBER      AS severity\n\n    FROM source\n\n)\n\n\nSELECT *\nFROM renamed",
+ "why": [
+  "assumption",
+  "redundant-unique-test"
+ ]
+}

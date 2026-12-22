@@ -1,0 +1,6 @@
+id,name,email,region
+1,Ada,ada@example.com,EU
+2,Grace,grace@example.com,US
+3,Linus,,EU
+4,Margaret,margaret@example.com,US
+5,Edsger,,EU

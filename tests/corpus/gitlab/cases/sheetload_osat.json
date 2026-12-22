@@ -1,0 +1,94 @@
+{
+ "catalog": {
+  "\"PREP\".sensitive.employee_directory": {
+   "columns": [
+    "employee_id",
+    "employee_number",
+    "first_name",
+    "last_name",
+    "full_name",
+    "region_modified",
+    "country",
+    "last_work_email",
+    "hire_date",
+    "rehire_date",
+    "termination_date",
+    "first_inactive_date",
+    "last_job_title",
+    "last_supervisor",
+    "last_department",
+    "last_division",
+    "last_cost_center",
+    "hire_location_factor",
+    "greenhouse_candidate_id"
+   ],
+   "keys": [
+    [
+     "employee_id"
+    ],
+    [
+     "employee_number"
+    ],
+    [
+     "employee_id",
+     "hire_date",
+     "hire_location_factor",
+     "last_cost_center",
+     "last_department",
+     "last_division",
+     "last_job_title",
+     "last_supervisor",
+     "rehire_date"
+    ],
+    [
+     "employee_number",
+     "hire_date",
+     "hire_location_factor",
+     "last_cost_center",
+     "last_department",
+     "last_division",
+     "last_job_title",
+     "last_supervisor",
+     "rehire_date"
+    ]
+   ],
+   "not_null": [
+    "employee_id",
+    "employee_number"
+   ],
+   "open": false,
+   "unique": [
+    [
+     "greenhouse_candidate_id",
+     "hire_date",
+     "hire_location_factor",
+     "last_cost_center",
+     "last_department",
+     "last_division",
+     "last_job_title",
+     "last_supervisor",
+     "rehire_date"
+    ]
+   ]
+  },
+  "\"PREP\".sheetload.sheetload_osat_source": {
+   "columns": [
+    "completed_date",
+    "employee_name",
+    "division",
+    "satisfaction_score",
+    "recommend_to_friend",
+    "buddy_experience_score",
+    "hire_date"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "sheetload_osat",
+ "path": "models/legacy/sheetload/sheetload_osat.sql",
+ "sql": "WITH bamboohr AS (\n\n    SELECT *\n    FROM \"PREP\".sensitive.employee_directory\n  \n), source AS (\n\n    SELECT *\n    FROM \"PREP\".sheetload.sheetload_osat_source\n\n), final AS (\n\n    SELECT\n      source.completed_date,\n      COALESCE(DATE_TRUNC(month, source.hire_date), DATE_TRUNC(month, bamboohr.hire_date)) AS hire_month,\n      source.division,\n      source.satisfaction_score,\n      source.recommend_to_friend,\n      source.buddy_experience_score\n    FROM source\n    LEFT JOIN bamboohr\n      ON source.employee_name = CONCAT(bamboohr.first_name, ' ', bamboohr.last_name)\n    WHERE source.completed_date IS NOT NULL\n\n)\nSELECT *\nFROM final",
+ "why": [
+  "join-one_to_many"
+ ]
+}

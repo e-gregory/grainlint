@@ -1,0 +1,392 @@
+# Typing rules
+
+grainlint is a type checker whose types are *grains*. Every query expression gets a
+relation type, and each SQL construct has a rule that derives the type of its result from
+the types of its inputs. This document states those rules. `src/grainlint/props.py` is the
+algebra (keys, dependencies, closure) and `src/grainlint/analyzer.py` applies it to a
+sqlglot syntax tree.
+
+The rules are meant to be **sound**: a key that grainlint reports holds on every database
+state that satisfies the declared facts. They are not complete: `unknown` means "not
+proven", never "not unique". The [testing](#how-the-rules-are-tested) section says how
+soundness is checked.
+
+## 1. Types
+
+A relation type is
+
+    R = ⟨ cols, K, F, N, C, Q ⟩
+
+| part | meaning |
+|---|---|
+| `cols` | the output columns, and whether the list is complete (a `SELECT *` over an unknown table is *open*) |
+| `K` | a set of candidate keys. The grain of the relation is this whole set |
+| `F` | functional dependencies `X → Y` |
+| `N` | columns that are never NULL |
+| `C` | columns that hold one constant value |
+| `Q` | conditional facts: "among rows where `c = v`, `X` is a key" (used for `WHERE rn = 1` written in an outer query, and for dbt snapshots) |
+
+Keys and dependencies come in two strengths, the same distinction query optimizers make.
+
+* A **strict key** `(a, b)`: no two rows agree on `a, b`, with NULL treated as an ordinary
+  value. `GROUP BY`, `DISTINCT` and `ROW_NUMBER() = 1` produce strict keys.
+* A **lax key** `(a, b)?`: no two rows agree on `a, b` *among rows where both are non-NULL*.
+  This is what SQL `UNIQUE` and dbt's `unique` test check. A lax key whose columns are all
+  in `N` is strict.
+* A **strict dependency** `X → Y` holds for all rows; a **lax dependency** `X ~> Y` holds
+  for rows where every column of `X` is non-NULL.
+
+Special keys: `()` is the empty key (at most one row, shown as `(single row)`), and
+`(all columns)` is the key `DISTINCT` gives a relation whose column list is open.
+
+Every key carries a **basis**: the facts it was derived from, for example
+`[ROW_NUMBER, test:stg_orders(order_id), assume:hash]`. The basis is what lets a reader
+audit a claim, and what the dbt layer uses to tell a proof from a restatement.
+
+### Derived judgements
+
+* **Closure** `X⁺`: the columns determined by `X` under `F` and `C`. A lax dependency fires
+  only when its left side is known non-NULL, either from `N` or because the question itself
+  assumes it (a join `a = b` only matches non-NULL values).
+* **Key test** `R ⊢ key(X)`: some `k ∈ K` has `k ⊆ X⁺`. The result is strict if `k` is
+  strict or every column of `k` is non-NULL in the closure, otherwise lax.
+* **Candidate keys over visible columns**: after a projection, keys are re-expressed over
+  the columns that survive, by exchanging a hidden key column for a visible column that
+  determines it and then dropping columns that are not needed. Keys are minimal.
+
+## 2. Sources
+
+    T-TABLE     catalog(t) = R
+                ─────────────────
+                Γ ⊢ t : R
+
+    T-UNKNOWN   t ∉ catalog
+                ─────────────────────────────────
+                Γ ⊢ t : ⟨open, ∅, ∅, ∅, ∅, ∅⟩            grain unknown
+
+    T-VALUES    Γ ⊢ SELECT <exprs> (no FROM) : single row
+                Γ ⊢ VALUES (…),(…)           : keys only where the literal rows differ
+
+    T-CTE       a CTE or subquery in FROM has the type of its query; a recursive CTE is unknown
+
+    T-CONVENTION  t ∉ catalog (or t is a dbt source)     a convention pack has a rule matching t's name
+                  ──────────────────────────────────────────────────────────────────────────────────
+                  Γ ⊢ t : ⟨open, K, F, N, ∅, ∅⟩     K, F, N as the rule states, basis `convention:<pack>`
+
+The catalog is filled from `CREATE TABLE` constraints in the same script, from a catalog
+file, or from dbt (section 8). T-CONVENTION is an **assumption**: the pack says what the data
+looks like and nothing checks it. It applies only when a pack is named (`--conventions`), and
+never with `--strict`. A rule with `scope: any` states a dependency between columns by name
+(`block_date → block_month`) for every relation that has them, CTEs and subqueries included.
+`unique` gives lax keys, `keys` strict ones, `depends` lax dependencies, `derived` strict ones.
+
+## 3. Filters: WHERE, HAVING, QUALIFY, JOIN … ON
+
+A filter keeps keys and dependencies (a subset of a relation satisfies every key of the
+relation) and adds facts from each top-level `AND` conjunct:
+
+| conjunct | fact added |
+|---|---|
+| `c = <literal>` | `c` is constant and non-NULL |
+| `a = b` | `a → b`, `b → a`, both non-NULL |
+| `a IS NOT DISTINCT FROM b`, `EQUAL_NULL(a, b)`, `a = b OR (a IS NULL AND b IS NULL)` | `a → b`, `b → a`; nothing about NULL |
+| `c IS NOT NULL`, or any comparison that rejects NULL | `c ∈ N` |
+| `ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) = 1` | `P` is a strict key |
+| `rn = 1` where `rn` is such a row number from an inner query | the conditional fact fires: `P` is a key |
+| `COUNT(*) OVER (PARTITION BY P) = 1` | `P` is a strict key |
+| `flag`, `flag = TRUE`, `flag IS TRUE` where `flag` is `ROW_NUMBER() OVER (PARTITION BY P …) = 1 AS flag` from an inner query or an upstream model (also `rn = 1`, `rn <= 1`, `CASE WHEN rn = 1 THEN TRUE ELSE FALSE END`) | `P` is a strict key: the flag is TRUE on exactly one row per partition and never NULL. `NOT flag`, `flag = FALSE` and a flag under `OR` give nothing |
+| `dbt_valid_to IS NULL` on a snapshot | the snapshot's `unique_key` is a key |
+
+`OR`, `NOT` and anything else add nothing. `LIMIT 1` (and `TOP 1`) gives the empty key.
+
+## 4. Expressions
+
+For an expression `e` over columns `X`:
+
+* deterministic `e` gives `X → e`; non-deterministic functions (`RANDOM`, `UUID`,
+  `CURRENT_TIMESTAMP`, sequence values, `GROUPING`) give nothing;
+* an **injective** `e` also gives `e → X`, so a key survives being rewritten. Exact cases:
+  a bare column, `x + <literal>`, `-x`, and similar. Cases that need an assumption, each
+  recorded in the basis:
+
+| label | assumption |
+|---|---|
+| `assume:hash` | `MD5`, `SHA*`, `HASH` of a key do not collide (also Trino's `lower(to_hex(md5(to_utf8(x))))`; `to_utf8` itself is exactly injective) |
+| `assume:cast` | a cast other than to `DATE`, `TIME` or `BOOLEAN` keeps values distinct |
+| `assume:concat` | `a \|\| '-' \|\| b` with a literal separator keeps `(a, b)` pairs distinct |
+| `assume:coalesce` | `COALESCE(x, '<sentinel>')` never collides with a real value of `x` |
+
+  A concatenation that returns NULL when a part is NULL (`||`, and `CONCAT` in BigQuery,
+  Snowflake, Trino, Spark, MySQL) is injective only where it is non-NULL, so its key is lax
+  unless every part is known non-NULL. `CONCAT_WS`, and `CONCAT` in PostgreSQL, DuckDB and
+  SQL Server, skip NULL parts (`(NULL, 'b')` and `('', 'b')` collide): injective only when every
+  part is non-NULL. A lax key is enough for a dbt `unique` test but not for a `MERGE`, which
+  never matches a NULL key (`GL08`).
+
+  `--strict` turns all four off. This is the pattern `dbt_utils.generate_surrogate_key`
+  expands to, which is why most surrogate keys can be traced back to their natural key.
+  The opposite direction needs no assumption: if `f(x)` is unique then `x` is unique.
+* a set-returning function in the select list (`UNNEST`, `EXPLODE`, `FLATTEN`,
+  `JSON_ARRAY_ELEMENTS`, …) multiplies rows, so the SELECT keeps no key;
+* a windowed aggregate (`SUM(x) OVER (…)`) is a per-row value and not an aggregation: it
+  does not collapse the query to one row.
+
+## 5. Projection, DISTINCT, GROUP BY, windows
+
+    T-PROJECT   R ⊢ key(X)     X ⊆ outputs (after exchanging hidden columns)
+                ─────────────────────────────────────────────────────────────
+                SELECT outputs FROM R  ⊢ key(X)
+
+    T-STAR      `*` over a relation whose column list is open stands for its known columns and for
+                every column of it the query names anywhere (`SELECT *, ROW_NUMBER() OVER (PARTITION
+                BY k …)` shows that `k` exists), so a key over such a column is not lost
+
+A key whose columns are not all selected, and cannot be exchanged for selected columns, is
+lost. Dependencies and NOT NULL facts are restricted to the selected columns.
+
+    T-DISTINCT  SELECT DISTINCT c₁ … cₙ FROM R  ⊢ strict key (c₁ … cₙ),  plus every key of R that survives
+
+    T-GROUP     SELECT … FROM R GROUP BY g₁ … gₙ  ⊢ strict key (g₁ … gₙ)
+                every aggregate a satisfies  (g₁ … gₙ) → a
+                dependencies of R among grouping columns are kept, so the key shrinks:
+                GROUP BY customer_id, customer_name  with customer_id → customer_name  gives (customer_id)
+
+    T-AGG       an aggregate without GROUP BY gives the empty key (single row)
+
+    T-SUBTOTAL  GROUP BY ROLLUP / CUBE / GROUPING SETS: no key, no dependency, no constant and
+                no NOT NULL fact survives (subtotal rows put NULL into grouping columns)
+
+    T-ROWNUM    ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) AS rn   ⊢ strict key (P, rn)
+    T-RANK      RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)    ⊢ strict key (P, rank)
+                only when (P, O) is already a strict key (no ties)
+
+`GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved against the select list.
+
+## 6. Joins
+
+Start from the product: keys are the pairs `kₗ ∪ kᵣ`, dependencies are the union. Then the
+join condition is applied as a filter (section 3). Reducing the result with the closure is
+what makes keys shrink: when the right side is unique on the join columns, `kₗ` determines
+`kᵣ` through the equalities, so `kₗ` alone is a key.
+
+For the label, ask of each side: *can at most one of its rows match a given row of the other
+side?* This is `key(join columns of that side)` evaluated in that side's own type, with the
+join columns assumed non-NULL.
+
+| right side unique | left side unique | cardinality | code |
+|---|---|---|---|
+| yes | yes | one-to-one | GL04 |
+| yes | no / unknown | many-to-one: the left grain is preserved | — |
+| no | yes | one-to-many (fan-out) | GL02 |
+| no | no | many-to-many (fan-out) | GL02 |
+| unknown | any | unknown-granularity join | GL03 |
+
+"no" means the side has a known grain and the join columns do not cover any of its keys.
+"unknown" means the side has no known key at all, or that all its keys are assumed by a
+convention pack and the join columns (with what they determine) touch none of them: the row
+identity of a raw table says nothing about a lookup on its other columns. A fan-out label is therefore a statement
+about the *known* grain: if a table has a second key nobody declared, the join is reported
+as a fan-out until that key is declared.
+
+    T-INNER     keys: reduced kₗ ∪ kᵣ         N, C: union
+    T-LEFT      the left side is preserved, the right side is NULL-extended:
+                  right unique      ⇒ every left key is a key of the result
+                  otherwise         ⇒ kₗ ∪ kᵣ
+                  left unique       ⇒ every right key is a *lax* key of the result
+                  a right-side dependency X → Y stays strict only if X contains a column that is
+                  never NULL on a matched row; otherwise it becomes lax. Right-side constants are lost.
+    T-RIGHT     the mirror image of T-LEFT. The cardinality is read from the side whose rows are kept.
+    T-FULL      kₗ ∪ kᵣ (strict only if anchored by a NOT NULL column);
+                both sides unique on the join columns ⇒ key (COALESCE(l.k, r.k))
+                the merged column of FULL JOIN … USING (k) is COALESCE(l.k, r.k) whether or not the
+                join is one-to-one, so the next USING (k) of a chain is an equality on it
+    T-CROSS     kₗ ∪ kᵣ; a cross join with a single-row relation preserves the grain, and so does
+                a single-row relation on the left of an inner or left join with no equality
+                (`counts LEFT JOIN rows ON TRUE`): reported as information, not as a fan-out
+    T-SEMI      EXISTS, IN (subquery), SEMI JOIN: a filter on the left side; its type is unchanged
+    T-ANTI      NOT EXISTS, NOT IN, ANTI JOIN, and LEFT JOIN … WHERE r.key IS NULL: a filter;
+                the fan-out of the join cannot reach the output
+    T-RANGE     a join with only inequalities (BETWEEN valid_from AND valid_to) or ASOF:
+                unique only if the ranges do not overlap, which is not provable here (GL06)
+    T-LEAD      ...except when the ranges are consecutive by construction:
+                  hi = LEAD(lo [, 1 [, default]]) OVER (PARTITION BY P ORDER BY lo [ASC])
+                  (ties in (P, lo) only give empty ranges), and the join pins P by equalities
+                  and tests one value v with  r.lo <= v AND v < r.hi
+                  (or (v < r.hi OR r.hi IS NULL), the open-ended last range).
+                Then each v falls in at most one range: the right side is unique (basis
+                `LEAD validity range`). Not for a closed upper bound (v <= r.hi matches the
+                boundary in two ranges), another offset, a descending order, or PARTITION /
+                ORDER BY on other columns. The fact survives filters and projections, and is
+                dropped by anything that can repeat rows (joins, set-returning functions).
+    T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE: row-expanding;
+                the result key is the left key plus the generated index, when there is one
+    T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
+
+**Double counting (GL05).** Let `a` be a joined relation with key `K`, and `G` the grouping
+columns. `SUM(a.x)`, `AVG(a.x)`, `COUNT(a.x)` or `COUNTIF(<condition on a>)` counts a row of
+`a` at most once per group iff `K ∪ G` is a key of the joined, filtered relation. If it is
+not, and a join repeated the rows of `a`, the aggregate is flagged. `COUNT(*)` counts the
+joined rows, which is what it says; `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by
+repetition. None of these is flagged.
+
+**Absorbed fan-outs.** A fan-out join in a SELECT with GROUP BY, where no `SUM`, `AVG`,
+`COUNT(x)` or `COUNTIF` reads a side whose rows the join repeats, is the usual way to roll a
+many side up (`orders JOIN items GROUP BY order_id` with `SUM(items.qty)`). It is still
+labelled a fan-out, but reported as information (`absorbed`), and does not count as a
+fan-out for `--fail-on fanout` or for a declared key's "the query contains a fan-out join".
+An aggregate that reads the repeated side keeps the warning even when each row provably
+appears once per group: summed into two groups, it is counted twice all the same. A date-spine join grouped by the spine's date is not flagged, because the
+spine column is in `G`.
+
+## 7. Set operations
+
+    T-UNION      a UNION b      ⊢ strict key (all columns)
+    T-UNIONALL   a UNION ALL b  ⊢ no key, unless the branches are disjoint by construction:
+                 a column d that is a different non-NULL constant in each branch. Then for each
+                 key k that holds in every branch, (k, d) is a key.
+    T-INTERSECT  keys of the left side and of the right side
+    T-EXCEPT     keys of the left side
+
+NOT NULL facts and constants survive a union only if they hold in every branch.
+
+## 8. Name resolution
+
+Grain inference depends on knowing which table a column belongs to. An unqualified name is
+resolved in this order: a column of the single relation in scope; a column that exactly one
+relation in scope is known to have; a SELECT alias, where the dialect allows lateral aliases
+and no input column of that name exists. If several relations with unknown columns are in
+scope the name stays unresolved (`GL07`, "cannot tell which table column x belongs to") and
+no fact is derived from it. A qualified reference `t.x` anywhere in the query proves that an
+input column `x` exists, which decides `QUALIFY … PARTITION BY x` in favour of the column
+over a same-named alias.
+
+## 9. Facts from dbt
+
+`grainlint dbt` reads `manifest.json` and types the models in dependency order, so each
+model's inferred grain is the catalog entry its children see.
+
+| source | fact |
+|---|---|
+| `unique` test (also `dbt_expectations`, `dbt_constraints`, `elementary` equivalents) | lax key |
+| `unique` + `not_null` on the same column | strict key |
+| `dbt_utils.unique_combination_of_columns` | lax key on the combination |
+| `not_null` test | `N` |
+| model contract constraints (`primary_key`, `unique`) | facts only with `--trust-constraints`; otherwise checked like declarations |
+| incremental model, merge strategy, `unique_key` | key of the table, basis `incremental merge on unique_key` when the batch query proves it, else `config:<model>.unique_key (not proven for a batch)`. Disable with `--no-trust-unique-key` |
+| incremental model without a merge key | per-run keys do not carry over to the table |
+| snapshot | `(unique_key, dbt_valid_from)`, `dbt_scd_id`, and `unique_key` among rows with `dbt_valid_to IS NULL` |
+| tests with a `where` config | not used as facts (`conditional`) |
+| tests with `enabled: false` | not used as facts (counted and warned about); facts with `--use-disabled-tests` |
+| variants such as `incremental_unique_combination_of_columns` | not facts: they check only recent rows |
+
+### Rendering without a database
+
+`dbt parse` writes no compiled SQL, so the Jinja is rendered here, and whatever a macro asks
+the database has no answer. **An answer nobody gave must not create a fact.**
+
+    R-VALUE     an unknown answer pasted in as a value renders as a numbered placeholder, typed as
+                a constant of unknown value: `c = <placeholder>` makes `c` constant and non-NULL in
+                this run, and nothing else. Two placeholders are never known to be equal or to
+                differ, so they do not make UNION ALL branches disjoint.
+
+    R-SHAPE     an unknown answer that is iterated, measured, tested or compared decides the shape
+                of the SQL (`{% for c in adapter.get_columns_in_relation(r) %}`, a pivot over
+                `get_column_values`, `{% if adapter.get_relation(...) is none %}`).
+                The model is `needs-database`: ⟨open, ∅, ∅, ∅, ∅, ∅⟩, and no finding is reported for it.
+                In the incremental render of an incremental model it drops the model's keys.
+
+    R-STANDIN   a macro whose result is known without the answer is replaced by SQL that can only
+                claim less: `dbt_utils.star` is `*`; `fivetran_utils.fill_staging_columns` selects
+                every expected column by name (in the compiled SQL an absent column is the constant
+                NULL; read as an ordinary column, nothing is claimed about it);
+                `fivetran_utils.union_connections` / `union_data` read the source relation (when it
+                does not exist they compile to an empty relation, which satisfies every key).
+
+Before this rule the fallback SQL was analysed as written: Fivetran staging models became
+`select cast(null as …) as id, …`, every column a constant, every grain downstream
+`(single row)`, and unique tests on models that fan out were reported as proven.
+`tests/soundness/test_offline_render.py` builds each model from the SQL dbt would compile with
+a database and checks the facts inferred offline against it.
+
+A model's **known grain** is the inferred grain plus the tested and declared keys. Tests are
+taken as facts for *downstream* models; for the model itself each test gets a verdict:
+
+| verdict | meaning |
+|---|---|
+| `proven` | the model's SQL and its upstream facts imply the test. It cannot fail while the upstream tests pass, so it is safe to skip |
+| `implied` | implied only together with another test on the same model. Of such a group, one test must stay |
+| `declared` | restates an incremental `unique_key` the batch query does not prove. It is the only check of that key: keep it |
+| `unproven` | the analysis cannot derive it. The test is doing real work |
+| `conditional` | the test has a `where` filter and was not evaluated |
+
+**Conservative mode** (`--conservative-tests`). The induction over the DAG treats the grain
+inferred for an upstream model as a fact. For a view or an ephemeral model that is exact: it
+is its SQL. For a table, an incremental model or a snapshot it assumes that every stored row
+was written by that SQL. In conservative mode each model is typed a second time against a
+catalog in which stored relations carry only the facts their own tests assert (no inferred
+key, and no `unique_key`). A `proven` test is `independent` when that second typing proves it
+too, and only independent tests are listed as redundant.
+
+A proven test may also be marked **wider than needed**: a strict subset of its columns is
+already a key, so the test would keep passing after the real key had broken.
+
+Declared grains (`unique_key`, `meta.grain`, `meta.primary_key`, constraints) are compared
+with the inferred grain: `proven`, `narrower` (a subset of the declared columns is already
+unique), `coarser` (the query only proves a finer grain, so the declaration holds only if the
+extra columns never vary), `unproven`, `nullable`, or `unknown`.
+
+`unknown` (no key of any kind could be proven) is not a finding: most incremental models read
+tables nobody declared a key for. It becomes `unproven` when the query itself shows how two
+rows can share the declared key. The analysis keeps three **remarks** for this. They are
+explanations, never facts: nothing is derived from them.
+
+    D-HIDDEN    the relation read first has key K (or the SELECT groups by K), some column of K is
+                neither selected nor fixed by what is selected, and no key survives.
+                Remark: "one row per K; the missing columns are not selected". It follows the rows
+                through later SELECTs that add no key. When K is selected, what is unknown is
+                whether a join repeats the rows, which is the join's finding, not this one.
+                (`SELECT 'mine' AS project, tx_hash, evt_index FROM all_trades` with `all_trades`
+                unique on (project, tx_hash, evt_index): other projects share the rest.)
+
+    D-UNION     K is a key of every branch of a UNION ALL, and no column tells the branches apart.
+                Remark: "K is unique within each of the n branches". If no key survives, the
+                row identity is (K, branch), and the branch is not a column.
+                (ROW_NUMBER() computed per branch and used as the key after the union.)
+
+    D-NULL      a column is a literal NULL (in at least one UNION ALL branch), or a convention pack
+                marks it `nullable`. In a merge `unique_key` it is reported as `nullable` (GL08)
+                unless the query filters it NOT NULL.
+
+A fan-out join in the query is named first; D-HIDDEN and D-UNION apply when there is none.
+
+## 10. How the rules are tested
+
+| layer | what it checks |
+|---|---|
+| `tests/unit` | the algebra by example and by model-based property tests: random rows, the facts that are true of them, a random weaker subset of those facts, and then every derived key and dependency is checked against the rows |
+| `tests/rules` | one file per section above, each rule with positive and negative examples |
+| `tests/soundness` | a DuckDB oracle. Every example query from `tests/rules` is executed on random data that satisfies the declared keys; a differential fuzzer generates random queries; join labels are checked by counting matches per row |
+| `tests/corpus` | 98 real models: golden output and metamorphic properties (wrapping a query in a CTE keeps its grain, hiding a catalog fact never proves more, …) |
+| `tests/dbt`, `tests/cli`, `tests/sqlfluff`, `tests/browser` | the packaging, end to end |
+
+A rule change that makes a reported key false on some data is a bug, and the fuzzer exists to
+find it. A rule change that reports `unknown` where a key exists is a missing feature.
+
+## 11. Known limits
+
+* Types of columns are not known, so facts that need them (a cast is lossless, a date column
+  has no time part) are assumptions or are not derived.
+* Calendar semantics are not modelled: `day_of_month = 1` does not make a date dimension
+  unique per month.
+* A filter is applied where it is written. A `WHERE` on the right side of a join does not
+  change that join's label, although the grain of the result takes it into account. The
+  exception is deduplication: a top-level `WHERE r.rn = 1` (or `rn <= 1`) on a ROW_NUMBER
+  column of the joined `r`, or `WHERE r.is_latest` on a dedup flag of `r`, is read as written inside `r`, as long as no RIGHT or FULL join
+  follows. On a LEFT JOIN that filter removes the unmatched rows, so the join is typed as an
+  inner join.
+* Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table
+  functions are reported as unknown.
+* Jinja is rendered offline. A macro the renderer cannot expand, or one whose output depends on
+  what the database answers, makes the model unanalysed, not wrong (section 9). A test such as
+  `{% if relation is none %}` on an unknown *value* cannot be seen; the calls that return
+  relations and lists are covered, a scalar compared with `is none` is not.

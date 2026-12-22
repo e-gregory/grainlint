@@ -1,0 +1,17 @@
+name: shop
+version: "1.0"
+profile: shop
+model-paths: [models]
+seed-paths: [seeds]
+macro-paths: [macros]
+snapshot-paths: [snapshots]
+target-path: target
+clean-targets: [target]
+models:
+  shop:
+    staging:
+      +materialized: view
+    marts:
+      +materialized: table
+vars:
+  min_amount: 0

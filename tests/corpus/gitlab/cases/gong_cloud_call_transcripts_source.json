@@ -1,0 +1,19 @@
+{
+ "catalog": {
+  "\"GONG\".gong_data_cloud.call_transcripts": {
+   "columns": [],
+   "open": true
+  },
+  "\"GONG\".gong_data_cloud.calls": {
+   "columns": [],
+   "open": true
+  }
+ },
+ "dialect": "snowflake",
+ "name": "gong_cloud_call_transcripts_source",
+ "path": "models/sources/gong_cloud/sensitive/gong_cloud_call_transcripts_source.sql",
+ "sql": "WITH source AS (\n\n  SELECT *\n  FROM \"GONG\".gong_data_cloud.call_transcripts\n\n), call_dates AS (\n  -- Required to retrieve the dates that the transcripts are for.\n  SELECT DISTINCT\n    conversation_key, \n    effective_start_datetime    \n  FROM  \"GONG\".gong_data_cloud.calls\n  WHERE effective_start_datetime >= DATEADD('YEAR', -1, GETDATE())\n\n), renamed AS (\n\n  SELECT\n    transcript::VARIANT AS call_transcript,\n    source.conversation_key::VARCHAR AS conversation_key,\n    workspace_id::VARCHAR AS workspace_id,\n    row_id::VARCHAR AS row_id,\n    is_deleted::BOOLEAN AS is_deleted,\n    etl_modified_datetime::TIMESTAMP_TZ AS etl_modified_at\n  FROM source\n  INNER JOIN call_dates ON call_dates.conversation_key = source.conversation_key \n\n)\n\nSELECT * FROM renamed",
+ "why": [
+  "join-one_to_many"
+ ]
+}

@@ -1,0 +1,54 @@
+{
+ "catalog": {
+  "\"PREP\".snowflake.snowflake_show_users_source": {
+   "columns": [
+    "user_name",
+    "created_on",
+    "login_name",
+    "display_name",
+    "first_name",
+    "last_name",
+    "email",
+    "comment",
+    "is_disabled",
+    "default_warehouse",
+    "default_namespace",
+    "default_role",
+    "owner_role",
+    "last_success_login",
+    "expires_at_time",
+    "locked_until_time",
+    "snapshot_date"
+   ],
+   "open": false
+  },
+  "\"PREP\".workday.all_workers_source": {
+   "columns": [
+    "employee_id",
+    "nationality",
+    "ethnicity",
+    "preferred_last_name",
+    "preferred_first_name",
+    "gender",
+    "work_email",
+    "date_of_birth",
+    "city",
+    "state_province",
+    "country",
+    "is_deleted",
+    "uploaded_at"
+   ],
+   "not_null": [
+    "is_deleted"
+   ],
+   "open": false
+  }
+ },
+ "dialect": "snowflake",
+ "name": "map_team_member_snowflake_user",
+ "path": "models/common_mapping/map_team_member_snowflake_user.sql",
+ "sql": "WITH snowflake_users AS (\n  SELECT *\n  FROM \"PREP\".snowflake.snowflake_show_users_source\n  QUALIFY MAX(snapshot_date) OVER () = snapshot_date\n),\n\nteam_member AS (\n  SELECT *\n  FROM \"PREP\".workday.all_workers_source\n),\n\nmapping AS (\n  SELECT\n    team_member.employee_id,\n    snowflake_users.user_name AS snowflake_user_name\n  FROM team_member\n  LEFT JOIN snowflake_users\n    ON LOWER(TRIM(team_member.work_email)) = LOWER(TRIM(snowflake_users.login_name))\n  WHERE snowflake_users.user_name IS NOT NULL\n)\n\nSELECT *\nFROM mapping",
+ "why": [
+  "join-unknown"
+ ]
+}
