@@ -305,3 +305,126 @@ def test_stellar_trade_agg_window_join(g):
     """
     a = g(sql, "bigquery")
     assert (a.grain, g.cards(sql, "bigquery")) == ("(type, user_id)", ["one_to_one"])
+
+
+# plain strings, not f-strings: tests/soundness harvests whole string constants and runs them
+PEERS = [
+    # T-RANK-PEERS: rows with the same rank are peers and agree on the ORDER BY values, so "rank = 1"
+    # fixes them: the latest load of a table that is unique per (day, currency) is unique per currency
+    ("select * from daily_rates qualify dense_rank() over (order by day desc) = 1", "(currency)"),
+    ("select * from daily_rates qualify rank() over (order by day desc) = 1", "(currency)"),
+    ("select currency, rate from daily_rates qualify dense_rank() over (order by day desc) = 1", "(currency)"),
+    ("select currency, rate from daily_rates qualify dense_rank() over (order by day desc) <= 1", "(currency)"),
+    (
+        "select currency, rate from (select *, dense_rank() over (order by day desc) as r from daily_rates) t where r = 1",
+        "(currency)",
+    ),
+    (
+        "with t as (select *, dense_rank() over (order by day desc) as r from daily_rates) select currency, rate from t where r = 1",
+        "(currency)",
+    ),
+    # any one rank value is one peer group
+    (
+        "select currency, rate from (select *, dense_rank() over (order by day desc) as r from daily_rates) t where r = 3",
+        "(currency)",
+    ),
+    # unfiltered, the rank stands in for the ORDER BY columns
+    ("select currency, rate, dense_rank() over (order by day desc) as r from daily_rates", "(currency, r)"),
+    (
+        "select currency, rate from (select *, dense_rank() over (order by day desc) as r from daily_rates) t where r <= 3",
+        "unknown",
+    ),
+    (
+        "select currency, rate from (select *, dense_rank() over (order by day desc) as r from daily_rates) t where r = 1 or rate > 1",
+        "unknown",
+    ),
+    # per partition: the latest version of each user
+    (
+        "select * from users_scd qualify rank() over (partition by user_id order by valid_from desc) = 1",
+        "(user_id)",
+    ),
+    (
+        "select user_id, plan from users_scd qualify dense_rank() over (partition by user_id order by valid_from desc) = 1",
+        "(user_id)",
+    ),
+    # ...a rank over other columns says nothing about the key, and a table without a key stays without
+    (
+        "select user_id, plan from users_scd qualify rank() over (partition by user_id order by valid_to desc) = 1",
+        "unknown",
+    ),
+    (
+        "select * from users_scd qualify rank() over (partition by plan order by valid_from desc) = 1",
+        "(plan, user_id) | (user_id, valid_from)",
+    ),
+    ("select * from events qualify rank() over (partition by user_id order by ts desc) = 1", "unknown"),
+    # ROW_NUMBER is not a rank of peers: it only keeps one row
+    ("select currency, rate from daily_rates qualify row_number() over (order by day desc) = 1", "(single row)"),
+    # T-WINDOW-AGG: an aggregate over a whole partition is the same on every row of it
+    ("select distinct customer_id, sum(amount) over (partition by customer_id) as total from orders", "(customer_id)"),
+    (
+        (
+            "select distinct customer_id, count(*) over (partition by customer_id) as n, "
+            "max(created_at) over (partition by customer_id) as last_at from orders"
+        ),
+        "(customer_id)",
+    ),
+    ("select distinct status, min(amount) over () as lowest from orders", "(status)"),
+    # the "latest per group" filter written with MAX
+    ("select * from users_scd qualify valid_from = max(valid_from) over (partition by user_id)", "(user_id)"),
+    (
+        (
+            "select user_id, plan from (select *, max(valid_from) over (partition by user_id) as m from users_scd) t "
+            "where valid_from = m"
+        ),
+        "(user_id)",
+    ),
+    ("select * from daily_rates qualify day = max(day) over ()", "(currency)"),
+    # ...not a running aggregate (ORDER BY or a frame), and not a value function
+    (
+        "select distinct customer_id, sum(amount) over (partition by customer_id order by created_at) as total from orders",
+        "(customer_id, total)",
+    ),
+    (
+        (
+            "select distinct customer_id, sum(amount) over (partition by customer_id rows between 1 preceding "
+            "and current row) as total from orders"
+        ),
+        "(customer_id, total)",
+    ),
+    (
+        "select * from users_scd qualify valid_from = max(valid_from) over (partition by user_id order by valid_to)",
+        "(user_id, valid_from)",
+    ),
+    (
+        "select distinct customer_id, lag(amount) over (partition by customer_id order by created_at) as prev from orders",
+        "(customer_id, prev)",
+    ),
+    # ...and the partition has to be the key's: the latest row per plan is not one row per user
+    (
+        "select * from users_scd qualify valid_from = max(valid_from) over (partition by plan)",
+        "(plan, user_id) | (user_id, valid_from)",
+    ),
+]
+
+
+@pytest.mark.parametrize("sql,grain", PEERS)
+def test_rank_peers_and_whole_partition_aggregates(g, sql, grain):
+    assert g.grain(sql, "duckdb") == grain
+
+
+def test_rank_peers_basis(g):
+    rel = g("select currency, rate from daily_rates qualify dense_rank() over (order by day desc) = 1", "duckdb").rel
+    (k,) = rel.keys
+    assert k.strict
+    assert "RANK peers" in k.basis
+    rel = g("select * from users_scd qualify valid_from = max(valid_from) over (partition by user_id)", "duckdb").rel
+    assert "window aggregate" in rel.keys[0].basis
+
+
+def test_latest_load_then_join_is_many_to_one(g):
+    sql = (
+        "with latest as (select * from daily_rates qualify dense_rank() over (order by day desc) = 1) "
+        "select o.order_id, l.rate from orders o left join latest l on l.currency = o.status"
+    )
+    assert g.cards(sql, "duckdb") == ["many_to_one"]
+    assert g.grain(sql, "duckdb") == "(order_id)"
