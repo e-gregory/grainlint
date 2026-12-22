@@ -266,8 +266,11 @@ spine column is in `G`.
 
     T-UNION      a UNION b      ⊢ strict key (all columns)
     T-UNIONALL   a UNION ALL b  ⊢ no key, unless the branches are disjoint by construction:
-                 a column d that is a provably different non-NULL constant in each branch. Then for each
-                 key k that holds in every branch, (k, d) is a key.
+                 a set D of columns, each a non-NULL constant in every branch, whose tuples of
+                 constants are pairwise provably different (section 2). Usually D is one column
+                 ('orders' AS src); it can be several, none of which is enough alone:
+                 ('uniswap', '2'), ('uniswap', '3'), ('sushi', '2'). The smallest D is used.
+                 Then for each key k that holds in every branch, k ∪ D is a key.
     T-INTERSECT  keys of the left side and of the right side
     T-EXCEPT     keys of the left side
 
@@ -298,6 +301,7 @@ model's inferred grain is the catalog entry its children see.
 | model contract constraints (`primary_key`, `unique`) | facts only with `--trust-constraints`; otherwise checked like declarations |
 | incremental model, merge strategy, `unique_key` | key of the table, basis `incremental merge on unique_key` when the batch query proves it, else `config:<model>.unique_key (not proven for a batch)`. Disable with `--no-trust-unique-key` |
 | incremental model without a merge key | per-run keys do not carry over to the table |
+| incremental model, a column that the full-refresh and the incremental render both write as the same literal | a constant (and NOT NULL) column of the table: the value is in the SQL, not in the data. A value fixed only within a run (`WHERE day = (SELECT MAX(day) …)`, `CURRENT_DATE`) has no literal and is not kept. Other dependencies of the batch query are not facts of the table |
 | snapshot | `(unique_key, dbt_valid_from)`, `dbt_scd_id`, and `unique_key` among rows with `dbt_valid_to IS NULL` |
 | tests with a `where` config | not used as facts (`conditional`) |
 | tests with `enabled: false` | not used as facts (counted and warned about); facts with `--use-disabled-tests` |
@@ -358,6 +362,14 @@ Declared grains (`unique_key`, `meta.grain`, `meta.primary_key`, constraints) ar
 with the inferred grain: `proven`, `narrower` (a subset of the declared columns is already
 unique), `coarser` (the query only proves a finer grain, so the declaration holds only if the
 extra columns never vary), `unproven`, `nullable`, or `unknown`.
+
+Constant columns do not make a declared key `narrower` or hide that it is `coarser`: a key
+(`blockchain`, `tx_hash`, `evt_index`) on a model that selects `'ethereum' AS blockchain` is the key
+(`tx_hash`, `evt_index`) under a longer name, written that way to have one shape across models.
+It is `proven` when (`tx_hash`, `evt_index`) is, and compared with the grain without its constant
+columns otherwise. The same holds for the *wider than needed* mark of a test. Only constants are
+treated this way: a column the key determines in another way (`MAX(day)` per customer) can change
+from run to run, which is what `narrower` is there to report.
 
 `unknown` (no key of any kind could be proven) is not a finding: most incremental models read
 tables nobody declared a key for. It becomes `unproven` when the query itself shows how two

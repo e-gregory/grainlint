@@ -2971,12 +2971,8 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
     if len(rels) == 1:
         keys += list(ps[0].keys)
     else:
-        discs = [
-            c for c in cols
-            if all(c in p.consts and c in p.notnull for p in ps) and _all_differ(p.consts[c] for p in ps)
-        ]  # fmt: skip
-        if discs:
-            d = discs[0]
+        disc = _discriminator(cols, ps)
+        if disc:
             b = frozenset(["UNION ALL of disjoint branches"])
             for k in ps[0].keys:
                 if ALL in k.cols:
@@ -2985,7 +2981,7 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
                 if len(sts) == len(ps):
                     strict = all(s[0] == "strict" for s in sts)
                     basis = frozenset().union(*[s[1] for s in sts]) | b
-                    keys.append(Key(k.cols | {d}, strict, basis))
+                    keys.append(Key(k.cols | disc, strict, basis))
             smallest = [
                 best
                 for p in ps
@@ -2993,7 +2989,7 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
                 is not None
             ]
             if len(smallest) == len(ps):
-                allc = frozenset().union(*[k.cols for k in smallest]) | {d}
+                allc = frozenset().union(*[k.cols for k in smallest]) | disc
                 keys.append(
                     Key(allc, all(k.strict for k in smallest), frozenset().union(*[k.basis for k in smallest]) | b)
                 )
@@ -3023,6 +3019,44 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
         k = min(per_branch, key=lambda k: (len(k.cols), sorted(k.cols)))
         hidden = Hidden((*tuple(sorted(k.cols)), BRANCH), (BRANCH,), k.strict, k.basis)
     return RelType(cols, False, replace(out, conds=tuple(remarks.values())), hidden)
+
+
+def _discriminator(cols: Sequence[str], ps: Sequence[Props]) -> frozenset[str]:
+    """Columns whose constants tell the branches of a UNION ALL apart, or the empty set.
+
+    A column counts when it is a non-NULL constant in every branch.  One column whose
+    constants are pairwise provably different (:func:`_all_differ`) is enough; otherwise a
+    pair of columns, or more, whose *tuples* of constants are: ``('uniswap', '2')``,
+    ``('uniswap', '3')``, ``('sushi', '2')``.  The smallest set found is returned (columns
+    in select-list order), so that the key built with it is as narrow as possible.
+    """
+    usable: dict[str, list[tuple[str, Any]]] = {}
+    for c in cols:
+        if not all(c in p.consts and c in p.notnull for p in ps):
+            continue
+        ks = [_const_key(p.consts[c]) for p in ps]
+        if all(k is not None for k in ks) and len({k[0] for k in ks if k is not None}) == 1:
+            usable[c] = [k for k in ks if k is not None]
+
+    def apart(cs: Sequence[str]) -> bool:
+        return len(set(zip(*[usable[c] for c in cs], strict=True))) == len(ps)
+
+    names = list(usable)
+    for c in names:
+        if apart([c]):
+            return frozenset([c])
+    if len(names) < 2 or not apart(names):
+        return frozenset()
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if apart([a, b]):
+                return frozenset([a, b])
+    chosen = list(names)
+    for c in names:  # drop what is not needed, first column first
+        rest = [x for x in chosen if x != c]
+        if rest and apart(rest):
+            chosen = rest
+    return frozenset(chosen)
 
 
 def _except_intersect_rel(left: RelType, right: RelType, intersect: bool, distinct: bool) -> RelType:

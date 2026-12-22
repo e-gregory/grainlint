@@ -340,7 +340,7 @@
     "evidence": [
      "tokens_solana_net_transfers_daily_asset:- DECL"
     ],
-    "post_alarms": 1
+    "post_alarms": 0
    },
    "sb_8925": {
     "verdict": "partial",
@@ -845,7 +845,7 @@
     "evidence": [
      "tokens_solana_net_transfers_daily_asset:- DECL"
     ],
-    "post_alarms": 1
+    "post_alarms": 0
    },
    "sb_8925": {
     "verdict": "partial",
