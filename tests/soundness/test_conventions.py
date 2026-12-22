@@ -96,8 +96,10 @@ def database(seed: int) -> duckdb.DuckDBPyConnection:
             f"create table a_ethereum.{table} (evt_tx_hash varchar, evt_index integer, evt_block_number integer, "
             "evt_block_time integer, evt_block_date integer, contract_address varchar, pool varchar, amount integer)"
         )
-        seen = set()
+        seen: set[tuple[str | None, int | None]] = set()
         for _ in range(rng.randint(5, 30)):
+            tx: str | None
+            idx: int | None
             tx, n = rng.choice(txs)
             idx = rng.randint(0, 5)
             if rng.random() < 0.1:
@@ -138,13 +140,13 @@ def database(seed: int) -> duckdb.DuckDBPyConnection:
         "create table j_solana.jup_call_route (call_tx_id varchar, call_outer_instruction_index integer, "
         "call_inner_instruction_index integer, call_block_slot integer, call_block_time integer, call_block_date integer, amount integer)"
     )
-    seen = set()
+    seen_keys: set[tuple[str, int, int | None]] = set()
     for _ in range(rng.randint(5, 30)):
         tx, n = rng.choice(txs)
         key = (tx, rng.randint(0, 2), rng.choice([None, None, 0, 1]))  # NULL inner index: the top-level instruction
-        if key in seen:
+        if key in seen_keys:
             continue
-        seen.add(key)
+        seen_keys.add(key)
         con.execute(
             "insert into solana.instruction_calls values (?, ?, ?, ?, ?, ?, ?)",
             [*key, *block(n), rng.choice(["x", "y"])],

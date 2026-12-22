@@ -4,8 +4,8 @@ import pytest
 
 duckdb = pytest.importorskip("duckdb")
 
-from tests.conftest import SHOP  # noqa: E402
-from tests.support.shopdata import load_shop  # noqa: E402
+from tests.conftest import SHOP  # noqa: E402 - after importorskip
+from tests.support.shopdata import load_shop  # noqa: E402 - after importorskip
 
 DATA_SEEDS = (1, 2, 3, 4)
 

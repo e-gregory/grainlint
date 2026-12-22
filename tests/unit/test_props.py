@@ -115,7 +115,9 @@ def test_key_status_distinguishes_strict_and_lax():
 
 def test_a_superset_of_a_key_reached_through_a_dependency_is_a_key():
     p = Props(keys=(key("order_id", basis=["declared:orders"]),), fds=(fd("code", "order_id", basis=F(["join"])),))
-    status, basis = p.key_status(["code"])
+    st = p.key_status(["code"])
+    assert st is not None
+    status, basis = st
     assert status == "strict"
     assert basis == {"declared:orders", "join"}
 

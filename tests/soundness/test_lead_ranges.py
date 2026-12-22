@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import random
+from typing import Any
 
 import duckdb
 import pytest
@@ -55,7 +56,7 @@ def load(con, rng: random.Random, unique: bool) -> None:
     con.execute("create or replace table l (id integer, p integer, v integer, x integer)")
     pnull = rng.choice([0.0, 0.15, 0.3])
     seen: set = set()
-    rows = []
+    rows: list[tuple[int | None, ...]] = []
     for _ in range(rng.randint(5, 30)):
         row = (*(None if rng.random() < pnull else rng.randint(0, 4) for _ in range(2)), rng.randint(0, 6))
         if not unique and rows and rng.random() < 0.3:
@@ -74,7 +75,10 @@ def load(con, rng: random.Random, unique: bool) -> None:
 def test_lead_range_claims_hold_on_data(seed):
     rng = random.Random(seed)
     unique = seed % 3 != 0
-    spec = {"r": {"columns": ["p", "d", "x"]}, "l": {"columns": ["id", "p", "v", "x"], "primary_key": ["id"]}}
+    spec: dict[str, dict[str, Any]] = {
+        "r": {"columns": ["p", "d", "x"]},
+        "l": {"columns": ["id", "p", "v", "x"], "primary_key": ["id"]},
+    }
     if unique:
         spec["r"]["keys"] = [["p", "d"]]
     an = Analyzer(Catalog.from_dict(spec), "duckdb")

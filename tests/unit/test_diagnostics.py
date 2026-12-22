@@ -168,6 +168,6 @@ def test_annotate_matches_indentation_and_is_stable_when_reapplied_to_the_origin
     assert out[0].startswith("-- grain of a: (order_id)"), "a CTE is annotated where it is named"
     assert out[4].startswith("    -- grain: (payment_id)")
     assert out[7].startswith("    -- !! GL02 ")
-    out = "\n".join(out)
-    assert annotate(sql, run(sql)) == out
-    assert run(out).rel.describe() == run(sql).rel.describe()
+    text = "\n".join(out)
+    assert annotate(sql, run(sql)) == text
+    assert run(text).rel.describe() == run(sql).rel.describe()

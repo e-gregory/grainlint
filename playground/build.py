@@ -21,6 +21,7 @@ import contextlib
 import functools
 import gzip
 import http.server
+import importlib.metadata
 import json
 import re
 import shutil
@@ -29,7 +30,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import os
@@ -85,11 +86,10 @@ def cmd_vendor(_args: argparse.Namespace) -> None:
     shutil.copy(nm / "@dagrejs" / "dagre" / "LICENSE", VENDOR / "dagre" / "LICENSE.txt")
     # --- Python: sqlglot (from its pure-Python wheel) and grainlint, as JSON bundles of source files
     (VENDOR / "python").mkdir()
-    import sqlglot
-
+    sqlglot_version = importlib.metadata.version("sqlglot")
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(
-            [sys.executable, "-m", "pip", "download", f"sqlglot=={sqlglot.__version__}", "--no-deps", "--only-binary=:all:",
+            [sys.executable, "-m", "pip", "download", f"sqlglot=={sqlglot_version}", "--no-deps", "--only-binary=:all:",
              "--platform", "any", "--implementation", "py", "--abi", "none", "--python-version", "313", "-d", tmp, "-q"],
             check=True,
         )  # fmt: skip
@@ -97,12 +97,12 @@ def cmd_vendor(_args: argparse.Namespace) -> None:
         with zipfile.ZipFile(whl) as z:
             files = {n: z.read(n).decode("utf-8") for n in sorted(z.namelist()) if n.endswith(".py")}
             licence = next((z.read(n).decode("utf-8") for n in z.namelist() if n.endswith("LICENSE")), "")
-    _bundle("sqlglot", sqlglot.__version__, files)
+    _bundle("sqlglot", sqlglot_version, files)
     (VENDOR / "python" / "sqlglot-LICENSE.txt").write_text(licence)
     names = _grainlint_bundle()
-    files = sum(1 for p in VENDOR.rglob("*") if p.is_file())
+    nfiles = sum(1 for p in VENDOR.rglob("*") if p.is_file())
     size = sum(p.stat().st_size for p in VENDOR.rglob("*") if p.is_file())
-    print(f"vendor: {files} files, {size / 1e6:.1f} MB; python: {', '.join(names)}")
+    print(f"vendor: {nfiles} files, {size / 1e6:.1f} MB; python: {', '.join(names)}")
 
 
 def _bundle(name: str, version: str, files: dict[str, str]) -> None:
@@ -121,11 +121,15 @@ def _bundle(name: str, version: str, files: dict[str, str]) -> None:
 def _grainlint_bundle() -> list[str]:
     """(Re)write vendor/python/grainlint.json from this checkout."""
     pkg = ROOT / "src" / "grainlint"
-    version = re.search(r'__version__ = "([^"]+)"', (pkg / "__init__.py").read_text()).group(1)
+    found = re.search(r'__version__ = "([^"]+)"', (pkg / "__init__.py").read_text())
+    if found is None:
+        sys.exit(f"no __version__ in {pkg / '__init__.py'}")
+    version = found.group(1)
     files = {f"grainlint/{p.relative_to(pkg).as_posix()}": p.read_text(encoding="utf-8")
              for p in sorted(pkg.rglob("*")) if p.is_file() and p.suffix in (".py", ".cfg")}  # fmt: skip
     _bundle("grainlint", version, files)
-    return json.loads((VENDOR / "python" / "index.json").read_text())
+    names: list[str] = json.loads((VENDOR / "python" / "index.json").read_text())
+    return names
 
 
 def cmd_python(_args: argparse.Namespace) -> None:
@@ -134,7 +138,7 @@ def cmd_python(_args: argparse.Namespace) -> None:
     print("python:", ", ".join(_grainlint_bundle()))
 
 
-def _index() -> dict:
+def _index() -> dict[str, Any]:
     p = DATA / "index.json"
     return json.loads(p.read_text()) if p.exists() else {"projects": {}}
 
@@ -193,11 +197,13 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
-    def log_message(self, *a) -> None:  # quiet
+    def log_message(self, format: str, *args: Any) -> None:  # quiet
         pass
 
 
-def serve(directory: str | os.PathLike, port: int = 8765, host: str = "127.0.0.1") -> http.server.ThreadingHTTPServer:
+def serve(
+    directory: str | os.PathLike[str], port: int = 8765, host: str = "127.0.0.1"
+) -> http.server.ThreadingHTTPServer:
     handler = functools.partial(_Handler, directory=str(directory))
     return http.server.ThreadingHTTPServer((host, port), handler)
 

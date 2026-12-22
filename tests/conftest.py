@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import pytest
 from hypothesis import settings
@@ -15,7 +16,7 @@ settings.register_profile("ci", derandomize=True, deadline=None, print_blob=True
 settings.register_profile("dev", deadline=None)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
-SHOP = {
+SHOP: dict[str, dict[str, Any]] = {
     "orders": {
         "columns": ["order_id", "customer_id", "status", "amount", "created_at"],
         "primary_key": ["order_id"],

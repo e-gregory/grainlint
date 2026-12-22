@@ -174,7 +174,10 @@ def test_offline_render_matches_dbt_compile(shop_build, pa):
     assert {r.name: r.grain for r in pb.models()} == {r.name: r.grain for r in pa.models()}
     assert {r.name for r in pb.models() if r.sql_origin == "rendered"} == set(GRAINS)
     assert {r.name for r in pa.models() if r.sql_origin == "compiled"} == set(GRAINS)
-    verdicts = lambda p: sorted((r.name, t.test.columns, t.verdict) for r in p.models() for t in r.tests)  # noqa: E731
+
+    def verdicts(p):
+        return sorted((r.name, t.test.columns, t.verdict) for r in p.models() for t in r.tests)
+
     assert verdicts(pb) == verdicts(pa)
 
 
@@ -206,5 +209,8 @@ def test_playground_lineage_data_for_the_shop_is_current(shop_build):
         pytest.skip("playground data not generated")
     old = json.loads(gzip.decompress(committed.read_bytes()))
     new = project_lineage(analyze_manifest(str(shop_build.manifest)))
-    strip = lambda g: ([{k: v for k, v in n.items() if k != "s"} for n in g["nodes"]], g["edges"])  # noqa: E731
+
+    def strip(g):
+        return [{k: v for k, v in n.items() if k != "s"} for n in g["nodes"]], g["edges"]
+
     assert strip(json.loads(json.dumps(new))) == strip(old)

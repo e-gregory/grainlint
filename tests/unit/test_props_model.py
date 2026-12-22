@@ -91,7 +91,10 @@ def world(draw):
     """Rows plus a Props holding a random subset of the facts true of them."""
     rows = draw(rows_st)
     keys, fds, notnull = true_facts(rows)
-    pick = lambda xs: draw(st.lists(st.sampled_from(xs), unique=True, max_size=8)) if xs else []  # noqa: E731
+
+    def pick(xs):
+        return draw(st.lists(st.sampled_from(xs), unique=True, max_size=8)) if xs else []
+
     # A weaker statement of a true fact is still true, and exercises the paths
     # where strength has to be recovered from other facts.
     ks = [Key(k.cols, k.strict and (not k.cols or draw(st.booleans())), k.basis) for k in pick(keys)]

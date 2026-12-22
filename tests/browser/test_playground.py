@@ -25,6 +25,8 @@ pytestmark = pytest.mark.browser
 
 def _build_module():
     spec = importlib.util.spec_from_file_location("playground_build", PLAYGROUND / "build.py")
+    assert spec is not None
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

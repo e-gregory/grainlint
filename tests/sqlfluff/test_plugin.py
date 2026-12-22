@@ -5,15 +5,16 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
 sqlfluff = pytest.importorskip("sqlfluff")
 
-from sqlfluff.core import FluffConfig, Linter  # noqa: E402
+from sqlfluff.core import FluffConfig, Linter  # noqa: E402 - after importorskip
 
-from tests.conftest import SHOP  # noqa: E402
-from tests.dbt.mini import Mini  # noqa: E402
+from tests.conftest import SHOP  # noqa: E402 - after importorskip
+from tests.dbt.mini import Mini  # noqa: E402 - after importorskip
 
 GL = "GL01,GL02,GL03,GL04,GL05,GL06"
 
@@ -49,7 +50,7 @@ def catalog(tmp_path):
     return str(p)
 
 
-def lint(sql: str, catalog: str | None = None, dialect: str = "snowflake", rules: str = GL, **rule_cfg):
+def lint(sql: str, catalog: str | None = None, dialect: str = "snowflake", rules: str = GL, **rule_cfg: Any):
     cfg: dict = {"core": {"dialect": dialect, "rules": rules, "warnings": "GL01,GL04,GL06"}, "rules": dict(rule_cfg)}
     if catalog:
         cfg["rules"]["grainlint_catalog"] = catalog
@@ -124,7 +125,7 @@ def test_without_a_catalog_only_structural_grain_is_known():
 
 
 def test_report_unknown_grain_can_be_turned_off(catalog):
-    cfg = {"grainlint.grain": {"report_unknown_grain": False}}
+    cfg: dict[str, Any] = {"grainlint.grain": {"report_unknown_grain": False}}
     r = lint("select status, amount from orders\n", catalog, **cfg)
     assert found(r) == []
     assert found(lint("select status, amount from orders\n", catalog)) == [("GL01", 1, 1)]
@@ -133,7 +134,8 @@ def test_report_unknown_grain_can_be_turned_off(catalog):
 def test_subqueries_are_annotated_on_request(catalog):
     sql = "select t.customer_id from (select customer_id, count(*) as n from orders group by 1) as t\n"
     assert len(found(lint(sql, catalog))) == 1
-    r = lint(sql, catalog, **{"grainlint.grain": {"report_subqueries": True}})
+    cfg: dict[str, Any] = {"grainlint.grain": {"report_subqueries": True}}
+    r = lint(sql, catalog, **cfg)
     assert [(c, p) for c, _, p in found(r)] == [("GL01", 1), ("GL01", 28)]
 
 

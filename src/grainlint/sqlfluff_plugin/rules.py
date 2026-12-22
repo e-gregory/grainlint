@@ -350,4 +350,4 @@ class Rule_GL06(_GrainRule, BaseRule):
     codes = ("GL06",)
 
 
-RULES: list[type] = [Rule_GL01, Rule_GL02, Rule_GL03, Rule_GL04, Rule_GL05, Rule_GL06]
+RULES: list[type[BaseRule]] = [Rule_GL01, Rule_GL02, Rule_GL03, Rule_GL04, Rule_GL05, Rule_GL06]

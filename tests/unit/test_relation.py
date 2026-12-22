@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -123,7 +125,7 @@ def test_to_spec_omits_internal_terms():
 
 
 # -------------------------------------------------------------------- catalog
-SPEC = {
+SPEC: dict[str, dict[str, Any]] = {
     "orders": {"columns": ["order_id", "customer_id"], "primary_key": ["order_id"]},
     "rates": {"columns": ["day", "ccy", "rate"], "primary_key": [["day", "ccy"]], "unique": [["rate"]]},
     "regions": {"keys": [["region"]]},
@@ -133,7 +135,9 @@ SPEC = {
 
 def test_from_dict_semantics():
     cat = Catalog.from_dict(SPEC)
-    orders, label = cat.lookup("orders")
+    found = cat.lookup("orders")
+    assert found is not None
+    orders, label = found
     assert label == "orders"
     assert orders.describe() == "(order_id)"
     assert "order_id" in orders.props.notnull

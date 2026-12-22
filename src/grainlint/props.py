@@ -408,7 +408,8 @@ class Props:
                     cl = self.closure(cols, assume_nn=cols if lax else ())
                     strict = not lax
                     if lax and all(c in self.notnull for c in cols):
-                        strict = self.key_status(cols)[0] == "strict"  # type: ignore[index]
+                        status = self.key_status(cols)
+                        strict = status is not None and status[0] == "strict"
                     add(cols, strict, base.basis | cl.explain(base.cols))
                 if got and not lax and not any_lax_fd:
                     break  # without lax dependencies the lax pass cannot find anything smaller

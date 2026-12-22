@@ -200,7 +200,10 @@ def test_catalog_export_feeds_sql_analysis(manifest, tmp_path, capsys):
     assert "GL00 many-to-one join" in out
     # the manifest can also be given directly
     _, out2 = run(capsys, "sql", q, "--manifest", manifest, "-v")
-    strip = lambda t: [line.split("  [")[0] for line in t.splitlines()]  # noqa: E731 - provenance labels differ
+
+    def strip(t):  # provenance labels differ
+        return [line.split("  [")[0] for line in t.splitlines()]
+
     assert strip(out2) == strip(out)
     assert "test:raw_orders(id)" in out2
     assert "declared:orders" in out

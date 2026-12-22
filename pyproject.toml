@@ -124,9 +124,15 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "possibly-undefined"]
 
 [[tool.mypy.overrides]]
-# tests: every function body is checked, but test functions and fixtures need no annotations
+# tests: every function body is checked (check_untyped_defs, from strict), but test functions,
+# fixtures and helpers need no annotations, and bare generics are fine
 module = ["tests.*"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
 disallow_untyped_decorators = false
+disallow_any_generics = false
+warn_return_any = false
+# tests reach into Optional results directly (`pa.by_name("m").status`, `st[0]`): a None there
+# fails the test with a clear error, which is what a test wants
+disable_error_code = ["union-attr", "index", "operator"]

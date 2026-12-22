@@ -88,6 +88,7 @@ def test_a_package_model_calls_its_own_package_macros_without_a_prefix():
     pa = analyze_manifest(m.data)
     r = pa.by_name("fct_x")
     assert r.status == "ok", r.error
+    assert r.sql is not None
     assert one_line(r.sql) == "select id from t where not excluded"
 
 

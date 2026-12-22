@@ -68,6 +68,7 @@ def check_seed(seed: int) -> dict:
         c1 = condition(rng, refs("l", a), refs("r", b))
         chain = f"{a.name} as l {k1} {b.name} as r on {c1}"
         three = rng.random() < 0.5
+        c, c2 = None, ""
         if three:
             c = rng.choice(tables)
             k2 = rng.choice(KINDS)

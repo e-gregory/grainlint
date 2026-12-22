@@ -21,7 +21,9 @@ join payments p
 
 
 def text_at(sql: str, node) -> str:
-    lo, hi = position(node)
+    pos = position(node)
+    assert pos is not None
+    lo, hi = pos
     return sql[lo : hi + 1]  # end is inclusive
 
 
@@ -44,7 +46,9 @@ def test_every_join_is_stamped_where_it_starts():
 def test_comma_joins_have_a_position_too():
     sql = "select * from a, b where a.x = b.x"
     (j,) = parse_one(sql).find_all(exp.Join)
-    lo, _ = position(j)
+    pos = position(j)
+    assert pos is not None
+    lo, _ = pos
     assert sql[lo:].startswith(", b")
 
 
@@ -58,7 +62,9 @@ def test_set_operation_branches_have_positions():
 
 def test_position_falls_back_to_the_identifiers_inside_a_node():
     sql = "select t.amount + t.tax as total from t"
-    col = parse_one(sql).selects[0]
+    tree = parse_one(sql)
+    assert isinstance(tree, exp.Select)
+    col = tree.selects[0]
     assert text_at(sql, col) == "t.amount + t.tax as total"
     assert position(None) is None
     assert position(exp.Literal.number(1)) is None

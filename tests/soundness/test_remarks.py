@@ -83,6 +83,7 @@ def test_a_union_remark_holds_in_every_branch(sql, shop_dbs):
     branches = body.split(" union all ")
     names = list(rel.columns)
     for c in remarks:
+        assert c.value is not None
         assert int(c.value) == len(branches)
         for con in shop_dbs:
             for b in branches:

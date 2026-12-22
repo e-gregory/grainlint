@@ -37,7 +37,7 @@ try:  # pragma: no cover - exercised implicitly
     import jinja2.ext
     import jinja2.sandbox
 except ImportError:  # pragma: no cover
-    jinja2 = None  # type: ignore[assignment]
+    jinja2 = None  # type: ignore[assignment]  # optional dependency: Renderer checks for it first
 
 
 from grainlint.analyzer import DB_VALUE

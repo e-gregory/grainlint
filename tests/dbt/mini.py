@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 class Mini:
@@ -14,8 +17,8 @@ class Mini:
         }  # fmt: skip
 
     # -- nodes ---------------------------------------------------------------
-    def model(self, name: str, sql: str, *, deps: list[str] = (), compiled: bool = True, materialized: str = "table",
-              config: dict | None = None, columns: list[str] = (), meta: dict | None = None, kind: str = "model",
+    def model(self, name: str, sql: str, *, deps: Sequence[str] = (), compiled: bool = True, materialized: str = "table",
+              config: dict | None = None, columns: Sequence[str] = (), meta: dict | None = None, kind: str = "model",
               constraints: list | None = None) -> str:  # fmt: skip
         uid = f"{kind}.{self.project}.{name}"
         cfg = {"materialized": materialized, **(config or {})}
@@ -38,7 +41,7 @@ class Mini:
         }  # fmt: skip
         return uid
 
-    def source(self, src: str, table: str, columns: list[str] = ()) -> str:
+    def source(self, src: str, table: str, columns: Sequence[str] = ()) -> str:
         uid = f"source.{self.project}.{src}.{table}"
         self.data["sources"][uid] = {
             "unique_id": uid, "source_name": src, "name": table, "identifier": table, "package_name": self.project,
