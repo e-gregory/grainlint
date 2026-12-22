@@ -29,6 +29,7 @@ relation has at most one row.
 
 from __future__ import annotations
 
+import heapq
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -249,7 +250,10 @@ class Props:
         need = list(counts)
         cols, nn, via = cl.cols, cl.nn, cl.via
         satisfied: set[str] = set()
+        # FDs fire lowest index first, so the result (and which FD explains each column) does not
+        # depend on set iteration order, which varies with PYTHONHASHSEED
         ready: list[int] = list(empty)
+        heapq.heapify(ready)
         waiting: list[int] = []  # lax FDs whose determinant is present but not known non-NULL
         late_nn: list[int] = []  # fired FDs whose nn_rhs could not be applied yet
 
@@ -259,7 +263,7 @@ class Props:
                 for i in by_col[tok]:
                     need[i] -= 1
                     if need[i] == 0:
-                        ready.append(i)
+                        heapq.heappush(ready, i)
             if tok in by_wild:
                 for c in by_wild[tok]:
                     if c not in satisfied:
@@ -267,12 +271,12 @@ class Props:
                         for i in by_col[c]:
                             need[i] -= 1
                             if need[i] == 0:
-                                ready.append(i)
+                                heapq.heappush(ready, i)
 
         for tok in list(cols):
             mark(tok)
         while ready:
-            i = ready.pop()
+            i = heapq.heappop(ready)
             fd = fds[i]
             lhs_nn = fd.lhs <= nn
             if fd.lax and not lhs_nn:
@@ -289,10 +293,12 @@ class Props:
                     if not fd.rhs <= nn:
                         nn |= fd.rhs
                         if waiting:
-                            ready.extend(waiting)
+                            for j in waiting:
+                                heapq.heappush(ready, j)
                             waiting = []
                         if late_nn:
-                            ready.extend(late_nn)
+                            for j in late_nn:
+                                heapq.heappush(ready, j)
                             late_nn = []
                 else:
                     late_nn.append(i)
@@ -563,7 +569,7 @@ class Props:
         for fd in self.fds:
             if len(fd.lhs) > 1 and fd.lhs <= vis_set:
                 seen_lhs.add(fd.lhs - const_cols)
-        for lhs in seen_lhs:
+        for lhs in sorted(seen_lhs, key=sorted):  # sorted: FD order must not depend on the hash seed
             if not lhs:
                 continue
             add_fd(lhs, False)
