@@ -6,6 +6,10 @@ One request analyses one SQL buffer against a schema, which can be given as
 
     analyze_request({"sql": "select ...", "schema": "create table orders (...);"})
 
+``"grain"`` declares the grain the result is meant to have (``"order_id, sku"``, a list of
+columns, or a list of such keys); fan-out joins are then judged against it, see
+:mod:`grainlint.intent`.
+
 Nothing here raises on bad input: errors come back in the response, because an
 editor calls this on every keystroke with half-typed SQL.
 """
@@ -20,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from . import __version__
 from .analyzer import Analyzer, Options
 from .diagnostics import RULES, diagnostics, grain_text, key_explanations
+from .intent import Declared, judge_fanouts, parse_grain
 from .relation import Catalog
 
 if TYPE_CHECKING:
@@ -81,6 +86,8 @@ def analyze_request(req: Mapping[str, Any]) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001 - never let an analyzer bug take the editor down
         out.update(error=f"internal error: {type(e).__name__}: {e}", ms=round((time.perf_counter() - t0) * 1000, 1))
         return out
+    declared = _declared(req.get("grain"))
+    judge_fanouts(a, declared)
     diags = diagnostics(a, verbose=bool(req.get("verbose", True)), subqueries=bool(req.get("subqueries", False)))
     selects = []
     for s in a.selects:
@@ -97,6 +104,7 @@ def analyze_request(req: Mapping[str, Any]) -> dict[str, Any]:
         keys=a.rel.to_dict()["keys"],
         columns=list(a.rel.columns),
         diagnostics=[d.to_dict() for d in diags],
+        declared=[{"columns": list(d.columns), "proven": a.rel.key_status(d.columns) is not None} for d in declared],
         selects=selects,
         joins=[j.to_dict() for j in a.joins],
         tables=list(a.tables),
@@ -104,6 +112,15 @@ def analyze_request(req: Mapping[str, Any]) -> dict[str, Any]:
         ms=round((time.perf_counter() - t0) * 1000, 1),
     )
     return out
+
+
+def _declared(spec: Any) -> list[Declared]:
+    """The ``grain`` of a request: one key as text or as a list of columns, or a list of keys."""
+    if not spec:
+        return []
+    keys = spec if isinstance(spec, list) and all(isinstance(k, list) for k in spec) else [spec]
+    out = [parse_grain(k if isinstance(k, (str, list)) else str(k), "declared grain") for k in keys]
+    return [d for d in out if d is not None]
 
 
 def analyze_json(request: str) -> str:

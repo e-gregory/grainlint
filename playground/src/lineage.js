@@ -438,8 +438,11 @@ export function initLineage({ loadJSON, openInEditor, saved }) {
     if (d.joins.length) {
       parts.push(block(`Joins (${d.joins.length})`, d.joins.map((j) => {
         const [cls, , words] = EDGE[j.cardinality] || ["from", "", j.cardinality];
-        const tone = cls === "fan" ? "bad" : cls === "unk" ? "warn" : cls === "safe" ? "ok" : "";
-        return row(tone, [h("span", { class: "ln", text: `L${j.line ?? "?"}` }), h("span", { class: `chip ${tone || "info"}`, text: words })], j.message);
+        // a fan-out reported as information (it produces the declared grain, or the GROUP BY absorbs it) is not drawn as a problem
+        const quiet = cls === "fan" && j.severity === "info";
+        const tone = quiet ? (j.intent === "matches" ? "ok" : "") : cls === "fan" ? "bad" : cls === "unk" ? "warn" : cls === "safe" ? "ok" : "";
+        const label = j.intent === "matches" ? `intended ${words}` : words;
+        return row(tone, [h("span", { class: "ln", text: `L${j.line ?? "?"}` }), h("span", { class: `chip ${tone || "info"}`, text: label })], j.message);
       })));
     }
     if (d.notes.length) parts.push(block("Notes", d.notes.map((x) => row("", [], x))));

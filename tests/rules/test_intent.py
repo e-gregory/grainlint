@@ -1,0 +1,290 @@
+"""Rule INTENT: a fan-out join judged against the grain declared for the result.
+
+``matches``: the rows the join produces are one per declared key and reach the result unmerged;
+the fan-out is intended and reported as information.  ``breaks``: the declared key identifies
+one row of the side the join repeats, and is not a key of the joined rows; still a warning.
+Everything else is left as it was.  ``src/grainlint/intent.py`` states the rule.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from grainlint import Analyzer, Catalog
+from grainlint.diagnostics import diagnostics
+from grainlint.intent import Declared, judge_fanouts, parse_grain
+from tests.conftest import SHOP
+
+CAT = Catalog.from_dict(SHOP)
+LINES = "select o.order_id, i.line_no, i.qty from orders o join order_items i on i.order_id = o.order_id"
+
+
+def judged(sql: str, *grains: str):
+    a = Analyzer(CAT).analyze(sql)
+    judge_fanouts(a, [d for d in (parse_grain(g, "--grain") for g in grains) if d is not None])
+    return a
+
+
+def verdicts(sql: str, *grains: str) -> list[tuple[str, str, str | None]]:
+    return [(j.right, j.severity, j.intent) for j in judged(sql, *grains).joins]
+
+
+# ------------------------------------------------- a fan-out that produces the declared grain
+MATCHES = [
+    # the textbook case: orders to their lines, declared one row per line
+    (LINES, "order_id, line_no"),
+    # a wider declared key still holds for those rows
+    (LINES, "order_id, line_no, qty"),
+    # the join is in a CTE whose rows reach the result untouched
+    (
+        f"with joined as ({LINES}), final as (select * from joined where qty > 0) select * from final",
+        "order_id, line_no",
+    ),
+    # ... or in a subquery in FROM
+    (f"select s.order_id, s.line_no from ({LINES}) s", "order_id, line_no"),
+    # a cross join declared as the product it is
+    ("select c.customer_id, p.product_id from customers c cross join products p", "customer_id, product_id"),
+    # a GROUP BY that merges nothing: the joined rows are already one per declared key
+    (
+        (
+            "select o.order_id, i.line_no, sum(o.amount) as amount from orders o "
+            "join order_items i on i.order_id = o.order_id group by o.order_id, i.line_no"
+        ),
+        "order_id, line_no",
+    ),
+    # every branch of a UNION ALL, when a column tells the branches apart
+    (
+        (
+            f"select 'a' as src, x.* from ({LINES}) x union all "
+            "select 'b' as src, o.order_id, i.line_no, i.qty from orders o join order_items i on i.order_id = o.order_id"
+        ),
+        "src, order_id, line_no",
+    ),
+    # LIMIT and QUALIFY drop rows; the ones left are still the joined rows, one per declared key
+    (f"{LINES} limit 10", "order_id, line_no"),
+    # a key that is an expression over the joined rows
+    (
+        (
+            "select o.order_id || '-' || i.line_no as line_key, i.qty from orders o "
+            "join order_items i on i.order_id = o.order_id where i.line_no is not null"
+        ),
+        "line_key",
+    ),
+]
+
+
+@pytest.mark.parametrize("sql, grain", MATCHES)
+def test_a_fanout_that_produces_the_declared_grain_is_intended(sql, grain):
+    a = judged(sql, grain)
+    fan = [j for j in a.joins if j.cardinality in ("one_to_many", "many_to_many", "cross")]
+    assert fan
+    for j in fan:
+        assert (j.severity, j.intent, j.declared, j.fans_out) == ("info", "matches", "--grain", False)
+        assert "intended: the result is one row per" in j.message
+        assert "the declared grain (--grain)" in j.message
+    ds = [d for d in diagnostics(a) if d.code == "GL02"]
+    assert {(d.severity, d.intent) for d in ds} == {("info", "matches")}
+
+
+def test_without_a_declared_grain_nothing_changes():
+    assert verdicts(LINES) == [("i", "warning", None)]
+    a = judged(LINES)
+    assert "intended" not in a.joins[0].message
+
+
+def test_any_one_of_several_declared_keys_can_match():
+    assert verdicts(LINES, "customer_id", "order_id, line_no") == [("i", "info", "matches")]
+
+
+# ---------------------------------------------------- a declared grain the join breaks
+def test_a_fanout_that_repeats_the_rows_the_declared_key_identifies_breaks_it():
+    a = judged("select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id", "order_id")
+    (j,) = a.joins
+    assert (j.severity, j.intent, j.declared, j.fans_out) == ("warning", "breaks", "--grain", True)
+    assert j.message.endswith(
+        "this breaks the declared grain (--grain): (order_id) identifies one row of o, and this join can repeat that row"
+    )
+    (d,) = [d for d in diagnostics(a) if d.code == "GL02"]
+    assert (d.severity, d.intent) == ("warning", "breaks")
+
+
+def test_the_declared_key_can_be_read_from_the_other_side_of_the_equality():
+    # i.order_id = o.order_id: the declared column is the lines' copy of the order key
+    sql = "select i.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id"
+    assert verdicts(sql, "order_id") == [("i", "warning", "breaks")]
+
+
+def test_only_the_join_that_breaks_the_grain_is_blamed():
+    # the first join produces the declared rows; the second repeats them once per payment
+    sql = (
+        "select o.order_id, i.line_no, p.method from orders o join order_items i on i.order_id = o.order_id "
+        "join payments p on p.order_id = o.order_id"
+    )
+    assert verdicts(sql, "order_id, line_no") == [("i", "warning", None), ("p", "warning", "breaks")]
+
+
+def test_a_cross_join_breaks_a_key_of_one_side():
+    sql = "select c.customer_id, c.name from customers c cross join products p"
+    assert verdicts(sql, "customer_id") == [("p", "warning", "breaks")]
+
+
+# ------------------------------------------------- neither: left as it was
+NEITHER = [
+    # the declared key is not proven and not broken by the join: it has a column of the many side
+    # that the side's key does not determine as far as anyone declared
+    (LINES.replace("i.line_no", "i.product_id"), "order_id, product_id"),
+    # the declared key is coarser than the side the join repeats: it was not a key before the join either
+    ("select o.customer_id, i.qty from orders o join order_items i on i.order_id = o.order_id", "customer_id"),
+    # a declared column that is not in the result says nothing
+    (LINES, "order_id, sku"),
+]
+
+
+@pytest.mark.parametrize("sql, grain", NEITHER)
+def test_a_declared_key_that_is_neither_proven_nor_broken_by_the_join_intends_nothing(sql, grain):
+    a = judged(sql, grain)
+    assert [(j.severity, j.intent) for j in a.joins] == [("warning", None)]
+    assert "declared grain" not in a.joins[0].message
+
+
+REAGGREGATED = [
+    # the CTE's rows are summed afterwards: the GROUP BY proves the declared grain, the fan-out does not produce it
+    (
+        (
+            "with joined as (select o.order_id, o.amount, i.qty from orders o join order_items i on i.order_id = o.order_id) "
+            "select order_id, sum(amount) as amount from joined group by order_id"
+        ),
+        "order_id",
+    ),
+    # ... also when the CTE itself is one row per some other declared-looking key
+    (f"with joined as ({LINES}) select order_id, count(*) as n from joined group by order_id", "order_id"),
+    # deduplicated afterwards: the fan-out is real, something else picks one row
+    (
+        (
+            "select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id "
+            "qualify row_number() over (partition by o.order_id order by i.line_no) = 1"
+        ),
+        "order_id",
+    ),
+    (
+        (
+            "with joined as (select o.order_id, i.qty, row_number() over (partition by o.order_id order by i.line_no) as rn "
+            "from orders o join order_items i on i.order_id = o.order_id) select order_id, qty from joined where rn = 1"
+        ),
+        "order_id",
+    ),
+    ("select distinct o.order_id from orders o join order_items i on i.order_id = o.order_id", "order_id"),
+    # a subquery that is only tested for membership never hands its rows on
+    (
+        (
+            "select c.customer_id from customers c where c.customer_id in "
+            "(select o.customer_id from orders o join order_items i on i.order_id = o.order_id)"
+        ),
+        "customer_id",
+    ),
+    # LIMIT 1 proves any key; that is not the join producing the declared rows
+    ("select o.order_id, i.qty from orders o join order_items i on i.order_id = o.order_id limit 1", "order_id"),
+]
+
+
+@pytest.mark.parametrize("sql, grain", REAGGREGATED)
+def test_a_fanout_collapsed_by_a_later_step_is_not_matched_by_the_grain_that_step_produces(sql, grain):
+    a = judged(sql, grain)
+    assert a.rel.key_status(parse_grain(grain).columns) is not None, "the declared grain does hold for the result"
+    fan = [j for j in a.joins if j.cardinality == "one_to_many"]
+    assert fan
+    assert all(j.intent is None for j in fan)
+    assert all(j.severity == "warning" or j.absorbed for j in fan)
+
+
+def test_a_double_count_stays_a_warning_whatever_is_declared():
+    sql = "select o.order_id, sum(o.amount) as total from orders o join order_items i on i.order_id = o.order_id group by 1"
+    a = judged(sql, "order_id")
+    assert a.rel.key_status(["order_id"]) is not None
+    assert [(i.code, i.severity) for i in a.issues] == [("fanout-aggregate", "warning")]
+    assert [(j.severity, j.intent) for j in a.joins] == [("warning", None)]
+    assert [(d.code, d.severity) for d in diagnostics(a) if d.code in ("GL02", "GL05")] == [
+        ("GL05", "warning"),
+        ("GL02", "warning"),
+    ]
+
+
+def test_an_absorbed_fanout_and_other_joins_are_left_alone():
+    sql = "select o.order_id, sum(i.qty) as qty from orders o join order_items i on i.order_id = o.order_id group by 1"
+    (j,) = judged(sql, "order_id").joins
+    assert (j.severity, j.absorbed, j.intent) == ("info", True, None)
+    # an unknown-granularity join is not a fan-out: nothing is known to judge
+    sql = "select o.order_id, m.x from orders o join mystery m on m.k = o.order_id"
+    (j,) = judged(sql, "order_id").joins
+    assert (j.cardinality, j.severity, j.intent) == ("unknown", "warning", None)
+    # a many-to-one join was never a finding
+    sql = "select o.order_id, c.name from orders o join customers c on c.customer_id = o.customer_id"
+    (j,) = judged(sql, "order_id").joins
+    assert (j.cardinality, j.intent) == ("many_to_one", None)
+
+
+def test_known_limit_a_matched_cte_that_is_also_aggregated_elsewhere():
+    # The joined rows are the result's rows, so the fan-out is intended.  The same CTE is also summed
+    # per customer, which counts each order once per line: grainlint does not follow a fan-out across
+    # CTEs to an aggregate (GL05 looks at one SELECT), with or without a declared grain
+    sql = (
+        "with lines as (select o.order_id, o.customer_id, o.amount, i.line_no from orders o "
+        "join order_items i on i.order_id = o.order_id), "
+        "per_customer as (select customer_id, sum(amount) as spent from lines group by customer_id) "
+        "select l.order_id, l.line_no, t.spent from lines l join per_customer t on t.customer_id = l.customer_id"
+    )
+    assert verdicts(sql, "order_id, line_no")[0] == ("i", "info", "matches")
+
+
+# -------------------------------------------------------------- which SELECTs
+def test_which_selects_hand_their_rows_on():
+    sql = (
+        "with a as (select * from orders), b as (select customer_id, count(*) as n from a group by 1), "
+        "c as (select * from a where amount > 0) "
+        "select c.order_id, b.n from c join b on b.customer_id = c.customer_id"
+    )
+    a = Analyzer(CAT).analyze(sql)
+    flags = {s.name: (s.reaches_output, s.collapses) for s in a.selects}
+    # a is read by c (kept) and by b (grouped); b's rows reach the result, the rows b grouped do not through b
+    assert flags == {"a": (True, False), "b": (True, True), "c": (True, False), "query": (True, False)}
+    a = Analyzer(CAT).analyze("with a as (select * from orders) select customer_id, count(*) from a group by 1")
+    assert {s.name: s.reaches_output for s in a.selects} == {"a": False, "query": True}
+    a = Analyzer(CAT).analyze("with a as (select * from orders) select order_id from a union select order_id from a")
+    assert {s.name: s.reaches_output for s in a.selects} == {"a": False, "query": True}
+    a = Analyzer(CAT).analyze(
+        "with a as (select * from orders) select order_id from a union all select order_id from a"
+    )
+    assert {s.name: s.reaches_output for s in a.selects} == {"a": True, "query": True}
+
+
+# ----------------------------------------------------------------- plumbing
+@pytest.mark.parametrize(
+    "spec, cols",
+    [
+        ("order_id, line_no", ("order_id", "line_no")),
+        ("(Order_ID,line_no)", ("order_id", "line_no")),
+        (["order_id", "LINE_NO"], ("order_id", "line_no")),
+        ('"order_id"', ("order_id",)),
+        ("a, a", ("a",)),
+    ],
+)
+def test_parse_grain(spec, cols):
+    assert parse_grain(spec, "x") == Declared(cols, "x")
+
+
+@pytest.mark.parametrize("spec", ["", "  ", "()", []])
+def test_parse_grain_of_nothing(spec):
+    assert parse_grain(spec) is None
+
+
+def test_judging_is_a_no_op_on_a_query_that_did_not_parse():
+    a = Analyzer(CAT).analyze("select from where")
+    assert judge_fanouts(a, [Declared(("a",))]) == 0
+
+
+def test_breaking_one_declared_grain_is_not_excused_by_matching_another():
+    # two declarations that disagree: one row per order, and one row per line
+    assert verdicts(LINES, "order_id, line_no", "order_id") == [("i", "warning", "breaks")]
+    assert verdicts(LINES, "order_id", "order_id, line_no") == [("i", "warning", "breaks")]
+    a = judged(LINES, "order_id, line_no", "order_id")
+    assert "this breaks the declared grain (--grain): (order_id)" in a.joins[0].message
