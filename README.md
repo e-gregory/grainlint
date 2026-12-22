@@ -41,6 +41,10 @@ revenue.sql:10:23: GL05 SUM(o.amount) double counts: rows of o are repeated by t
 revenue.sql:12:1:  GL02 fan-out join: i is not unique on (i.order_id) (its grain is (i.order_id, i.sku)); each left row can match several i rows
 ```
 
+The same analysis runs in a browser [playground](#playground), which marks up the SQL as you type:
+
+![The playground's Query tab. A query joining orders to order_items and payments has both joins labelled as fan-outs and both sums labelled "double counts"; the panel on the right explains each finding.](docs/images/playground-double-count.png)
+
 ## Install
 
 ```
@@ -258,6 +262,19 @@ under Pyodide, and a lineage view of a dbt DAG.
 * **Lineage** tab: every model of a project with its grain, edges labelled by join
   cardinality, fan-out joins highlighted, and each model's SQL, tests and findings on click.
   Two projects are bundled: a small demo shop, and GitLab's project (4,995 nodes).
+
+Aggregating items and payments to one row per order before joining them avoids the double
+counting in the screenshot at the top of this page. Both joins are one-to-one, and the grain
+of every CTE is labelled:
+
+![The Query tab with the fixed query: both CTEs have grain (order_id), both joins are labelled one-to-one, and there are no warnings.](docs/images/playground-fixed.png)
+
+The Lineage tab on the demo shop, with a deliberately buggy model selected. Red edges are the
+fan-out joins:
+
+![The dbt lineage tab: a graph of the demo project's models, each with its grain, and fan-out joins drawn in red. The panel on the right lists the three double-counted sums in order_revenue_buggy.](docs/images/playground-lineage.png)
+
+To run it locally:
 
 ```
 cd playground && npm ci && cd ..
