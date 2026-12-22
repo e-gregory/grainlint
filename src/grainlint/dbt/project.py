@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from grainlint.analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
 from grainlint.conventions import Conventions, load_conventions
 from grainlint.diagnostics import nullable_key
-from grainlint.props import ALL, Cond, Key, Props
+from grainlint.props import ALL, FD, Cond, Key, Props
 from grainlint.relation import Catalog, RelType, format_key, format_keys, norm
 
 from .manifest import Manifest, Node, TestFact, load_manifest
@@ -397,9 +397,7 @@ class _Context:
         if keys:
             props = props.with_keys(keys)
             props = props.with_notnull(())  # re-evaluate strictness against NOT NULL facts
-            props = Props(
-                tuple(_strictify(props.keys, props.notnull)), props.fds, props.notnull, props.consts, props.conds
-            )
+            props = replace(props, keys=tuple(_strictify(props.keys, props.notnull)))
         cols = rel.columns
         if rel.open and node.columns:
             cols = tuple(dict.fromkeys(list(rel.columns) + node.columns))
@@ -534,8 +532,10 @@ class _Context:
                         keep.append(Key(k.cols, k.strict and st[0] == "strict", k.basis))
                 if len(keep) != len(rel.keys):
                     res.notes.append("some keys hold only for the full-refresh branch of the query")
+                # a column that is the same literal in both branches is that literal in every run
+                consts = {c: v for c, v in rel.props.consts.items() if a2.rel.props.consts.get(c) == v}
                 rel = RelType(rel.columns, rel.open, Props(tuple(keep), rel.props.fds, rel.props.notnull & a2.rel.props.notnull,
-                                                           {}, ()))  # fmt: skip
+                                                           consts, ()))  # fmt: skip
         return rel
 
     def _incremental_branch(self, node: Node) -> Analysis:
@@ -559,12 +559,17 @@ class _Context:
         merges = uk is not None and strategy in MERGE_STRATEGIES
         # every stored row was produced by some run of this SQL, so per-row NOT NULL facts carry over
         nn = frozenset(c for c in rel.props.notnull if c in rel.columns)
+        # ...and so does a column that every run writes as the same literal ('uniswap' AS project):
+        # its value is in the SQL, not in the data.  (A value fixed only within a run, such as
+        # WHERE day = <the latest day>, has no literal and is not kept.)
+        consts = {c: v for c, v in rel.props.consts.items() if c in rel.columns}
+        const_fds = tuple(FD(frozenset(), frozenset([c])) for c in consts)
         if not merges or uk is None:
             # append-only (or partition-overwrite): rows accumulate across runs
             if rel.keys:
                 res.per_run_only = True
                 res.notes.append("incremental without a merge key: per-run keys do not carry over to the table")
-            return RelType(rel.columns, rel.open, Props((), (), nn, {}, ()))
+            return RelType(rel.columns, rel.open, Props((), const_fds, nn, consts, ()))
         st = rel.key_status(uk)
         keys: list[Key] = []
         # a merge matches with "=", so rows whose key holds a NULL are never replaced: the key is strict
@@ -578,7 +583,7 @@ class _Context:
             )
         if rel.keys and (st is None or len(rel.keys) > 1):
             res.per_run_only = True
-        return RelType(rel.columns, rel.open, Props(tuple(keys), (), nn, {}, ()))
+        return RelType(rel.columns, rel.open, Props(tuple(keys), const_fds, nn, consts, ()))
 
     def _snapshot(self, node: Node, rel: RelType) -> RelType:
         cols = tuple(
@@ -627,7 +632,12 @@ class _Context:
                         tr.note = "unique where non-NULL is proven, but this test also counts NULLs as duplicates"
             if len(f.columns) > 1:
                 for k in stored.keys:
-                    if k.cols and k.cols < frozenset(f.columns) and ALL not in k.cols:
+                    if (
+                        k.cols
+                        and k.cols < frozenset(f.columns)
+                        and ALL not in k.cols
+                        and not _same_key(stored, k, frozenset(f.columns))
+                    ):
                         tr.narrower = tuple(sorted(k.cols))
                         break
             res.tests.append(tr)
@@ -667,10 +677,14 @@ class _Context:
                 d.verdict, d.detail = "nullable", diag.message if diag else ""
             elif st is not None:
                 d.verdict = "proven"
-                narrower = next((k for k in batch.keys if k.cols and k.cols < cset), None)
+                # A key that leaves out only constant columns ('ethereum' AS blockchain) is the declared
+                # key under a shorter name, not a narrower one: keys carry such columns on purpose, to
+                # have one shape across models.  The same for a column that follows by convention (the
+                # day determines the month), carried for partition pruning.
+                narrower = next(
+                    (k for k in batch.keys if k.cols and k.cols < cset and not _same_key(batch, k, cset)), None
+                )
                 if narrower is not None and any(b.startswith("convention:") for b in narrower.basis):
-                    # narrower only by convention (the day determines the month): keys carry such
-                    # columns on purpose, for partition pruning
                     narrower = None
                 if narrower is not None:
                     d.verdict = "narrower"
@@ -678,7 +692,9 @@ class _Context:
                         f"{format_key(narrower)} alone is already unique; the declared key is wider than the grain"
                     )
             elif batch.keys:
-                finer = next((k for k in batch.keys if cset < k.cols and ALL not in k.cols), None)
+                # constant columns of the declared key are no part of any reduced key: leave them out
+                varying = cset - batch.props.closure(()).cols
+                finer = next((k for k in batch.keys if varying < k.cols and ALL not in k.cols), None)
                 if finer is not None:
                     d.verdict = "coarser"
                     d.detail = (
@@ -745,6 +761,17 @@ class _Context:
             d.verdict, d.detail = "nullable", msg
         else:
             d.detail = f"{d.detail}. Also: {msg}" if d.detail else msg
+
+
+def _same_key(rel: RelType, k: Key, cols: frozenset[str]) -> bool:
+    """Is ``cols`` (a superset of the key ``k``) the same key written with constant columns added?
+
+    Then ``cols`` is unique exactly when ``k`` is, and a test or ``unique_key`` on ``cols`` is not
+    wider than the grain.  Only constants count.  A column that ``k`` determines in some other way
+    (``MAX(day)`` per customer) can change between runs, and a merge key that contains it is the
+    mistake "wider than the grain" is there to report.
+    """
+    return cols - rel.props.closure(()).cols <= k.cols
 
 
 def _strictify(keys: Iterable[Key], notnull: frozenset[str]) -> list[Key]:

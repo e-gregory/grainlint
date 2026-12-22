@@ -11,6 +11,7 @@ working relation of one ``SELECT`` whose columns are *terms*:
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -341,6 +342,8 @@ _SRF_NAMES = {
 }  # fmt: skip
 _LOSSY_TYPES = {"DATE", "TIME", "BOOLEAN", "TIMETZ", "DATE32"}
 _RANKS = (exp.Rank, exp.DenseRank)
+#: aggregates whose value over a whole partition does not depend on the order the rows are read in
+_WHOLE_PARTITION_AGGS = (exp.Sum, exp.Count, exp.Min, exp.Max, exp.Avg, exp.CountIf)
 
 
 def _arg(node: exp.Expr, name: str) -> Any:
@@ -437,9 +440,92 @@ def _literal(e: exp.Expr) -> str | None:
         return "NULL"
     if isinstance(e, exp.Neg) and isinstance(e.this, exp.Literal):
         return "-" + e.this.sql()
-    if isinstance(e, (exp.Cast,)) and _literal(e.this) is not None:
-        return _literal(e.this)
+    if isinstance(e, exp.HexString):
+        # 0xAB, X'ab': hex digits are case-insensitive
+        return f"x'{str(e.this).lower()}'"
+    if isinstance(e, exp.RawString):
+        return exp.Literal.string(str(e.this)).sql()
+    if isinstance(e, (exp.ByteString, exp.BitString)):
+        return f"{'b' if isinstance(e, exp.ByteString) else 'bit'}'{e.this}'"
+    if isinstance(e, (exp.Cast,)) and (inner := _literal(e.this)) is not None:
+        return _cast_literal(e, inner)
     return None
+
+
+_LITERAL_NODES = (exp.Literal, exp.Boolean, exp.Null, exp.Neg, exp.HexString, exp.RawString, exp.ByteString,
+                  exp.BitString)  # fmt: skip
+#: casts to these types return the string they are given
+_TEXT_TYPES = {"VARCHAR", "TEXT", "NVARCHAR", "STRING"}
+_INT_TYPES = {"TINYINT", "SMALLINT", "INT", "INTEGER", "BIGINT", "HUGEINT", "INT64", "INT128", "INT256", "UTINYINT",
+              "USMALLINT", "UINT", "UBIGINT", "UINT64", "UINT128", "UINT256"}  # fmt: skip
+_ISO_DATE = re.compile(r"'\d{4}-\d{2}-\d{2}'")
+_ISO_TIMESTAMP = re.compile(r"'\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?'")
+_TYPED = re.compile(r"CAST\((.*) AS ([A-Z0-9_]+)\)", re.DOTALL)
+
+
+def _cast_literal(e: exp.Cast, inner: str) -> str:
+    """Canonical text of ``CAST(<literal> AS <type>)``.
+
+    A cast to an unbounded string type is the literal itself, and a cast of NULL is NULL.
+    Any other cast keeps its type in the text: ``CAST('1' AS INT)`` and ``CAST('01' AS INT)``
+    are the same value under different spellings, which :func:`_const_key` has to know.
+    """
+    to = e.args.get("to")
+    tname = (to.this.name if isinstance(to, exp.DataType) and hasattr(to.this, "name") else str(to)).upper()
+    if type(e) is not exp.Cast or e.args.get("safe"):
+        return f"TRY_CAST({inner} AS {tname})"  # may be NULL: never provably equal to or different from anything
+    if inner == "NULL":
+        return inner
+    if tname in _TEXT_TYPES and isinstance(to, exp.DataType) and not to.expressions and inner.startswith("'"):
+        return inner
+    return f"CAST({inner} AS {tname})"
+
+
+def _const_key(text: str | None) -> tuple[str, Any] | None:
+    """A comparable value for the canonical text of a constant (see :func:`_literal`).
+
+    Two constants are *provably different* values when both have a key of the same kind and
+    the keys differ (``NULL`` differs from every non-NULL constant: a strict key counts NULL as
+    a value).  Text that differs is not enough: ``1`` and ``1.0``, ``0xAB`` and ``0xab``,
+    ``DATE '2020-1-1'`` and ``DATE '2020-01-01'`` are equal values.  Strings are compared
+    case-sensitively and without trailing blanks (which Redshift and ``CHAR`` ignore).
+    """
+    if text is None:
+        return None
+    if text == "NULL":
+        return ("null", None)
+    if text in ("TRUE", "FALSE"):
+        return ("bool", text)
+    if text.startswith("x'"):
+        return ("hex", text[2:-1].lstrip("0"))
+    if text.startswith("b'"):
+        return ("bytes", text)
+    if text.startswith("'"):
+        return ("str", text[1:-1].rstrip(" "))
+    typed = _TYPED.fullmatch(text)
+    if typed is not None:
+        inner, tname = typed.group(1), typed.group(2)
+        if tname in _INT_TYPES:
+            digits = inner[1:-1] if inner.startswith("'") else inner
+            return ("num", int(digits)) if re.fullmatch(r"-?\d+", digits) else None
+        if tname == "DATE" and _ISO_DATE.fullmatch(inner):
+            return ("date", inner)
+        if tname in ("TIMESTAMP", "DATETIME", "TIMESTAMPNTZ") and _ISO_TIMESTAMP.fullmatch(inner):
+            return ("timestamp", inner[1:-1] + (" 00:00:00" if len(inner) == 12 else ""))
+        return None
+    try:
+        return ("num", int(text)) if re.fullmatch(r"-?\d+", text) else ("num", float(text))
+    except ValueError:
+        return None
+
+
+def _all_differ(texts: Iterable[str | None]) -> bool:
+    """Are the constants pairwise provably different?  (See :func:`_const_key`.)"""
+    keys = [_const_key(t) for t in texts]
+    if any(k is None for k in keys):
+        return False
+    kinds = {k[0] for k in keys if k is not None and k[0] != "null"}
+    return len(kinds) <= 1 and len(set(keys)) == len(keys)
 
 
 def _func_name(e: exp.Expr) -> str:
@@ -854,7 +940,7 @@ class Analyzer:
             cols = list(col_names)
             keys: list[Key] = []
             off = node.args.get("offset")
-            if off is not None:
+            if off:  # an identifier, or True; sqlglot writes False for "no WITH OFFSET / ORDINALITY"
                 oname = norm(off.name) if isinstance(off, exp.Identifier) else "offset"
                 if not cols:
                     cols = [a]
@@ -862,7 +948,14 @@ class Analyzer:
                 keys.append(Key(frozenset([oname]), True, frozenset(["UNNEST WITH OFFSET"])))
             elif not cols:
                 cols = [a]
-            rel = RelType(tuple(cols), False, Props(tuple(keys), (), frozenset(k for key in keys for k in key.cols)))
+            nn = {k for key in keys for k in key.cols}
+            if len(node.expressions) == 1 and (basis := _distinct_elements(node.expressions[0])) is not None:
+                # the elements of one generated sequence are all different: the element is a key
+                # (of the rows made from one array; of the result if the array is the same for every row)
+                keys.append(Key(frozenset([cols[0]]), True, frozenset([basis])))
+                if basis == "sequence":
+                    nn.add(cols[0])
+            rel = RelType(tuple(cols), False, Props(tuple(_prune(keys)), (), frozenset(nn)))
             return _mk_source(a, rel, "unnest", "unnest", frozenset())
         if isinstance(node, exp.Values):
             a = alias or fresh("values")
@@ -1030,7 +1123,7 @@ class Analyzer:
                 # a value the database would have supplied, written bare: constant, value unknown
                 return _EInfo(f"({e.name.lower()})", frozenset())
             return self._column(scope, e)
-        lit = _literal(e) if isinstance(e, (exp.Literal, exp.Boolean, exp.Null, exp.Neg)) else None
+        lit = _literal(e) if isinstance(e, _LITERAL_NODES) else None
         if lit is not None:
             return _EInfo(f"({lit})" if need_term else None, const=lit, null_free=lit != "NULL")
         if isinstance(e, (exp.Subquery, exp.Exists, exp.Select, exp.SetOperation)) or (
@@ -1066,7 +1159,7 @@ class Analyzer:
                 inj=("lax" if is_try else inner.inj) if ok else None,
                 strict_null=inner.strict_null,
                 null_free=inner.null_free and not is_try,
-                const=inner.const,
+                const=_cast_literal(e, inner.const) if inner.const is not None else None,
                 det=inner.det,
                 window=inner.window,
                 assumptions=inner.assumptions | (frozenset(["assume:cast"]) if ok else frozenset()),
@@ -1323,6 +1416,15 @@ class Analyzer:
         numbering = isinstance(func, exp.RowNumber)
         if isinstance(func, _RANKS) and orders and scope.props.is_strict_key(pset | frozenset(orders)):
             numbering = True
+        if isinstance(func, _RANKS) and orders and all(not t.startswith("(?") for t in parts + orders):
+            # T-RANK-PEERS: rows of one partition with the same rank are peers, and peers agree on every
+            # ORDER BY value (NULLs as equal); the rank in turn is a function of those values.  So
+            # ``RANK() ... = 1`` fixes the ORDER BY columns within a partition: the latest load, the
+            # latest version of each entity.
+            basis = frozenset(["RANK peers"])
+            scope.props = scope.props.with_fds(
+                [FD(pset | {term}, frozenset(orders), basis=basis), FD(pset | frozenset(orders), frozenset([term]))]
+            )
         if numbering:
             label = "ROW_NUMBER" if isinstance(func, exp.RowNumber) else "RANK over a key"
             scope.props = scope.props.with_keys([Key(pset | {term}, True, frozenset([label]))])
@@ -1333,6 +1435,15 @@ class Analyzer:
             if isinstance(arg, exp.Star) or _literal(arg) not in (None, "NULL"):
                 cond = Cond(term, "=", "1", key=Key(pset, True, frozenset(["COUNT(*) OVER = 1"])))
                 scope.props = replace(scope.props, conds=(*scope.props.conds, cond))
+        if (
+            isinstance(func, _WHOLE_PARTITION_AGGS)
+            and order is None
+            and w.args.get("spec") is None
+            and not any(t.startswith("(?") for t in parts)
+        ):
+            # T-WINDOW-AGG: without ORDER BY and frame the aggregate is taken over the whole partition,
+            # so every row of a partition holds the same value
+            scope.props = scope.props.with_fds([FD(pset, frozenset([term]), basis=frozenset(["window aggregate"]))])
         return info
 
     def _lead_range(self, scope: _Scope, w: exp.Window, lead: exp.Lead, pset: frozenset[str], term: str) -> None:
@@ -1360,8 +1471,12 @@ class Analyzer:
         scope.props = replace(scope.props, ranges=(*scope.props.ranges, rng))
 
     def _range_match(self, scope: _Scope, conds: Sequence[exp.Expr], ralias: str, rp: Props,
-                     r_eq: Sequence[tuple[str, bool]]) -> tuple[Range, str] | None:  # fmt: skip
-        """A range of ``ralias`` that the join condition pins: ``r.lo <= v AND v < r.hi`` plus equalities on its partition.
+                     r_eq: Sequence[tuple[str, bool]], pinned_only: bool = True) -> tuple[Range, str] | None:  # fmt: skip
+        """A range of ``ralias`` that the join condition tests: ``r.lo <= v AND v < r.hi``.
+
+        With ``pinned_only`` the equalities of the join must also fix the range's partition, so
+        that at most one row of ``ralias`` matches; without it any tested range is returned (at
+        most one row *per partition* matches).
 
         ``v`` is one deterministic value from the other side.  The upper bound must be strict
         (``v <= r.hi`` matches the boundary value in two ranges); ``(v < r.hi OR r.hi IS NULL)``
@@ -1418,7 +1533,7 @@ class Analyzer:
         pinned = rp.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
         for rng in rp.ranges:
             common = lower.get(rng.lo, set()) & upper.get(rng.hi, set())
-            if common and pinned.has_all(rng.part):
+            if common and (not pinned_only or pinned.has_all(rng.part)):
                 return rng, min(common)
         return None
 
@@ -1554,6 +1669,8 @@ class Analyzer:
             k.cols and info.term in k.cols and "ROW_NUMBER" in k.basis for k in scope.props.keys
         ):
             return info
+        if isinstance(info.node, exp.Window) and isinstance(info.node.this, _RANKS):
+            return info  # ranks start at 1 as well
         return None
 
     def _apply(self, props: Props, facts: Sequence[_Fact]) -> Props:
@@ -1873,6 +1990,11 @@ class Analyzer:
                 ru = True
                 pinned = rp_t.closure([t for t, _ in r_eq], assume_nn=[t for t, ns in r_eq if not ns])
                 rb = ranged[0].basis | pinned.explain(ranged[0].part)
+        # ...or the equalities leave the partition open (a calendar joined to every entity's ranges):
+        # then each left row matches at most one row per partition
+        per_part = None
+        if ru is not True and ranged is None and jtype in ("inner", "left") and rp_t.ranges:
+            per_part = self._range_match(scope, _conjuncts(on_expr) + _conjuncts(mc), ralias, rp_t, r_eq, False)
         on_facts = facts
 
         l_wild = [f"{a}.*" for a in left_aliases]
@@ -1889,7 +2011,11 @@ class Analyzer:
                 p = p.with_fds([FD(frozenset(a for a, _ in pairs) | {ranged[1]}, frozenset(r_wild), basis=rb)])
             p = _reduce(p)
         elif jtype == "explode":
-            p = _product(base, rp, l_wild, r_wild)
+            p = (
+                _product(base, rp, l_wild, r_wild)
+                if self._same_for_every_row(j.this, lp)
+                else _per_row(base, rp, l_wild)
+            )
             if side == "LEFT":
                 p = replace(
                     p,
@@ -1914,6 +2040,15 @@ class Analyzer:
             # the merged key needs each *whole* side unique on the join terms, not just its matching rows
             both = _side_unique(rp.with_fds(r_term_fds), r_eq) is True and _side_unique(scope.props, l_eq) is True
             p = _full(base, rp, l_wild, r_wild, ru, lu, pairs, scope, both and not mixed, rb, lb)
+
+        if per_part is not None:
+            # T-LEAD-PART: two rows of the result with the same left row and the same partition hold
+            # the one range of that partition that contains v; an unmatched left row appears once
+            rng = per_part[0]
+            extra = [Key(k.cols | rng.part, k.strict, k.basis | rng.basis) for k in lp.keys if ALL not in k.cols]
+            p = p.with_keys(extra[:4])
+            if jtype == "inner":
+                p = _reduce(p)
 
         for name in using:
             l_term, r_term = using_left[name], f"{ralias}.{name}"
@@ -1951,6 +2086,13 @@ class Analyzer:
                 )
             else:
                 jinfo.message += f" ({ralias}: {why})"
+        if per_part is not None and lp.keys:
+            rng, v = per_part
+            jinfo.message += (
+                f" (the LEAD validity ranges [{_show(rng.lo)}, {_show(rng.hi)}) do not overlap within one "
+                f"({', '.join(_show(t) for t in sorted(rng.part))}), so {_show(v)} falls into at most one of them "
+                "for each: a left row is repeated once per such group, not more)"
+            )
         if card == "one_to_many" and jtype in ("inner", "left") and not pairs and lp.single_row:
             # one row (a total, a parameter) attached to every row of the other side with ON TRUE or a
             # residual predicate: the result has that side's rows, each at most once
@@ -2027,12 +2169,31 @@ class Analyzer:
         lp = scope.props
         self._add_source(scope, right)
         rp = _prefixed(right)
-        scope.props = _product(lp, rp, [f"{a}.*" for a in left_aliases], [f"{right.alias}.*"])
+        l_wild = [f"{a}.*" for a in left_aliases]
+        if self._same_for_every_row(lat, lp):
+            scope.props = _product(lp, rp, l_wild, [f"{right.alias}.*"])
+        else:
+            scope.props = _per_row(lp, rp, l_wild)
         ru = True if rp.single_row else (False if rp.keys else None)
         j = exp.Join(this=lat)
         sinfo.joins.append(
             self._join_info(scope, j, sinfo, "explode", "explode", left_aliases, right, [], None, ru, lp, rp)
         )
+
+    def _same_for_every_row(self, node: exp.Expr, lp: Props) -> bool:
+        """Is the row-expanding FROM item ``node`` the same relation for every left row?
+
+        True when it reads no column at all (``UNNEST(SEQUENCE(1, 10))``), or when there is at
+        most one left row.  A LATERAL subquery is taken to be correlated.
+        """
+        if lp.single_row:
+            return True
+        inner = node
+        while isinstance(inner, (exp.Paren, exp.Lateral, exp.Table)) and isinstance(inner.this, exp.Expression):
+            inner = inner.this
+        if isinstance(inner, (exp.Subquery, exp.Select, exp.SetOperation)):
+            return False
+        return inner.find(exp.Column) is None
 
     def _side(self, scope: _Scope, info: _EInfo, right: str) -> str:
         als = scope.aliases_of(info.deps)
@@ -2244,7 +2405,9 @@ class Analyzer:
                     keys = _prefixed(src).keys
                     if keys and any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
                         continue  # each row provably appears once per group
-                    if keys:
+                    if keys or src.kind == "unnest":
+                        # the elements of an array have no key to group by (without WITH OFFSET), but they
+                        # are rows all the same: once repeated, each is aggregated once per repetition
                         unsafe.append((alias, ji))
                 if len(aliases) != 1 or not unsafe:
                     continue  # grain unknown, or an expression over several relations: not claimed
@@ -2813,18 +2976,43 @@ def _values_rel(node: exp.Values, names: Sequence[str] = ()) -> RelType:
     basis = frozenset(["VALUES"])
     if len(rows) <= 1:
         keys.append(Key(frozenset(), True, basis))
+    column: dict[str, list[tuple[str, Any] | None]] = {}
     for i, c in enumerate(cols):
         lits = [_literal(r[i]) if i < len(r) else None for r in rows]
-        if all(v is not None and v != "NULL" for v in lits):
+        if all(v is not None and v != "NULL" and not v.startswith("TRY_CAST(") for v in lits):
             nn.add(c)
-            if len(set(lits)) == len(lits) and len(rows) > 1:
-                keys.append(Key(frozenset([c]), True, basis))
+        ks = [_const_key(v) for v in lits]
+        # usable in a key: every value is a constant of one kind (NULL counts as a value of any kind)
+        if all(k is not None for k in ks) and len({k[0] for k in ks if k is not None and k[0] != "null"}) <= 1:
+            column[c] = ks
+    if len(rows) > 1:
+        single = [c for c, ks in column.items() if len(set(ks)) == len(rows)]
+        keys += [Key(frozenset([c]), True, basis) for c in single]
+        rest = [c for c in column if c not in single]
+        if not single and len(rest) > 1:
+            # no column tells the rows apart: pairs of columns, then all of them together
+            def distinct(cs: Sequence[str]) -> bool:
+                return len(set(zip(*[column[c] for c in cs], strict=True))) == len(rows)
+
+            pairs = [(a, b) for i, a in enumerate(rest[:8]) for b in rest[i + 1 : 8] if distinct((a, b))]
+            keys += [Key(frozenset(pair), True, basis) for pair in pairs]
+            if not pairs and len(rest) > 2 and distinct(rest):
+                keys.append(Key(frozenset(rest), True, basis))
     return RelType(tuple(cols), False, Props(tuple(_prune(keys)), (), frozenset(nn)))
 
 
 def _explode_rel(node: exp.Expr, names: Sequence[str]) -> RelType:
     """Rows produced *per input row* by a table function."""
     fname = _func_name(node)
+    if _distinct_elements(node) == "sequence" and len(names) <= 1:
+        # generate_series(1, 10) AS g(n), range(...): one row per element, all different
+        cols = list(names) or [fname.lower()]
+        key = Key(frozenset(cols), True, frozenset(["sequence"]))
+        return RelType(tuple(cols), not names, Props((key,), (), frozenset(cols) if names else frozenset()))
+    if isinstance(node, exp.Explode) and len(names) == 1 and (basis := _distinct_elements(node.this)) is not None:
+        # LATERAL VIEW explode(sequence(...)) s AS d
+        key = Key(frozenset(names), True, frozenset([basis]))
+        return RelType(tuple(names), False, Props((key,), (), frozenset(names) if basis == "sequence" else frozenset()))
     if isinstance(node, exp.Explode) or fname in ("FLATTEN", "EXPLODE"):
         cols = list(names) or ["seq", "key", "path", "index", "value", "this"]
         if {"path", "index", "key"} <= set(cols):
@@ -2844,6 +3032,49 @@ def _explode_rel(node: exp.Expr, names: Sequence[str]) -> RelType:
             Props((Key(frozenset([cols[0]]), True, frozenset(["POSEXPLODE"])),), (), frozenset([cols[0]])),
         )
     return RelType(tuple(names), not names, Props())
+
+
+_SEQUENCE_TYPES = tuple(
+    t for t in (getattr(exp, n, None) for n in ("GenerateSeries", "ExplodingGenerateSeries", "GenerateDateArray",
+                                                 "GenerateTimestampArray"))
+    if t is not None
+)  # fmt: skip
+_SEQUENCE_NAMES = {"SEQUENCE", "GENERATE_SERIES", "GENERATE_ARRAY", "GENERATE_DATE_ARRAY", "GENERATE_TIMESTAMP_ARRAY",
+                   "RANGE", "ARRAY_GENERATE_RANGE"}  # fmt: skip
+
+
+def _distinct_elements(e: exp.Expr) -> str | None:
+    """Why the elements of the array ``e`` are pairwise different, or ``None`` when they need not be.
+
+    ``sequence``: an arithmetic progression (``SEQUENCE``, ``GENERATE_SERIES``, ``GENERATE_ARRAY``,
+    ``GENERATE_DATE_ARRAY``, ``RANGE``, ...).  Its step is never zero (every engine rejects that),
+    so the values are strictly increasing or decreasing, and none is NULL.
+    ``ARRAY_DISTINCT``: duplicates were removed; one NULL element can remain.
+    """
+    e = _unwrap(e)
+    if isinstance(e, _SEQUENCE_TYPES) or (isinstance(e, exp.Anonymous) and _func_name(e) in _SEQUENCE_NAMES):
+        return "sequence"
+    if isinstance(e, exp.Func) and _func_name(e) == "ARRAY_DISTINCT":
+        return "ARRAY_DISTINCT"
+    return None
+
+
+def _per_row(lp: Props, rp: Props, l_wild: Sequence[str]) -> Props:
+    """``lp`` joined to a relation that is computed *for each of its rows* (UNNEST of a column, LATERAL).
+
+    What is known about the right side holds among the rows made from one left row: a key of it
+    identifies a row only together with a key of the left side, and a dependency or a constant
+    of unknown value says nothing across left rows (``WITH OFFSET`` numbers every array from 0,
+    so the offset does not determine the element).  NOT NULL facts and literal constants hold
+    for every row and are kept.
+    """
+    lk = [k for k in lp.keys if ALL not in k.cols]
+    rk = [k for k in rp.keys if ALL not in k.cols and not any(c.startswith("^") for c in k.cols)]
+    keys = [composite(a, b) for a in lk[:4] for b in rk[:4]]
+    literal = tuple(FD(frozenset(), frozenset([c])) for c in rp.consts)
+    fds = _dedupe_fds(lp.fds + tuple(lp.keys_as_fds(l_wild)) + literal)
+    notnull = lp.notnull | frozenset(c for c in rp.notnull if not c.startswith("^"))
+    return Props(tuple(_prune(keys)), fds, notnull, {**lp.consts, **rp.consts}, _conds_as_fd(lp, l_wild))
 
 
 #: the part of a UNION ALL's row identity that is not a column
@@ -2871,12 +3102,8 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
     if len(rels) == 1:
         keys += list(ps[0].keys)
     else:
-        discs = [
-            c for c in cols
-            if all(c in p.consts and c in p.notnull for p in ps) and len({p.consts[c] for p in ps}) == len(ps)
-        ]  # fmt: skip
-        if discs:
-            d = discs[0]
+        disc = _discriminator(cols, ps)
+        if disc:
             b = frozenset(["UNION ALL of disjoint branches"])
             for k in ps[0].keys:
                 if ALL in k.cols:
@@ -2885,7 +3112,7 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
                 if len(sts) == len(ps):
                     strict = all(s[0] == "strict" for s in sts)
                     basis = frozenset().union(*[s[1] for s in sts]) | b
-                    keys.append(Key(k.cols | {d}, strict, basis))
+                    keys.append(Key(k.cols | disc, strict, basis))
             smallest = [
                 best
                 for p in ps
@@ -2893,7 +3120,7 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
                 is not None
             ]
             if len(smallest) == len(ps):
-                allc = frozenset().union(*[k.cols for k in smallest]) | {d}
+                allc = frozenset().union(*[k.cols for k in smallest]) | disc
                 keys.append(
                     Key(allc, all(k.strict for k in smallest), frozenset().union(*[k.basis for k in smallest]) | b)
                 )
@@ -2923,6 +3150,44 @@ def _union_rel(rels: Sequence[RelType], distinct: bool) -> RelType:
         k = min(per_branch, key=lambda k: (len(k.cols), sorted(k.cols)))
         hidden = Hidden((*tuple(sorted(k.cols)), BRANCH), (BRANCH,), k.strict, k.basis)
     return RelType(cols, False, replace(out, conds=tuple(remarks.values())), hidden)
+
+
+def _discriminator(cols: Sequence[str], ps: Sequence[Props]) -> frozenset[str]:
+    """Columns whose constants tell the branches of a UNION ALL apart, or the empty set.
+
+    A column counts when it is a non-NULL constant in every branch.  One column whose
+    constants are pairwise provably different (:func:`_all_differ`) is enough; otherwise a
+    pair of columns, or more, whose *tuples* of constants are: ``('uniswap', '2')``,
+    ``('uniswap', '3')``, ``('sushi', '2')``.  The smallest set found is returned (columns
+    in select-list order), so that the key built with it is as narrow as possible.
+    """
+    usable: dict[str, list[tuple[str, Any]]] = {}
+    for c in cols:
+        if not all(c in p.consts and c in p.notnull for p in ps):
+            continue
+        ks = [_const_key(p.consts[c]) for p in ps]
+        if all(k is not None for k in ks) and len({k[0] for k in ks if k is not None}) == 1:
+            usable[c] = [k for k in ks if k is not None]
+
+    def apart(cs: Sequence[str]) -> bool:
+        return len(set(zip(*[usable[c] for c in cs], strict=True))) == len(ps)
+
+    names = list(usable)
+    for c in names:
+        if apart([c]):
+            return frozenset([c])
+    if len(names) < 2 or not apart(names):
+        return frozenset()
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if apart([a, b]):
+                return frozenset([a, b])
+    chosen = list(names)
+    for c in names:  # drop what is not needed, first column first
+        rest = [x for x in chosen if x != c]
+        if rest and apart(rest):
+            chosen = rest
+    return frozenset(chosen)
 
 
 def _except_intersect_rel(left: RelType, right: RelType, intersect: bool, distinct: bool) -> RelType:

@@ -65,13 +65,34 @@ audit a claim, and what the dbt layer uses to tell a proof from a restatement.
                 Γ ⊢ t : ⟨open, ∅, ∅, ∅, ∅, ∅⟩            grain unknown
 
     T-VALUES    Γ ⊢ SELECT <exprs> (no FROM) : single row
-                Γ ⊢ VALUES (…),(…)           : keys only where the literal rows differ
+                Γ ⊢ VALUES (…),(…)           : keys only where the literal rows differ: each column
+                                               whose constants are pairwise different; if there is
+                                               none, each such pair of columns; else all of them
 
     T-CTE       a CTE or subquery in FROM has the type of its query; a recursive CTE is unknown
 
     T-CONVENTION  t ∉ catalog (or t is a dbt source)     a convention pack has a rule matching t's name
                   ──────────────────────────────────────────────────────────────────────────────────
                   Γ ⊢ t : ⟨open, K, F, N, ∅, ∅⟩     K, F, N as the rule states, basis `convention:<pack>`
+
+**Constants.** A literal is a number, a string, `TRUE`/`FALSE`, `NULL`, a hex or byte string
+(`0xAB`, `X'ab'`, `b'…'`), or a cast of one (`DATE '2024-01-01'`, `UINT256 '0'`, `'a'::varchar`).
+T-VALUES and T-UNIONALL need two constants to be *different values*, and a different spelling
+does not show that: `1` and `1.0`, `0xAB` and `0xab`, `CAST('1' AS INT)` and `CAST('01' AS INT)`,
+`DATE '2024-1-1'` and `DATE '2024-01-01'` are equal. Two constants are provably different when
+they are of one kind and
+
+| kind | differ when |
+|---|---|
+| strings (also cast to an unbounded string type) | the text differs, compared case-sensitively and without trailing blanks |
+| numbers, and integer-typed casts of digits | the numeric values differ (integers exactly, others as doubles) |
+| hex strings | the digits differ, ignoring case and leading zeros |
+| `DATE 'YYYY-MM-DD'`, `TIMESTAMP 'YYYY-MM-DD[ HH:MM:SS]'` in exactly that form | the text differs |
+| booleans | one is `TRUE`, the other `FALSE` |
+
+`NULL` differs from every other constant (a strict key counts NULL as a value). Constants of
+different kinds (`1` and `'1'`), any other cast, and `TRY_CAST` (it may be NULL) are never
+provably different. String comparison assumes the usual case-sensitive collation.
 
 The catalog is filled from `CREATE TABLE` constraints in the same script, from a catalog
 file, or from dbt (section 8). T-CONVENTION is an **assumption**: the pack says what the data
@@ -159,6 +180,18 @@ lost. Dependencies and NOT NULL facts are restricted to the selected columns.
     T-ROWNUM    ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) AS rn   ⊢ strict key (P, rn)
     T-RANK      RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)    ⊢ strict key (P, rank)
                 only when (P, O) is already a strict key (no ties)
+    T-RANK-PEERS  rank = RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)   ⊢ (P, rank) → O  and  (P, O) → rank
+                rows of one partition with the same rank are peers, and peers agree on every ORDER
+                BY value (NULLs as equal). With a filter `rank = 1` (`<= 1`, or any one value) the rank
+                is constant, so P → O: `QUALIFY DENSE_RANK() OVER (ORDER BY loaded_at DESC) = 1`
+                makes `loaded_at` one value, and a key (id, loaded_at) shrinks to (id).
+                ROW_NUMBER breaks ties arbitrarily and gives no such dependency.
+    T-WINDOW-AGG  w = SUM / COUNT / MIN / MAX / AVG / COUNTIF (…) OVER (PARTITION BY P)   ⊢ P → w
+                without ORDER BY and without a frame the aggregate is over the whole partition, so
+                every row of a partition holds the same value (`MIN(dt) OVER ()` is a constant).
+                With `x = MAX(x) OVER (PARTITION BY P)` in a filter this gives P → x, the "latest
+                per group" filter: a key (P, x) shrinks to P. Not for a window with ORDER BY or a
+                frame (a running total), nor for value functions (LAG, FIRST_VALUE, …).
 
 `GROUP BY ALL` and positional `GROUP BY 1, 2` are resolved against the select list. A `*` or
 `t.*` under `GROUP BY ALL` groups by every column it expands to: the result has the rows of
@@ -221,8 +254,30 @@ as a fan-out until that key is declared.
                 boundary in two ranges), another offset, a descending order, or PARTITION /
                 ORDER BY on other columns. The fact survives filters and projections, and is
                 dropped by anything that can repeat rows (joins, set-returning functions).
-    T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE: row-expanding;
-                the result key is the left key plus the generated index, when there is one
+    T-LEAD-PART ...and when the equalities do not pin P (a calendar joined to the ranges of every
+                entity:  calendar c LEFT JOIN balances b ON b.day <= c.day AND c.day < b.next_day),
+                each v still falls into at most one range *per partition*. For an inner or left
+                join and every key kₗ of the left side, kₗ ∪ P is a key of the result: two rows with
+                the same left row and the same P hold the one range of P that contains v, and an
+                unmatched left row appears once. The join is still a fan-out (one left row, several
+                partitions) and is labelled as one; what is new is the grain of its result.
+    T-EXPLODE   LATERAL FLATTEN / UNNEST / LATERAL VIEW EXPLODE / a LATERAL subquery: row-expanding.
+                The right side is computed *for each left row*, so what is known about it holds among
+                the rows made from one left row: for keys kₗ of the left side and kᵣ of the right
+                side (the generated index, a sequence element, the key of the subquery), kₗ ∪ kᵣ is
+                a key. Its dependencies and its constants of unknown value say nothing across left
+                rows and are dropped: WITH OFFSET numbers every array from 0, so the offset does not
+                determine the element. NOT NULL facts and literal constants are kept.
+                If the right side reads no column (UNNEST(SEQUENCE(1, 10))), or the left side has
+                at most one row, it is one relation and the join is a product (T-CROSS).
+    T-SEQUENCE  the elements of a generated sequence are pairwise different and never NULL:
+                  SEQUENCE, GENERATE_SERIES, RANGE, GENERATE_ARRAY, GENERATE_DATE_ARRAY,
+                  GENERATE_TIMESTAMP_ARRAY, ARRAY_GENERATE_RANGE  (the step is never 0: every
+                  engine rejects it, so the values are strictly increasing or decreasing)
+                so UNNEST(<sequence>) AS t(d), EXPLODE(<sequence>) and generate_series(…) AS g(d)
+                have the strict key (d), basis `sequence`. The elements of ARRAY_DISTINCT(a) are
+                different too (one of them may be NULL): key (d), basis `ARRAY_DISTINCT`.
+                Only for a single array: UNNEST(a, b) pads the shorter one with NULLs.
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
 
 **Double counting (GL05).** Let `a` be a joined relation with key `K`, and `G` the grouping
@@ -245,8 +300,11 @@ spine column is in `G`.
 
     T-UNION      a UNION b      ⊢ strict key (all columns)
     T-UNIONALL   a UNION ALL b  ⊢ no key, unless the branches are disjoint by construction:
-                 a column d that is a different non-NULL constant in each branch. Then for each
-                 key k that holds in every branch, (k, d) is a key.
+                 a set D of columns, each a non-NULL constant in every branch, whose tuples of
+                 constants are pairwise provably different (section 2). Usually D is one column
+                 ('orders' AS src); it can be several, none of which is enough alone:
+                 ('uniswap', '2'), ('uniswap', '3'), ('sushi', '2'). The smallest D is used.
+                 Then for each key k that holds in every branch, k ∪ D is a key.
     T-INTERSECT  keys of the left side and of the right side
     T-EXCEPT     keys of the left side
 
@@ -277,6 +335,7 @@ model's inferred grain is the catalog entry its children see.
 | model contract constraints (`primary_key`, `unique`) | facts only with `--trust-constraints`; otherwise checked like declarations |
 | incremental model, merge strategy, `unique_key` | key of the table, basis `incremental merge on unique_key` when the batch query proves it, else `config:<model>.unique_key (not proven for a batch)`. Disable with `--no-trust-unique-key` |
 | incremental model without a merge key | per-run keys do not carry over to the table |
+| incremental model, a column that the full-refresh and the incremental render both write as the same literal | a constant (and NOT NULL) column of the table: the value is in the SQL, not in the data. A value fixed only within a run (`WHERE day = (SELECT MAX(day) …)`, `CURRENT_DATE`) has no literal and is not kept. Other dependencies of the batch query are not facts of the table |
 | snapshot | `(unique_key, dbt_valid_from)`, `dbt_scd_id`, and `unique_key` among rows with `dbt_valid_to IS NULL` |
 | tests with a `where` config | not used as facts (`conditional`) |
 | tests with `enabled: false` | not used as facts (counted and warned about); facts with `--use-disabled-tests` |
@@ -338,6 +397,14 @@ with the inferred grain: `proven`, `narrower` (a subset of the declared columns 
 unique), `coarser` (the query only proves a finer grain, so the declaration holds only if the
 extra columns never vary), `unproven`, `nullable`, or `unknown`.
 
+Constant columns do not make a declared key `narrower` or hide that it is `coarser`: a key
+(`blockchain`, `tx_hash`, `evt_index`) on a model that selects `'ethereum' AS blockchain` is the key
+(`tx_hash`, `evt_index`) under a longer name, written that way to have one shape across models.
+It is `proven` when (`tx_hash`, `evt_index`) is, and compared with the grain without its constant
+columns otherwise. The same holds for the *wider than needed* mark of a test. Only constants are
+treated this way: a column the key determines in another way (`MAX(day)` per customer) can change
+from run to run, which is what `narrower` is there to report.
+
 `unknown` (no key of any kind could be proven) is not a finding: most incremental models read
 tables nobody declared a key for. It becomes `unproven` when the query itself shows how two
 rows can share the declared key. The analysis keeps three **remarks** for this. They are
@@ -388,7 +455,11 @@ find it. A rule change that reports `unknown` where a key exists is a missing fe
   follows. On a LEFT JOIN that filter removes the unmatched rows, so the join is typed as an
   inner join.
 * Right-nested joins, recursive CTEs, `PIVOT`/`UNPIVOT`, `MATCH_RECOGNIZE` and table
-  functions are reported as unknown.
+  functions other than the sequence generators are reported as unknown.
+* Floating-point rounding is not modelled: `x + 1` is taken to be injective and the elements of
+  `GENERATE_ARRAY(1e16, 1e16 + 3)` to be different, which doubles of that size are not.
+* An array is known to have distinct elements only where it is written (`UNNEST(SEQUENCE(…))`),
+  not when it arrives as a column (`SELECT SEQUENCE(…) AS days … CROSS JOIN UNNEST(days)`).
 * Jinja is rendered offline. A macro the renderer cannot expand, or one whose output depends on
   what the database answers, makes the model unanalysed, not wrong (section 9). A test such as
   `{% if relation is none %}` on an unknown *value* cannot be seen; the calls that return
