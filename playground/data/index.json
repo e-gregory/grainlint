@@ -22,6 +22,7 @@
     "unique_tests": 20,
     "unique_tests_proven": 19,
     "unique_tests_proven_without_assumptions": 14,
+    "unique_tests_proven_from_tests_alone": null,
     "unique_tests_implied_by_sibling": 0,
     "unique_tests_restating_unique_key": 0,
     "unique_tests_wider_than_needed": 1,
@@ -32,9 +33,12 @@
      "many_to_one": 4,
      "many_to_many": 1
     },
+    "fanouts_matching_declared_grain": 1,
+    "fanouts_breaking_declared_grain": 1,
     "declared_checked": 2,
     "declared_issues": 1,
-    "seconds": 0.04
+    "unique_tests_disabled": 0,
+    "seconds": 0.02
    },
    "source": "tests/fixtures/shop in this repository",
    "focus": "order_revenue_buggy"

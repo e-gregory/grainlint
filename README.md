@@ -14,7 +14,8 @@ It tells you:
   have **unknown granularity** because a table has no known key;
 * where a `SUM` or `AVG` **double counts** rows a fan-out join repeated;
 * which dbt `unique` tests the SQL already proves, so they can be skipped;
-* where a declared key (`unique_key`, a wider-than-needed test) does not match the query.
+* where a declared key (`unique_key`, a wider-than-needed test) does not match the query;
+* which fan-outs are **intended**: they produce the grain the model declares.
 
 ```sql
 with orders as (
@@ -67,10 +68,12 @@ Useful options for `sql`:
 | `--dialect snowflake` | any sqlglot dialect |
 | `--catalog grains.json` | known tables and their keys (JSON or YAML) |
 | `--manifest target/manifest.json` | take table grains from a dbt project |
-| `--format text\|json\|annotate` | `annotate` prints the SQL back with the grain as comments |
+| `--format text\|json\|annotate\|github` | `annotate` prints the SQL back with the grain as comments; `github` prints [pull request annotations](#pull-request-annotations) |
+| `--changed-only BASE` | with `--format github`: only what changed against `BASE` |
 | `--strict` | use no assumptions (see below) |
+| `--grain "order_id, sku"` | the grain the result is meant to have; fan-out joins are judged against it (see [Declared grain](#declared-grain-intended-fan-outs)) |
 | `--conventions dune` | assume the keys a naming convention gives undeclared tables (see below) |
-| `--fail-on fanout` | exit 1 on a kind of finding: `fanout`, `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
+| `--fail-on fanout` | exit 1 on a kind of finding: `fanout` (fan-outs reported as warnings, not intended or absorbed ones), `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
 | `-v` | also report grain-preserving joins |
 
 Tables can also be declared in the script itself: a `CREATE TABLE` with `PRIMARY KEY` or
@@ -108,6 +111,47 @@ reading them, is *absorbed*: shown as information, not as a warning. `GL05` cove
 
 A fan-out is judged against the keys grainlint knows. If a table has a second key that no
 test or constraint declares, a join on it is reported as a fan-out until it is declared.
+
+### Declared grain: intended fan-outs
+
+A fan-out join is not a mistake when repeating rows is the point: an order-lines model joins
+orders to their lines. What tells the two apart is the grain the result is meant to have. When
+that grain is declared, every fan-out join is compared with it:
+
+| | when | reported as |
+|---|---|---|
+| **matches** | the declared key is proven for the result, the rows this join produces are one per declared key, and they reach the result without being grouped or deduplicated on the way | `GL02`, information: `…; intended: the result is one row per (order_id, line_no), the declared grain (unique_key in config)` |
+| **breaks** | the declared key identifies one row of the side the join repeats (and nothing in it comes from the other side), so the join is why the result is not one row per declared key | `GL02`, warning: `…; this breaks the declared grain (meta.grain): (order_id) identifies one row of o, and this join can repeat that row` |
+| neither | anything else | as before |
+
+A grain is declared, for a dbt model, by `unique_key`, by `meta: {grain: [...]}` (also
+`primary_key`, `unique_key`), by a `primary_key` or `unique` contract constraint, or by a
+uniqueness test on the model (`unique`, `dbt_utils.unique_combination_of_columns`,
+`dbt_constraints.primary_key` / `unique_key`, …; a warn-only test counts, a test with a `where`
+does not). For plain SQL it is `--grain "order_id, line_no"` (repeatable), `"grain"` in a
+service request, and the *Declared grain* field of the playground.
+
+This is a declaration of what the result is meant to be, checked against what the SQL does. It
+is not a suppression, and there is no comment that silences a finding: a declaration the join
+contradicts makes the finding more specific, not quieter. What it does not do:
+
+* A declared key that is merely *not disproven* intends nothing. If the grain of the result is
+  unknown (a table without a key upstream), its fan-outs stay warnings. Declaring keys upstream
+  is what makes the declaration checkable.
+* The grain a later `GROUP BY`, `DISTINCT` or `ROW_NUMBER() = 1` produces does not make the
+  fan-out before it intended. Those rows were merged or dropped, which is where double counting
+  and arbitrary picks come from. (A `GROUP BY` that merges nothing, because the joined rows are
+  already one per declared key, is seen as such.)
+* `GL05` stays a warning whatever is declared: a grain says how many rows there should be, not
+  that a value may be counted twice. So does a fan-out the `GROUP BY` absorbs stay information.
+* A test never proves itself: the declared key has to follow from the SQL and the facts upstream.
+* Matching one declaration does not excuse breaking another. A model with `meta.grain:
+  customer_id` and a `unique` test on `payment_id` has declared two grains that disagree; the
+  join that repeats customers is reported as breaking the first.
+
+There is deliberately no `-- grain: (a, b)` header comment: `--format annotate` writes exactly
+such comments from what it *inferred*, and reading them back as declarations would turn an
+inference into an intent.
 
 **Assumptions.** Four practical assumptions are on by default and named in the basis of every
 key that needs one: a hash of a key does not collide (`assume:hash`), a cast keeps values
@@ -154,6 +198,7 @@ grainlint dbt --project-dir .
 grainlint dbt --show redundant-tests
 grainlint dbt --show double-counts --format markdown -o report.md
 grainlint dbt --select fct_orders dim_customers --format json --with-sql
+grainlint dbt --format github --changed-only origin/main   # annotations for a pull request
 ```
 
 grainlint reads the DAG, the SQL and the tests from the manifest and analyses the models in
@@ -206,6 +251,10 @@ A proven test can also be flagged *wider than needed* when a subset of its colum
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
 grain and reported when they are coarser or wider than what the query produces.
 
+Fan-out joins are judged against these declared keys and against the model's uniqueness tests
+(see [Declared grain](#declared-grain-intended-fan-outs)); the summary counts the fan-outs that
+produce a declared grain and those that break one.
+
 A declared key that nothing proves is `unknown` and not reported: most incremental models read
 tables without a declared key. It is reported as `unproven` when the query shows how a
 duplicate arises:
@@ -222,6 +271,97 @@ A merge `unique_key` with a column that is a literal NULL in some branch (or tha
 pack marks as nullable) is reported as `nullable` (`GL08`): a MERGE never matches a NULL key.
 
 `docs/findings-gitlab.md` is what this found on GitLab's public dbt project (3,529 models).
+
+## Pull request annotations
+
+`--format github` (for `grainlint sql` and `grainlint dbt`) prints the findings as GitHub
+Actions workflow commands, which GitHub shows as annotations on the lines of the diff:
+
+```
+::warning file=models/marts/fct_revenue.sql,line=12,col=27,title=GL05 Aggregate double counts after a fan-out join::SUM(o.amount) double counts: …
+::notice file=models/marts/fct_revenue.sql,line=14,col=1,title=GL02 Fan-out join::fan-out join: i is not unique on (i.order_id) …
+```
+
+**Levels.** A pull request is the wrong place for a warning that is right half of the time, so
+only findings that say the code contradicts itself are warnings there:
+
+| level | findings |
+|---|---|
+| warning | `GL05` an aggregate double counts; `GL02` a fan-out that **breaks** the declared grain; `GL08` a declared merge key that may be NULL |
+| notice | any other `GL02` fan-out the plain CLI warns about; `GL03` unknown-granularity joins; a declared key the SQL does not prove; a model that could not be analysed |
+| not shown | what the CLI reports as information: grains, one-to-one and range joins, fan-outs that produce the declared grain or are absorbed by the `GROUP BY`. `--verbose` shows them as notices |
+
+A fan-out in a model that declares no grain is a warning in the terminal and a notice here.
+Without a declared grain nothing says whether repeating rows is the point of the model, and it
+often is; a notice puts the fact next to the line without calling it a defect. Declaring the
+grain is what turns it into either silence (the fan-out produces it) or a warning (it breaks it).
+
+**Lines.** `grainlint sql` reports the lines of the file. A dbt model is analysed as compiled
+SQL, so its lines are mapped back to the model file by aligning the two texts: a line Jinja
+left alone, or changed in place (`{{ ref('x') }}` became a relation name), maps exactly. A line
+that a macro or a loop generated has no line of its own in the file; the annotation is put on
+the nearest line before it that does and ends with `(line approximate: this SQL is generated by
+Jinja)`. A model that is one macro call has all its findings on that call. Declared-key
+findings (`GL08`, "declared key not proven") sit on the line of the model file that mentions
+`unique_key`, or on line 1 when the key is declared in YAML. Redundant-test verdicts are not
+annotated: they are about YAML files grainlint does not read.
+
+**Scope.** `--changed-only BASE` (alias `--diff-base`) compares the working tree with the merge
+base of `BASE` and `HEAD` using `git diff`, and reports
+
+* only files that changed;
+* in a changed file, every **warning**, wherever it is. Grain is not local: editing a CTE or
+  the config changes the cardinality of a join many lines further down, and these findings are few;
+* in a changed file, a **notice** only when its own lines changed (for a join: the `JOIN` clause
+  with its `ON` condition), or when its line is approximate and cannot be compared with the diff.
+
+What this cannot show is a finding that the change causes in *another* file: a model
+downstream whose join now fans out. Run without `--changed-only` (on the main branch, nightly)
+for the whole picture. `--fail-on warning` exits 1 when a warning-level annotation was
+reported, after the scope filter. GitHub displays at most 10 annotations of each level per
+step, so warnings are printed first, and the log has all of them.
+
+### GitHub Action
+
+The repository is a composite action (`action.yml`). In a workflow of the dbt repository:
+
+```yaml
+# .github/workflows/grainlint.yml
+name: grainlint
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  grainlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # the default shallow checkout is enough
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install dbt-core dbt-duckdb && dbt deps && dbt parse   # writes target/manifest.json; no warehouse needed
+      - uses: e-gregory/grainlint@main
+        with:
+          command: dbt                     # or: sql, with files: "queries/*.sql"
+          project-dir: .
+          fail-on: warning                 # optional: fail the check on a warning-level annotation
+          args: --conventions dune         # optional: anything else `grainlint dbt` takes
+```
+
+| input | default | |
+|---|---|---|
+| `command` | `dbt` | `dbt` or `sql` |
+| `project-dir` | `.` | dbt project directory |
+| `manifest` | `<project-dir>/target/manifest.json` | |
+| `files` | | `sql`: files to analyse |
+| `changed-only` | `true` | report only what the pull request touches |
+| `base-ref` | the pull request's base branch | what `--changed-only` compares with |
+| `fail-on` | | `--fail-on` kinds, space separated |
+| `args` | | further grainlint arguments |
+| `install` | `true` | `pip install` grainlint from the action's checkout |
+
+While this repository is private, a workflow in another repository can use the action only if
+the repository's *Settings → Actions → General → Access* allows it.
 
 ## SQLFluff plugin
 
@@ -253,7 +393,8 @@ the file `grainlint_catalog` expects, which is faster to load than a large manif
 under Pyodide, and a lineage view of a dbt DAG.
 
 * **Query** tab: type SQL and the grain appears above each SELECT as you type; fan-out and
-  unknown joins are underlined, with the explanation on hover. A dbt project can be chosen
+  unknown joins are underlined, with the explanation on hover. A *Declared grain* field says
+  what the result is meant to be: a fan-out that produces it is shown as intended. A dbt project can be chosen
   as the catalog, so real table names resolve to real grains.
 * **Lineage** tab: every model of a project with its grain, edges labelled by join
   cardinality, fan-out joins highlighted, and each model's SQL, tests and findings on click.
@@ -298,10 +439,10 @@ The tests are layered, each layer checking the one below it from further away:
 | layer | directory | what it checks |
 |---|---|---|
 | unit | `tests/unit` | the key/dependency algebra, the parser wrapper, diagnostics, lineage export. Includes model-based property tests: random rows, the facts true of them, and every derived fact checked against the rows |
-| rules | `tests/rules` | each typing rule with examples that should and should not prove a key |
+| rules | `tests/rules` | each typing rule with examples that should and should not prove a key; fan-outs judged against a declared grain (`test_intent.py`) |
 | soundness | `tests/soundness` | a DuckDB oracle. Every rule example is executed on random data and each claimed key is checked; join labels are checked by counting matches; a differential fuzzer generates random queries (`GRAINLINT_FUZZ_SEEDS`, `GRAINLINT_FUZZ_START`) |
 | dbt | `tests/dbt` | manifest loading, Jinja rendering, test verdicts; an end-to-end run that builds the fixture project with dbt-duckdb and checks every inferred key against the built tables |
-| interfaces | `tests/cli`, `tests/sqlfluff` | the CLI and the plugin through SQLFluff's own linter |
+| interfaces | `tests/cli`, `tests/sqlfluff` | the CLI (GitHub annotations and `--changed-only` in a scratch git repository) and the plugin through SQLFluff's own linter |
 | corpus | `tests/corpus` | 98 real models from GitLab's project: golden output, and metamorphic properties that need no expected answer (wrapping a query keeps its grain; hiding a fact never proves more) |
 | replay | `tests/replay` | 73 maintainer-fixed duplicate-row bugs from Spellbook, Cal-ITP, Fivetran packages and bigquery-etl, replayed offline before and after each fix (15 held out from tuning). A bug caught today must stay caught, and the fixed versions may not gain warnings; see `tests/replay/README.md` |
 | real data | `tests/realdata` | a public dbt project (matsonj/nba-monte-carlo, real NBA and NFL data) built with dbt-duckdb: every inferred key, NOT NULL and dependency is checked on the built tables and on each CTE, and every join called many-to-one or one-to-one is run on the real inputs (`-m realdata`) |

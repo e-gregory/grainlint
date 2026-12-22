@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
@@ -64,6 +64,11 @@ class Options:
 
 # --------------------------------------------------------------------------- results
 
+#: how a finding is reported.  A Literal, so that a misspelt severity is a type error
+Severity = Literal["info", "warning"]
+#: how a fan-out join stands to the grain the author declared for the result (see :mod:`grainlint.intent`)
+Intent = Literal["matches", "breaks"]
+
 CARD_LABEL = {
     "one_to_one": "one-to-one",
     "many_to_one": "many-to-one",
@@ -103,17 +108,27 @@ class JoinInfo:
     left_grain: str
     right_grain: str
     message: str
-    severity: str
+    severity: Severity
     scope: str
     start: int | None = None
     end: int | None = None
     line: int | None = None
     col: int | None = None
+    #: offset of the last identifier of the whole clause, ON condition included (``end`` is the joined relation's)
+    clause_end: int | None = None
     #: catalog labels of the relations feeding each side (for lineage views)
     left_tables: list[str] = field(default_factory=list)
     right_tables: list[str] = field(default_factory=list)
     #: a fan-out whose repeated rows the same SELECT groups away without summing or counting them
     absorbed: bool = False
+    #: ``matches``: the rows this fan-out produces are one per declared key, so it is intended (and
+    #: reported as information); ``breaks``: it repeats rows that the declared key identifies
+    intent: Intent | None = None
+    #: where the grain it was judged against was declared (``unique_key in config``, ``--grain``)
+    declared: str = ""
+    #: the keys of the side(s) whose rows this join repeats, and of the joined rows, as scope terms
+    repeated_keys: tuple[Key, ...] = field(default=(), repr=False, compare=False)
+    joined_keys: tuple[Key, ...] = field(default=(), repr=False, compare=False)
     #: right-side terms that can only be NULL on an unmatched row (anti-join detection)
     _probe: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
 
@@ -127,7 +142,7 @@ class JoinInfo:
         return self.cardinality in ("one_to_many", "many_to_many") and self.severity == "warning"
 
     def to_dict(self) -> dict[str, Any]:
-        d = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+        d = {k: v for k, v in self.__dict__.items() if not k.startswith("_") and not k.endswith("_keys")}
         d["on"] = [list(p) for p in self.on]
         d["label"] = CARD_LABEL.get(self.cardinality, self.cardinality)
         return d
@@ -145,6 +160,17 @@ class SelectInfo:
     joins: list[JoinInfo] = field(default_factory=list)
     #: a CTE's position has been moved to its alias (the first time the CTE is read)
     alias_positioned: bool = field(default=False, repr=False, compare=False)
+    #: every row of this SELECT can reach the result of the query without being merged with another:
+    #: it is the final SELECT, or is read (FROM / JOIN) by such a SELECT that does not group or deduplicate
+    reaches_output: bool = field(default=False, repr=False, compare=False)
+    #: GROUP BY, an aggregate, DISTINCT, QUALIFY or LIMIT here can merge or drop the rows the joins produce
+    collapses: bool = field(default=False, repr=False, compare=False)
+    fid: int = field(default=0, repr=False, compare=False)
+    #: output column -> scope term, and the facts about the rows before the projection hid any column
+    out_terms: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    out_props: Props | None = field(default=None, repr=False, compare=False)
+    #: the facts about the joined and filtered rows, before GROUP BY, QUALIFY and DISTINCT
+    joined_props: Props | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -167,7 +193,7 @@ class Issue:
     code: str
     message: str
     start: int | None = None
-    severity: str = "info"
+    severity: Severity = "info"
     line: int | None = None
     col: int | None = None
 
@@ -243,6 +269,8 @@ class _Source:
     name: str
     kind: str  # table | cte | subquery | values | lateral | unnest | function | unknown
     tables: frozenset[str] = frozenset()
+    #: the CTE or subquery this reads, as the id of its query (None for a table)
+    fid: int | None = None
 
     @property
     def open(self) -> bool:
@@ -290,6 +318,9 @@ class _Scope:
         self.full_terms: set[str] = set()  # COALESCE(l, r) of FULL JOIN key pairs
         #: alias -> the join that repeats its rows (for the double-counting check)
         self.multiplied: dict[str, JoinInfo] = {}
+        #: set by the projection: output column -> term, and the facts it projected from
+        self.out_terms: dict[str, str] = {}
+        self.out_props: Props | None = None
 
     def alias_of(self, term: str) -> str | None:
         if term.startswith(("(", "^", "?")):
@@ -579,6 +610,14 @@ class Analyzer:
         for i in a.issues:
             self._locate(i)
         a.selects.sort(key=lambda s: (s.start is None, s.start or 0))
+        reach = {self._out_fid}
+        grew = True
+        while grew:
+            more = {read for reader, read in self._flow if reader in reach} - reach
+            grew = bool(more)
+            reach |= more
+        for s in a.selects:
+            s.reaches_output = s.fid in reach
         return a
 
     # --------------------------------------------------------------- plumbing
@@ -587,6 +626,15 @@ class Analyzer:
         self._an = Analysis(sql, RelType.unknown())
         self._ctes: list[dict[str, RelType]] = []
         self._cte_tables: list[dict[str, frozenset[str]]] = []
+        # Which queries hand their rows on unmerged.  Every query (the final one, a CTE, a subquery
+        # in FROM; the branches of a set operation share its id) has an id; ``_flow`` holds
+        # (reader, read) for each SELECT that reads a CTE or subquery and neither groups nor deduplicates
+        self._cte_fids: list[dict[str, int]] = []
+        self._fids = 0
+        self._fid_stack: list[int] = [0]
+        self._last_fid = 0
+        self._out_fid = 0
+        self._flow: list[tuple[int, int]] = []
         self._tables: set[str] = set()
         self._unknown: set[str] = set()
         self._local = self.catalog.copy()
@@ -598,7 +646,7 @@ class Analyzer:
         if obj.start is not None:
             obj.line, obj.col = line_col(self._sql, obj.start)
 
-    def _issue(self, code: str, message: str, node: exp.Expr | None = None, severity: str = "info") -> None:
+    def _issue(self, code: str, message: str, node: exp.Expr | None = None, severity: Severity = "info") -> None:
         pos = position(node)
         if any(i.code == code and i.message == message for i in self._an.issues):
             return
@@ -631,23 +679,39 @@ class Analyzer:
             created[norm(table.name)] = rel
             return rel
         if isinstance(tree, exp.Insert) and isinstance(tree.expression, exp.Query):
-            return self._query(tree.expression, None, name, "final")
+            return self._output(self._query(tree.expression, None, name, "final"))
         if isinstance(tree, exp.Query):
-            return self._query(tree, None, name, "final")
+            return self._output(self._query(tree, None, name, "final"))
         return None
+
+    def _output(self, rel: RelType) -> RelType:
+        """Note that the query just analysed is the one whose rows are the result."""
+        self._out_fid = self._last_fid
+        return rel
 
     # ------------------------------------------------------------------ query
     def _query(self, node: exp.Expr, parent: _Scope | None, name: str, kind: str) -> RelType:
+        if kind == "branch":  # a branch of a set operation is part of that query
+            return self._query_node(node, parent, name, kind)
+        self._fids += 1
+        fid = self._fids
+        self._fid_stack.append(fid)
+        try:
+            return self._query_node(node, parent, name, kind)
+        finally:
+            self._fid_stack.pop()
+            self._last_fid = fid
+
+    def _query_node(self, node: exp.Expr, parent: _Scope | None, name: str, kind: str) -> RelType:
         if isinstance(node, exp.Subquery):
             ctes = _arg(node, "with")
             if ctes is None and not node.args.get("pivots"):
-                return self._query(node.this, parent, name, kind)
+                return self._query_node(node.this, parent, name, kind)
             self._push_ctes(ctes, parent)
             try:
-                rel = self._query(node.this, parent, name, kind)
+                rel = self._query_node(node.this, parent, name, kind)
             finally:
-                self._ctes.pop()
-                self._cte_tables.pop()
+                self._pop_ctes()
             if node.args.get("pivots"):
                 rel = RelType.unknown()
             return rel
@@ -666,8 +730,10 @@ class Analyzer:
     def _push_ctes(self, with_: exp.Expr | None, parent: _Scope | None) -> None:
         frame: dict[str, RelType] = {}
         tframe: dict[str, frozenset[str]] = {}
+        fids: dict[str, int] = {}
         self._ctes.append(frame)
         self._cte_tables.append(tframe)
+        self._cte_fids.append(fids)
         if with_ is None:
             return
         recursive = bool(with_.args.get("recursive"))
@@ -688,6 +754,7 @@ class Analyzer:
             if names and not rel.open and len(names) == len(rel.columns):
                 rel = _rename_cols(rel, names)
             frame[cname] = rel
+            fids[cname] = self._last_fid
             # what the CTE reads (directly or through other CTEs)
             tframe[cname] = self._query_tables(cte.this)
             pos = position(alias.this) if alias is not None else None
@@ -696,6 +763,11 @@ class Analyzer:
                     s.start, s.end = pos
                     s.alias_positioned = True
                     s.rel = rel
+
+    def _pop_ctes(self) -> None:
+        self._ctes.pop()
+        self._cte_tables.pop()
+        self._cte_fids.pop()
 
     def _query_tables(self, node: exp.Expr) -> frozenset[str]:
         out: set[str] = set()
@@ -720,6 +792,12 @@ class Analyzer:
                 return frame[name]
         return None
 
+    def _cte_fid(self, name: str) -> int | None:
+        for frame in reversed(self._cte_fids):
+            if name in frame:
+                return frame[name]
+        return None
+
     def _cte_tables_lookup(self, name: str) -> frozenset[str] | None:
         for frame in reversed(self._cte_tables):
             if name in frame:
@@ -729,6 +807,8 @@ class Analyzer:
     # ----------------------------------------------------------------- set ops
     def _setop(self, node: exp.SetOperation, parent: _Scope | None, name: str, kind: str) -> RelType:
         self._push_ctes(_arg(node, "with"), parent)
+        fid, mark = self._fid_stack[-1], len(self._flow)
+        merges = True  # UNION (DISTINCT), EXCEPT, INTERSECT and LIMIT merge or drop the rows of the branches
         try:
             if isinstance(node, exp.Union):
                 branches: list[exp.Expr] = []
@@ -736,6 +816,7 @@ class Analyzer:
                 self._flatten_union(node, branches, all_flags)
                 rels = [self._query(b, parent, name, "branch") for b in branches]
                 rel = _union_rel(rels, distinct=not all(all_flags))
+                merges = not all(all_flags) or node.args.get("limit") is not None
             else:
                 left = self._query(node.this, parent, name, "branch")
                 right = self._query(node.expression, parent, name, "branch")
@@ -748,11 +829,14 @@ class Analyzer:
                     rel.columns, rel.open, rel.props.with_keys([Key(frozenset(), True, frozenset(["LIMIT 1"]))])
                 )
         finally:
-            self._ctes.pop()
-            self._cte_tables.pop()
+            self._pop_ctes()
+        if merges:
+            self._flow[mark:] = [e for e in self._flow[mark:] if e[0] != fid]
         if kind != "branch":
             pos = position(node)
-            self._an.selects.append(SelectInfo(name, kind, rel, pos[0] if pos else None, pos[1] if pos else None))
+            info = SelectInfo(name, kind, rel, pos[0] if pos else None, pos[1] if pos else None)
+            info.fid, info.collapses = fid, merges
+            self._an.selects.append(info)
         return rel
 
     def _flatten_union(self, node: exp.Expr, branches: list[exp.Expr], all_flags: list[bool]) -> None:
@@ -782,6 +866,7 @@ class Analyzer:
         try:
             pos = position(sel) if "start" in sel.meta else None
             sinfo = SelectInfo(name, kind, RelType.unknown(), pos[0] if pos else None, pos[1] if pos else None)
+            sinfo.fid = self._fid_stack[-1]
             scope = _Scope(parent)
             self._prescan(sel, scope)
             from_ = _arg(sel, "from")
@@ -807,6 +892,7 @@ class Analyzer:
                     scope.aliases.setdefault(norm(e.alias), e.this)
             if sel.args.get("connect") or sel.args.get("match"):
                 scope.props = Props()
+            sinfo.joined_props = scope.props
             grouped_distinct = self._group(scope, sel, sinfo)
             having = sel.args.get("having")
             if having is not None:
@@ -827,13 +913,20 @@ class Analyzer:
                 distinct = None
             rel = self._project(scope, sel, distinct is not None or grouped_distinct)
             limit = sel.args.get("limit")
+            sinfo.out_terms, sinfo.out_props = scope.out_terms, scope.out_props
+            sinfo.collapses = bool(
+                scope.grouped or grouped_distinct or sel.args.get("group") is not None or having is not None
+                or qualify is not None or sel.args.get("distinct") is not None or limit is not None
+                or sel.args.get("connect") or sel.args.get("match")
+            )  # fmt: skip
+            if not sinfo.collapses:
+                self._flow += [(sinfo.fid, s.fid) for s in scope.sources.values() if s.fid is not None]
             if limit is not None and _limit_one(limit):
                 rel = RelType(
                     rel.columns, rel.open, rel.props.with_keys([Key(frozenset(), True, frozenset(["LIMIT 1"]))])
                 )
         finally:
-            self._ctes.pop()
-            self._cte_tables.pop()
+            self._pop_ctes()
         sinfo.rel = rel
         if kind != "branch" or sinfo.joins:
             self._an.selects.append(sinfo)
@@ -887,11 +980,13 @@ class Analyzer:
                 label = ".".join(norm(p) for p in parts)
                 shown = label  # what messages call the relation: its name as written, not the catalog's id for it
                 tables: frozenset[str] = frozenset()
+                read: int | None = None
                 if len(parts) == 1:
                     rel = self._cte_lookup(tname)
                     if rel is not None:
                         kind = "cte"
                         tables = self._cte_tables_lookup(tname) or frozenset()
+                        read = self._cte_fid(tname)
                 if rel is None:
                     hit = self._local.lookup(parts)
                     if hit is not None:
@@ -911,7 +1006,7 @@ class Analyzer:
                 if node.args.get("pivots"):
                     rel = RelType.unknown()
                     self._issue("pivot", "PIVOT/UNPIVOT: grain not inferred", node)
-                return _mk_source(alias or tname, named(rel), shown, kind, tables)
+                return _mk_source(alias or tname, named(rel), shown, kind, tables, read)
             # table function: TABLE(FLATTEN(...)), GENERATOR(...), UNNEST handled below
             fname = _func_name(inner) if isinstance(inner, exp.Expression) else ""
             rel = _explode_rel(inner, col_names) if isinstance(inner, exp.Expression) else RelType.unknown()
@@ -922,13 +1017,13 @@ class Analyzer:
             a = alias or fresh("sub")
             rel = self._query(node, scope if node.args.get("lateral") else scope.parent, a, "subquery")
             tables = self._query_tables(node.this)
-            return _mk_source(a, named(rel), a, "subquery", tables)
+            return _mk_source(a, named(rel), a, "subquery", tables, self._last_fid)
         if isinstance(node, exp.Lateral):
             a = alias or fresh("lat")
             inner = node.this
             if isinstance(inner, exp.Subquery):
                 rel = self._query(inner, scope, a, "subquery")
-                return _mk_source(a, named(rel), a, "lateral", self._query_tables(inner))
+                return _mk_source(a, named(rel), a, "lateral", self._query_tables(inner), self._last_fid)
             for c in _columns(inner):
                 self._column(scope, c)
             return _mk_source(a, _explode_rel(inner, col_names), _func_name(inner).lower(), "lateral", frozenset())
@@ -1802,6 +1897,7 @@ class Analyzer:
         end = position(group[0].this)
         single = gp.single_row or lp.single_row
         sinfo.joins.append(JoinInfo(
+            repeated_keys=() if single else lp.keys + gp.keys, joined_keys=p.keys,
             kind="cross", cardinality="many_to_one" if gp.single_row else "one_to_many" if lp.single_row else "cross",
             left=", ".join(left_aliases), right=", ".join(sub.sources), right_name=head.name, on=[],
             left_unique=None, right_unique=None, left_grain=format_keys(_display_keys(lp.keys)),
@@ -2075,6 +2171,9 @@ class Analyzer:
             card = "range"
         scope.props = p
         jinfo = self._join_info(scope, j, sinfo, jtype, card, left_aliases, right, pairs, lu, ru, lp_t, rp_t)
+        cross = jinfo.cardinality == "cross"
+        jinfo.repeated_keys = (lp_t.keys if ru is False or cross else ()) + (rp_t.keys if lu is False or cross else ())
+        jinfo.joined_keys = p.keys
         if ranged is not None:
             rng, v = ranged
             per = f" per ({', '.join(_show(t) for t in sorted(rng.part))})" if rng.part else ""
@@ -2096,7 +2195,7 @@ class Analyzer:
         if card == "one_to_many" and jtype in ("inner", "left") and not pairs and lp.single_row:
             # one row (a total, a parameter) attached to every row of the other side with ON TRUE or a
             # residual predicate: the result has that side's rows, each at most once
-            jinfo.severity = "jinfo"
+            jinfo.severity = "info"
             jinfo.message = (f"the left side ({jinfo.left}) is a single-row relation, attached to every row of "
                             f"{ralias}; the grain of {ralias} is preserved")  # fmt: skip
             for alias in [alias for alias, x in scope.multiplied.items() if x is jinfo]:
@@ -2225,7 +2324,7 @@ class Analyzer:
             far_keys, far_grain, far_u, near_u = rp.keys, rg, ru, lu
             near, near_row = "the left grain", "left"
         no_eq = not far_on
-        sev = "info"
+        sev: Severity = "info"
         if card == "one_to_one":
             msg = f"one-to-one join: both sides are unique on the join key ({on_txt})"
         elif card == "many_to_one":
@@ -2277,6 +2376,7 @@ class Analyzer:
             on=[(_show(a), _show(b)) for a, b in pairs], left_unique=lu, right_unique=ru, left_grain=lg, right_grain=rg,
             message=msg, severity=sev, scope=sinfo.name, start=pos[0] if pos else None,
             end=(end[1] if end else (pos[1] if pos else None)), left_tables=ltables, right_tables=sorted(right.tables),
+            clause_end=max((i.meta["end"] for i in j.find_all(exp.Identifier) if "end" in i.meta), default=None),
             _probe=probe,
         )  # fmt: skip
         if ru is False or card in ("cross", "explode"):
@@ -2529,6 +2629,7 @@ class Analyzer:
             # rows were repeated by a set-returning function: dependencies survive, keys do not
             props = replace(props, keys=(), conds=(), ranges=())
         p = props.project(visible)
+        scope.out_terms, scope.out_props = dict(final), props
         mapping = {term: name for name, term in final}
         hidden = None
         if not p.keys and not distinct:
@@ -2742,8 +2843,10 @@ def _case_null_free(e: exp.Expr, nf: Callable[[exp.Expr], bool]) -> bool:
     return False
 
 
-def _mk_source(alias: str, rel: RelType, name: str, kind: str, tables: frozenset[str]) -> _Source:
-    return _Source(alias, rel, dict.fromkeys(rel.all_columns()), name, kind, tables)
+def _mk_source(
+    alias: str, rel: RelType, name: str, kind: str, tables: frozenset[str], fid: int | None = None
+) -> _Source:
+    return _Source(alias, rel, dict.fromkeys(rel.all_columns()), name, kind, tables, fid)
 
 
 def _conventional(src: _Source, conventions: Conventions) -> _Source:
@@ -2752,7 +2855,7 @@ def _conventional(src: _Source, conventions: Conventions) -> _Source:
     return (
         src
         if rel is src.rel
-        else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables)
+        else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables, src.fid)
     )
 
 

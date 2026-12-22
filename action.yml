@@ -1,0 +1,100 @@
+name: grainlint
+description: >
+  Static grain (unique key) inference for SQL and dbt: annotates a pull request with double-counting
+  aggregates, fan-out joins that break a model's declared grain, and nullable merge keys.
+author: e-gregory
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  command:
+    description: "`dbt` (analyse a dbt project from its manifest) or `sql` (analyse SQL files)"
+    default: dbt
+  project-dir:
+    description: "dbt: the project directory, relative to the repository"
+    default: "."
+  manifest:
+    description: "dbt: path to manifest.json (default: <project-dir>/target/manifest.json; write it with `dbt parse` first)"
+    default: ""
+  files:
+    description: "sql: the files to analyse, space separated (globs are expanded by the shell)"
+    default: ""
+  changed-only:
+    description: "`true`: report only what the pull request touches (see the README); `false`: everything"
+    default: "true"
+  base-ref:
+    description: "what to compare with when changed-only is true (default: the pull request's base branch on origin)"
+    default: ""
+  fail-on:
+    description: >
+      space separated `--fail-on` kinds that fail the step, e.g. `warning` (a warning-level annotation
+      was reported) or `double-count`; empty: never fail
+    default: ""
+  args:
+    description: "further arguments for grainlint, e.g. `--conventions dune --dialect snowflake`"
+    default: ""
+  install:
+    description: "`true`: pip install grainlint from this action's checkout; `false`: grainlint is already on PATH"
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install grainlint
+      if: inputs.install == 'true'
+      shell: bash
+      run: python -m pip install --quiet "${GITHUB_ACTION_PATH}[dbt]"
+
+    - name: Run grainlint
+      shell: bash
+      # inputs reach the script through the environment, never by interpolation into it
+      env:
+        GL_COMMAND: ${{ inputs.command }}
+        GL_PROJECT_DIR: ${{ inputs.project-dir }}
+        GL_MANIFEST: ${{ inputs.manifest }}
+        GL_FILES: ${{ inputs.files }}
+        GL_CHANGED_ONLY: ${{ inputs.changed-only }}
+        GL_BASE_REF: ${{ inputs.base-ref }}
+        GL_FAIL_ON: ${{ inputs.fail-on }}
+        GL_ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        cmd=(grainlint)
+        case "$GL_COMMAND" in
+          dbt)
+            cmd+=(dbt --project-dir "$GL_PROJECT_DIR")
+            if [ -n "$GL_MANIFEST" ]; then cmd+=(--manifest "$GL_MANIFEST"); fi
+            ;;
+          sql)
+            # shellcheck disable=SC2206 # word splitting and globbing of the file list are wanted
+            files=($GL_FILES)
+            if [ "${#files[@]}" -eq 0 ]; then echo "::error::grainlint: the sql command needs the 'files' input"; exit 2; fi
+            cmd+=(sql "${files[@]}")
+            ;;
+          *)
+            echo "::error::grainlint: unknown command '$GL_COMMAND' (dbt or sql)"; exit 2
+            ;;
+        esac
+        cmd+=(--format github)
+        if [ "$GL_CHANGED_ONLY" = "true" ]; then
+          base="$GL_BASE_REF"
+          if [ -z "$base" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+            base="origin/$GITHUB_BASE_REF"
+            # a shallow checkout does not have the base branch: fetch its tip (the checkout of a
+            # pull request is the merge with it, so the diff against the tip is the pull request)
+            git rev-parse --verify --quiet "$base" >/dev/null \
+              || git fetch --no-tags --depth=1 origin "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF"
+          fi
+          if [ -n "$base" ]; then
+            cmd+=(--changed-only "$base")
+          else
+            echo "grainlint: not a pull request and no base-ref given; reporting everything"
+          fi
+        fi
+        for kind in $GL_FAIL_ON; do cmd+=(--fail-on "$kind"); done
+        # shellcheck disable=SC2206 # extra arguments are split on spaces on purpose
+        extra=($GL_ARGS)
+        cmd+=("${extra[@]+"${extra[@]}"}")
+        echo "+ ${cmd[*]}"
+        "${cmd[@]}"
