@@ -240,3 +240,44 @@ def test_conventions_flag(tmp_path, capsys):
     assert strict == plain
     with pytest.raises(SystemExit, match="unknown convention pack"):
         main(["sql", str(q), "--conventions", "nope"])
+
+
+# ------------------------------------------------------------------ --grain
+LINES = "select o.order_id, i.line_no, i.qty\nfrom orders o\njoin order_items i on i.order_id = o.order_id\n"
+
+
+def test_grain_declares_what_the_result_is_meant_to_be(files, capsys):
+    (files / "lines.sql").write_text(LINES)
+    base = ("sql", files / "lines.sql", "--catalog", files / "catalog.json")
+    code, out = run(capsys, *base, "--fail-on", "fanout")
+    assert code == 1
+    assert "intended" not in out
+    # the fan-out produces the declared grain: reported, as information, and no longer a failure
+    code, out = run(capsys, *base, "--fail-on", "fanout", "--grain", "order_id, line_no")
+    assert code == 0
+    assert "GL02 fan-out join" in out
+    assert "intended: the result is one row per (order_id, line_no), the declared grain (--grain)" in out
+    _, out = run(capsys, *base, "--grain", "order_id, line_no", "--format", "annotate")
+    assert "-- GL02 fan-out join" in out
+    assert "!! GL02" not in out
+    # the fan-out breaks the declared grain: still a failure, and it says why
+    code, out = run(capsys, *base, "--fail-on", "fanout", "--grain", "order_id")
+    assert code == 1
+    assert "this breaks the declared grain (--grain): (order_id) identifies one row of o" in out
+    # several keys can be declared
+    code, _ = run(capsys, *base, "--fail-on", "fanout", "--grain", "customer_id", "--grain", "(order_id, line_no)")
+    assert code == 0
+    _, out = run(capsys, *base, "--grain", "order_id, line_no", "--format", "json")
+    d = json.loads(out)
+    assert [(j["intent"], j["declared"], j["severity"]) for j in d["joins"]] == [("matches", "--grain", "info")]
+    assert [x["intent"] for x in d["diagnostics"] if x["code"] == "GL02"] == ["matches"]
+
+
+def test_fail_on_fanout_does_not_count_a_fanout_reported_as_information(files, capsys):
+    # absorbed by the GROUP BY: information in the output, and not a failure (as in `grainlint dbt`)
+    (files / "abs.sql").write_text(
+        "select o.order_id, sum(i.qty) q from orders o join order_items i on i.order_id = o.order_id group by 1"
+    )
+    code, out = run(capsys, "sql", files / "abs.sql", "--catalog", files / "catalog.json", "--fail-on", "fanout")
+    assert "absorbed by this SELECT's GROUP BY" in out
+    assert code == 0

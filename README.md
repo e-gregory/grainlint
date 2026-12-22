@@ -14,7 +14,8 @@ It tells you:
   have **unknown granularity** because a table has no known key;
 * where a `SUM` or `AVG` **double counts** rows a fan-out join repeated;
 * which dbt `unique` tests the SQL already proves, so they can be skipped;
-* where a declared key (`unique_key`, a wider-than-needed test) does not match the query.
+* where a declared key (`unique_key`, a wider-than-needed test) does not match the query;
+* which fan-outs are **intended**: they produce the grain the model declares.
 
 ```sql
 with orders as (
@@ -69,8 +70,9 @@ Useful options for `sql`:
 | `--manifest target/manifest.json` | take table grains from a dbt project |
 | `--format text\|json\|annotate` | `annotate` prints the SQL back with the grain as comments |
 | `--strict` | use no assumptions (see below) |
+| `--grain "order_id, sku"` | the grain the result is meant to have; fan-out joins are judged against it (see [Declared grain](#declared-grain-intended-fan-outs)) |
 | `--conventions dune` | assume the keys a naming convention gives undeclared tables (see below) |
-| `--fail-on fanout` | exit 1 on a kind of finding: `fanout`, `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
+| `--fail-on fanout` | exit 1 on a kind of finding: `fanout` (fan-outs reported as warnings, not intended or absorbed ones), `unknown-join`, `double-count`, `unknown-grain`, `redundant-test`, `declared`, `error` |
 | `-v` | also report grain-preserving joins |
 
 Tables can also be declared in the script itself: a `CREATE TABLE` with `PRIMARY KEY` or
@@ -108,6 +110,47 @@ reading them, is *absorbed*: shown as information, not as a warning. `GL05` cove
 
 A fan-out is judged against the keys grainlint knows. If a table has a second key that no
 test or constraint declares, a join on it is reported as a fan-out until it is declared.
+
+### Declared grain: intended fan-outs
+
+A fan-out join is not a mistake when repeating rows is the point: an order-lines model joins
+orders to their lines. What tells the two apart is the grain the result is meant to have. When
+that grain is declared, every fan-out join is compared with it:
+
+| | when | reported as |
+|---|---|---|
+| **matches** | the declared key is proven for the result, the rows this join produces are one per declared key, and they reach the result without being grouped or deduplicated on the way | `GL02`, information: `…; intended: the result is one row per (order_id, line_no), the declared grain (unique_key in config)` |
+| **breaks** | the declared key identifies one row of the side the join repeats (and nothing in it comes from the other side), so the join is why the result is not one row per declared key | `GL02`, warning: `…; this breaks the declared grain (meta.grain): (order_id) identifies one row of o, and this join can repeat that row` |
+| neither | anything else | as before |
+
+A grain is declared, for a dbt model, by `unique_key`, by `meta: {grain: [...]}` (also
+`primary_key`, `unique_key`), by a `primary_key` or `unique` contract constraint, or by a
+uniqueness test on the model (`unique`, `dbt_utils.unique_combination_of_columns`,
+`dbt_constraints.primary_key` / `unique_key`, …; a warn-only test counts, a test with a `where`
+does not). For plain SQL it is `--grain "order_id, line_no"` (repeatable), `"grain"` in a
+service request, and the *Declared grain* field of the playground.
+
+This is a declaration of what the result is meant to be, checked against what the SQL does. It
+is not a suppression, and there is no comment that silences a finding: a declaration the join
+contradicts makes the finding more specific, not quieter. What it does not do:
+
+* A declared key that is merely *not disproven* intends nothing. If the grain of the result is
+  unknown (a table without a key upstream), its fan-outs stay warnings. Declaring keys upstream
+  is what makes the declaration checkable.
+* The grain a later `GROUP BY`, `DISTINCT` or `ROW_NUMBER() = 1` produces does not make the
+  fan-out before it intended. Those rows were merged or dropped, which is where double counting
+  and arbitrary picks come from. (A `GROUP BY` that merges nothing, because the joined rows are
+  already one per declared key, is seen as such.)
+* `GL05` stays a warning whatever is declared: a grain says how many rows there should be, not
+  that a value may be counted twice. So does a fan-out the `GROUP BY` absorbs stay information.
+* A test never proves itself: the declared key has to follow from the SQL and the facts upstream.
+* Matching one declaration does not excuse breaking another. A model with `meta.grain:
+  customer_id` and a `unique` test on `payment_id` has declared two grains that disagree; the
+  join that repeats customers is reported as breaking the first.
+
+There is deliberately no `-- grain: (a, b)` header comment: `--format annotate` writes exactly
+such comments from what it *inferred*, and reading them back as declarations would turn an
+inference into an intent.
 
 **Assumptions.** Four practical assumptions are on by default and named in the basis of every
 key that needs one: a hash of a key does not collide (`assume:hash`), a cast keeps values
@@ -206,6 +249,10 @@ A proven test can also be flagged *wider than needed* when a subset of its colum
 unique. `unique_key`, `meta.grain` and model constraints are checked against the inferred
 grain and reported when they are coarser or wider than what the query produces.
 
+Fan-out joins are judged against these declared keys and against the model's uniqueness tests
+(see [Declared grain](#declared-grain-intended-fan-outs)); the summary counts the fan-outs that
+produce a declared grain and those that break one.
+
 A declared key that nothing proves is `unknown` and not reported: most incremental models read
 tables without a declared key. It is reported as `unproven` when the query shows how a
 duplicate arises:
@@ -253,7 +300,8 @@ the file `grainlint_catalog` expects, which is faster to load than a large manif
 under Pyodide, and a lineage view of a dbt DAG.
 
 * **Query** tab: type SQL and the grain appears above each SELECT as you type; fan-out and
-  unknown joins are underlined, with the explanation on hover. A dbt project can be chosen
+  unknown joins are underlined, with the explanation on hover. A *Declared grain* field says
+  what the result is meant to be: a fan-out that produces it is shown as intended. A dbt project can be chosen
   as the catalog, so real table names resolve to real grains.
 * **Lineage** tab: every model of a project with its grain, edges labelled by join
   cardinality, fan-out joins highlighted, and each model's SQL, tests and findings on click.
@@ -298,7 +346,7 @@ The tests are layered, each layer checking the one below it from further away:
 | layer | directory | what it checks |
 |---|---|---|
 | unit | `tests/unit` | the key/dependency algebra, the parser wrapper, diagnostics, lineage export. Includes model-based property tests: random rows, the facts true of them, and every derived fact checked against the rows |
-| rules | `tests/rules` | each typing rule with examples that should and should not prove a key |
+| rules | `tests/rules` | each typing rule with examples that should and should not prove a key; fan-outs judged against a declared grain (`test_intent.py`) |
 | soundness | `tests/soundness` | a DuckDB oracle. Every rule example is executed on random data and each claimed key is checked; join labels are checked by counting matches; a differential fuzzer generates random queries (`GRAINLINT_FUZZ_SEEDS`, `GRAINLINT_FUZZ_START`) |
 | dbt | `tests/dbt` | manifest loading, Jinja rendering, test verdicts; an end-to-end run that builds the fixture project with dbt-duckdb and checks every inferred key against the built tables |
 | interfaces | `tests/cli`, `tests/sqlfluff` | the CLI and the plugin through SQLFluff's own linter |

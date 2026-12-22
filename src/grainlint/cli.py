@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from . import __version__
 from .analyzer import Analyzer, Options
 from .diagnostics import annotate, diagnostics
+from .intent import judge_fanouts, parse_grain
 from .relation import Catalog
 
 if TYPE_CHECKING:
@@ -110,17 +111,19 @@ def cmd_sql(args: argparse.Namespace) -> int:
     dialect = args.dialect or dialect
     an = Analyzer(catalog, dialect, _options(args))
     files = args.files or ["-"]
+    declared = [d for d in (parse_grain(g, "--grain") for g in args.grain or []) if d is not None]
     results: list[dict[str, Any]] = []
     failed = False
     for path in files:
         sql = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         name = "<stdin>" if path == "-" else path
         a = an.analyze(sql, name=os.path.splitext(os.path.basename(name))[0] or "query")
+        judge_fanouts(a, declared)
         diags = diagnostics(a, verbose=args.verbose)
         fail = set(args.fail_on or ())
         failed |= bool(
             ("error" in fail and a.error)
-            or ("fanout" in fail and any(d.code == "GL02" for d in diags))
+            or ("fanout" in fail and any(d.code == "GL02" and d.severity == "warning" for d in diags))
             or ("unknown-join" in fail and any(d.code == "GL03" for d in diags))
             or ("double-count" in fail and any(d.code == "GL05" for d in diags))
             or ("unknown-grain" in fail and not a.rel.keys)
@@ -256,6 +259,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--catalog", help="JSON/YAML file of known relations and their keys")
     s.add_argument("--format", choices=("text", "json", "annotate"), default="text")
     s.add_argument("-v", "--verbose", action="store_true", help="also report grain-preserving joins")
+    s.add_argument("--grain", action="append", metavar="COLS",
+                   help="the grain the result is meant to have, as its columns ('order_id, sku'): a fan-out join that "
+                        "produces rows at that grain is intended and reported as information, one that breaks it "
+                        "says so; repeatable when the result has several keys")  # fmt: skip
     dbt_args(s)
     common(s)
     s.set_defaults(func=cmd_sql)

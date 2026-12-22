@@ -7,7 +7,8 @@ playground all report the same things:
 code    meaning                                                      severity
 ======  ===========================================================  ========
 GL01    grain of a SELECT / CTE (annotation)                          info
-GL02    fan-out join (one-to-many, many-to-many, cross)               warning
+GL02    fan-out join (one-to-many, many-to-many, cross)               warning; info when it is absorbed
+                                                                      or matches a declared grain
 GL03    unknown-granularity join                                      warning
 GL04    one-to-one join                                               info
 GL05    aggregate double counts rows repeated by a fan-out join       warning
@@ -30,7 +31,7 @@ from .relation import RelType, display_order, format_key
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from .analyzer import Analysis, JoinInfo, SelectInfo, Severity
+    from .analyzer import Analysis, Intent, JoinInfo, SelectInfo, Severity
 
 RULES = {
     "GL00": "Join that preserves the grain (many-to-one, semi/anti)",
@@ -62,6 +63,8 @@ class Diagnostic:
     #: the SelectInfo / JoinInfo / Issue this was derived from
     kind: str = ""
     scope: str = ""
+    #: a fan-out join judged against a declared grain: ``matches`` (intended) or ``breaks``
+    intent: Intent | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -165,7 +168,7 @@ def nullable_key(
 def join_diagnostic(j: JoinInfo) -> Diagnostic:
     code = _JOIN_CODE.get(j.cardinality, "GL03")
     sev: Severity = "warning" if code in ("GL02", "GL03") and j.severity == "warning" else "info"
-    return Diagnostic(code, sev, j.message, j.line, j.col, j.start, j.end, "join", j.scope)
+    return Diagnostic(code, sev, j.message, j.line, j.col, j.start, j.end, "join", j.scope, j.intent)
 
 
 def annotate(sql: str, a: Analysis, *, verbose: bool = False) -> str:

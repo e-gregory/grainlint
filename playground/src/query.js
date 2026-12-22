@@ -19,6 +19,19 @@ const JOIN = {
   explode: ["one row per element", "muted"],
 };
 const SAFE = new Set(["many_to_one", "semi", "anti", "explode"]);
+const FANOUT = new Set(["one_to_many", "many_to_many", "cross"]);
+
+/** [inline label, tone] of a join. A fan-out reported as information is not drawn as a problem:
+ * it matches the declared grain, is absorbed by the GROUP BY, or only attaches a single row. */
+function joinLabel(j) {
+  const [label, tone] = JOIN[j.cardinality] || [j.cardinality, "muted"];
+  if (!FANOUT.has(j.cardinality)) return [label, tone];
+  if (j.intent === "matches") return ["intended fan-out (declared grain)", "ok"];
+  if (j.intent === "breaks") return ["fan-out: breaks the declared grain", "bad"];
+  if (j.absorbed) return ["fan-out, absorbed by GROUP BY", "muted"];
+  if (j.severity !== "warning") return ["single row attached", "muted"];
+  return [label, tone];
+}
 
 function loadMonaco() {
   return new Promise((resolve, reject) => {
@@ -140,6 +153,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
     state.loading = false;
     $("example").value = e.id;
     $("example-about").textContent = e.about;
+    $("declared-grain").value = e.grain || "";
     schedule(0);
   }
 
@@ -197,6 +211,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
       catalog: state.context ? state.context.catalog : null,
       dialect: $("dialect").value || null,
       strict: $("strict").checked,
+      grain: $("declared-grain").value.trim() || null,
       verbose: true,
       name: state.context ? state.context.name : "query",
     };
@@ -256,7 +271,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
       }
       const j = d.kind === "join" ? joinsByStart.get(`${d.line}:${d.col}`) : null;
       if (j) {
-        const [label, tone] = JOIN[j.cardinality] || [j.cardinality, "muted"];
+        const [label, tone] = joinLabel(j);
         if (!SAFE.has(j.cardinality) || showSafe) add(range.startLineNumber, label, tone);
         if (d.code === "GL00") decos.push({ range, options: { hoverMessage: { value: d.message } } });
       } else if (d.code === "GL05") {
@@ -348,7 +363,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
     $("block-findings").hidden = !findings.length;
     $("findings-count").textContent = findings.length ? `(${findings.length})` : "";
     $("findings").replaceChildren(...findings.map((d) => {
-      const tone = d.code === "GL02" || d.code === "GL05" ? "bad" : d.code === "GL03" ? "warn" : "static";
+      const tone = d.code === "GL05" || (d.code === "GL02" && d.severity === "warning") ? "bad" : d.code === "GL03" ? "warn" : "static";
       const chipTone = tone === "static" ? "info" : tone;
       return item(tone, d.line, d.col, [el("span", { class: `chip ${chipTone}`, text: d.code })], d.message);
     }));
@@ -357,7 +372,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
     $("block-joins").hidden = !joins.length;
     $("joins-count").textContent = joins.length ? `(${joins.length})` : "";
     $("joins").replaceChildren(...joins.map((j) => {
-      const [label, tone] = JOIN[j.cardinality] || [j.cardinality, "muted"];
+      const [label, tone] = joinLabel(j);
       const t = tone === "muted" ? "info" : tone;
       const on = j.on.length ? j.on.map((p) => p.join(" = ")).join(" and ") : "no equality condition";
       return item(tone === "muted" ? "" : tone, j.line, j.col, [el("code", { text: j.right_name || j.right }), el("span", { class: `chip ${t}`, text: label })], on);
@@ -399,6 +414,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
       example: state.example,
       dialect: $("dialect").value,
       strict: $("strict").checked,
+      grain: $("declared-grain").value,
       context: null,
     };
   }
@@ -432,6 +448,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
     state.loading = false;
     $("dialect").value = s.dialect || "";
     $("strict").checked = !!s.strict;
+    $("declared-grain").value = s.grain || "";
     $("example").value = "";
     $("example-about").textContent = "Your own query. Pick an example to start over.";
     schedule(0);
@@ -453,6 +470,7 @@ export async function initQuery({ engine, loadJSON, isDark, onThemeChange, cssVa
   schemaEditor.onDidChangeModelContent(() => !state.loading && schedule());
   $("example").addEventListener("change", (ev) => ev.target.value && setExample(ev.target.value));
   for (const id of ["dialect", "strict", "show-safe"]) $(id).addEventListener("change", () => schedule(0));
+  $("declared-grain").addEventListener("input", () => schedule());
   matchMedia("(max-width: 900px)").addEventListener("change", () => {
     for (const e of [sqlEditor, schemaEditor]) e.updateOptions({ wordWrap: narrow() ? "on" : "off" });
   });
