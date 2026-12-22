@@ -105,6 +105,8 @@ class JoinInfo:
     #: catalog labels of the relations feeding each side (for lineage views)
     left_tables: list[str] = field(default_factory=list)
     right_tables: list[str] = field(default_factory=list)
+    #: a fan-out whose repeated rows the same SELECT groups away without summing or counting them
+    absorbed: bool = False
     #: right-side terms that can only be NULL on an unmatched row (anti-join detection)
     _probe: frozenset = field(default=frozenset(), repr=False, compare=False)
 
@@ -685,7 +687,7 @@ class Analyzer:
                     scope.aliases.setdefault(norm(e.alias), e.this)
             if sel.args.get("connect") or sel.args.get("match"):
                 scope.props = Props()
-            self._group(scope, sel)
+            self._group(scope, sel, sinfo)
             having = sel.args.get("having")
             if having is not None:
                 scope.prefer_alias = True
@@ -1240,7 +1242,11 @@ class Analyzer:
             deps = frozenset().union(*[k.deps for k in kids]) if kids else frozenset()
             return _EInfo(None, deps, det=False, window=True)
         term = self._canon(scope, e)
-        null_free = isinstance(e, (exp.Count, exp.CountIf)) or _func_name(e) in ("COUNT", "COUNT_IF", "COUNTIF")
+        null_free = isinstance(e, exp.Count) or _func_name(e) == "COUNT"
+        if isinstance(e, exp.CountIf) or _func_name(e) in ("COUNT_IF", "COUNTIF"):
+            # 0 when no row qualifies in BigQuery, Snowflake, Trino, Spark; DuckDB returns NULL for a
+            # group in which the condition is NULL on every row
+            null_free = self.dialect != "duckdb"
         return _EInfo(term, frozenset([term]), null_free=null_free, agg=True)
 
     def _window(self, scope: _Scope, w: exp.Window) -> _EInfo:
@@ -2005,7 +2011,7 @@ class Analyzer:
         return ji
 
     # ----------------------------------------------------------------- grouping
-    def _group(self, scope: _Scope, sel: exp.Select) -> None:
+    def _group(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo | None = None) -> None:
         group = sel.args.get("group")
         has_agg = any(_has_aggregate(e) for e in sel.expressions)
         for clause in ("having", "qualify"):
@@ -2043,7 +2049,7 @@ class Analyzer:
                     terms.append(info.term)
             scope.prefer_alias = False
         gset = frozenset(terms)
-        self._double_counting(scope, sel, gset)
+        self._double_counting(scope, sel, gset, sinfo)
         if not keyed:
             # ROLLUP / CUBE / GROUPING SETS add subtotal rows in which grouping columns are NULL:
             # no key, dependency, constant or NOT NULL fact of the input survives, and an
@@ -2064,12 +2070,19 @@ class Analyzer:
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
 
-    def _double_counting(self, scope: _Scope, sel: exp.Select, group: frozenset) -> None:
-        """SUM/AVG over columns of a relation whose rows a fan-out join repeats *within a group*.
+    def _double_counting(self, scope: _Scope, sel: exp.Select, group: frozenset, sinfo: SelectInfo | None = None) -> None:
+        """SUM/AVG/COUNT over columns of a relation whose rows a fan-out join repeats *within a group*.
 
         Rows of ``a`` (key K) appear at most once per group iff K ∪ G is a key of the joined
         relation, G being the grouping terms.  So ``orders JOIN items GROUP BY customer`` double
-        counts ``SUM(orders.amount)``, while a date-spine join grouped by the spine's date does not.
+        counts ``SUM(orders.amount)`` and ``COUNT(orders.order_id)``, while a date-spine join
+        grouped by the spine's date does not.  ``COUNT(*)`` counts the joined rows, which is what
+        it says; ``MIN``, ``MAX`` and anything ``DISTINCT`` do not care about repetition.
+
+        A fan-out join is *absorbed* by the GROUP BY when no such aggregate reads a side whose
+        rows it repeats (whether or not a row can appear twice in one group: summed into two
+        groups it is counted twice all the same).  ``orders JOIN items GROUP BY order_id`` with
+        ``SUM(items.qty)`` is the point of the join.  It is reported as information, not as a warning.
         """
         if not scope.multiplied:
             return
@@ -2078,21 +2091,28 @@ class Analyzer:
         if having is not None:
             roots.append(having.this)
         stop = (exp.Select, exp.SetOperation, exp.Window, exp.Subquery)
+        read: set[int] = set()  # joins whose repeated side some additive aggregate reads
         for root in roots:
             for n in root.walk(prune=lambda n: isinstance(n, stop)):
-                if not isinstance(n, (exp.Sum, exp.Avg)) or isinstance(n.this, exp.Distinct) or n.find(exp.Distinct):
+                if not _additive(n):
                     continue
-                aliases = scope.aliases_of(self._einfo(scope, n.this).deps)
-                if len(aliases) != 1:
-                    continue
-                (alias,) = aliases
-                ji = scope.multiplied.get(alias)
-                src = scope.sources.get(alias)
-                if ji is None or src is None:
-                    continue
-                keys = _prefixed(src).keys
-                if not keys or any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
-                    continue  # grain unknown, or each row provably appears once per group
+                arg = n.this if n.this is not None else n
+                aliases = scope.aliases_of(self._einfo(scope, arg).deps)
+                unsafe = []
+                for alias in sorted(aliases):
+                    ji = scope.multiplied.get(alias)
+                    src = scope.sources.get(alias)
+                    if ji is None or src is None:
+                        continue
+                    read.add(id(ji))
+                    keys = _prefixed(src).keys
+                    if keys and any(not k.cols or scope.props.key_status(k.cols | group) for k in keys):
+                        continue  # each row provably appears once per group
+                    if keys:
+                        unsafe.append((alias, ji))
+                if len(aliases) != 1 or not unsafe:
+                    continue  # grain unknown, or an expression over several relations: not claimed
+                alias, ji = unsafe[0]
                 self._locate(ji)
                 other = ji.right if alias != ji.right else ji.left
                 where = f" (line {ji.line})" if ji.line else ""
@@ -2104,6 +2124,14 @@ class Analyzer:
                     n,
                     "warning",
                 )
+        if sinfo is None or (sel.args.get("group") is None and not group):
+            return
+        for ji in sinfo.joins:
+            if not ji.fans_out or id(ji) in read:
+                continue
+            ji.severity = "info"
+            ji.absorbed = True
+            ji.message += "; absorbed by this SELECT's GROUP BY: no SUM, AVG or COUNT reads a side whose rows it repeats"
 
     # --------------------------------------------------------------- projection
     def _project(self, scope: _Scope, sel: exp.Select, distinct: bool) -> RelType:
@@ -2329,6 +2357,17 @@ def _has_aggregate(e: exp.Expression) -> bool:
             return True
         stack.extend(n.iter_expressions())
     return False
+
+
+def _additive(n: exp.Expression) -> bool:
+    """An aggregate whose result changes when an input row is repeated: SUM, AVG, COUNT(x), COUNTIF."""
+    if isinstance(n, (exp.Sum, exp.Avg)):
+        return not isinstance(n.this, exp.Distinct) and n.find(exp.Distinct) is None
+    if isinstance(n, exp.Count):
+        arg = n.this
+        return arg is not None and not isinstance(arg, (exp.Star, exp.Distinct)) and _literal(arg) is None \
+            and n.find(exp.Distinct) is None  # fmt: skip
+    return isinstance(n, exp.CountIf)
 
 
 def _is_row_number(node: exp.Expression | None) -> bool:

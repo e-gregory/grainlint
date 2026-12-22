@@ -223,10 +223,19 @@ as a fan-out until that key is declared.
     T-NESTED    a JOIN (b JOIN c ON …) ON …: reported as an unknown-granularity join
 
 **Double counting (GL05).** Let `a` be a joined relation with key `K`, and `G` the grouping
-columns. `SUM(a.x)` or `AVG(a.x)` counts a row of `a` at most once per group iff `K ∪ G` is a
-key of the joined, filtered relation. If it is not, and a join repeated the rows of `a`, the
-aggregate is flagged. `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by repetition and
-are never flagged. A date-spine join grouped by the spine's date is not flagged, because the
+columns. `SUM(a.x)`, `AVG(a.x)`, `COUNT(a.x)` or `COUNTIF(<condition on a>)` counts a row of
+`a` at most once per group iff `K ∪ G` is a key of the joined, filtered relation. If it is
+not, and a join repeated the rows of `a`, the aggregate is flagged. `COUNT(*)` counts the
+joined rows, which is what it says; `COUNT(DISTINCT …)`, `MIN` and `MAX` are not affected by
+repetition. None of these is flagged.
+
+**Absorbed fan-outs.** A fan-out join in a SELECT with GROUP BY, where no `SUM`, `AVG`,
+`COUNT(x)` or `COUNTIF` reads a side whose rows the join repeats, is the usual way to roll a
+many side up (`orders JOIN items GROUP BY order_id` with `SUM(items.qty)`). It is still
+labelled a fan-out, but reported as information (`absorbed`), and does not count as a
+fan-out for `--fail-on fanout` or for a declared key's "the query contains a fan-out join".
+An aggregate that reads the repeated side keeps the warning even when each row provably
+appears once per group: summed into two groups, it is counted twice all the same. A date-spine join grouped by the spine's date is not flagged, because the
 spine column is in `G`.
 
 ## 7. Set operations

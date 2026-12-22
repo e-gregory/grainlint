@@ -102,6 +102,10 @@ The bracket after a key is its *basis*: the facts the proof used, such as `[ROW_
 | GL07 | something the analysis could not see |
 | GL08 | a declared merge key (`unique_key`) may be NULL, so a MERGE re-inserts those rows |
 
+A fan-out whose repeated rows the same SELECT groups away, with no `SUM`, `AVG` or `COUNT(x)`
+reading them, is *absorbed*: shown as information, not as a warning. `GL05` covers `SUM`,
+`AVG`, `COUNT(x)` and `COUNTIF`; `COUNT(*)` and anything `DISTINCT` are left alone.
+
 A fan-out is judged against the keys grainlint knows. If a table has a second key that no
 test or constraint declares, a join on it is reported as a fan-out until it is declared.
 

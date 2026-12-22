@@ -128,5 +128,5 @@ def test_double_counting_findings_point_at_an_aggregate():
             if d["code"] == "GL05":
                 hits += 1
                 text = " ".join(lines[d["line"] - 1 : d["line"] + 2]).lower()
-                assert "sum(" in text or "avg(" in text, (case["name"], d["line"], text[:80])
+                assert "sum(" in text or "avg(" in text or "count(" in text, (case["name"], d["line"], text[:80])
     assert hits >= 10
