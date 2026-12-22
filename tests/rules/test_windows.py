@@ -33,7 +33,7 @@ CASES = [
         f"with r as (select user_id as uid, ts, {RN} as rank_no from events) select uid, ts from r where rank_no = 1",
         "(uid)",
     ),
-    # QUALIFY (Snowflake, BigQuery, DuckDB, Databricks)
+    # QUALIFY: Snowflake, BigQuery, DuckDB and Databricks
     (f"select * from events qualify {RN} = 1", "(user_id)"),
     (f"select user_id, ts, {RN} as rn from events qualify rn = 1", "(user_id)"),
     (
@@ -42,8 +42,10 @@ CASES = [
     ),
     # partition by an expression: the projected expression is the key
     (
-        "select user_id, date_trunc('day', ts) as day, type from events "
-        "qualify row_number() over (partition by user_id, date_trunc('day', ts) order by ts) = 1",
+        (
+            "select user_id, date_trunc('day', ts) as day, type from events "
+            "qualify row_number() over (partition by user_id, date_trunc('day', ts) order by ts) = 1"
+        ),
         "(day, user_id)",
     ),
     ("select type from events qualify row_number() over (partition by user_id order by ts) = 1", "unknown"),
@@ -65,18 +67,24 @@ CASES = [
     (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where is_latest = true", "(user_id)"),
     (f"select user_id, ts from (select *, {RN} = 1 as is_latest from events) t where t.is_latest is true", "(user_id)"),
     (
-        f"with f as (select user_id as uid, type, {RN} <= 1 as is_latest from events), g as (select * from f) "
-        "select uid, type from g where is_latest",
+        (
+            f"with f as (select user_id as uid, type, {RN} <= 1 as is_latest from events), g as (select * from f) "
+            "select uid, type from g where is_latest"
+        ),
         "(uid)",
     ),
     (
-        f"with r as (select *, {RN} as rn from events), f as (select *, rn = 1 as is_latest from r) "
-        "select user_id, type from f where is_latest",
+        (
+            f"with r as (select *, {RN} as rn from events), f as (select *, rn = 1 as is_latest from r) "
+            "select user_id, type from f where is_latest"
+        ),
         "(user_id)",
     ),
     (
-        f"select user_id, ts from (select *, case when {RN} = 1 then true else false end as is_latest from events) t "
-        "where is_latest",
+        (
+            f"select user_id, ts from (select *, case when {RN} = 1 then true else false end as is_latest from events) t "
+            "where is_latest"
+        ),
         "(user_id)",
     ),
     # the other rows, any other test of the flag, a flag over a rank with ties, a hidden partition column: no key
@@ -106,8 +114,10 @@ CASES = [
         "(k1, k2)",
     ),
     (
-        "with d as (select m.*, row_number() over (partition by m.k1 order by m.ts) = 1 as is_first from mystery m) "
-        "select k1, v from d where is_first",
+        (
+            "with d as (select m.*, row_number() over (partition by m.k1 order by m.ts) = 1 as is_first from mystery m) "
+            "select k1, v from d where is_first"
+        ),
         "(k1)",
     ),
     (
@@ -129,7 +139,8 @@ def test_window(g, sql, grain):
 def test_row_number_key_is_strict_with_basis(g):
     rel = g(f"select user_id, type from events qualify {RN} = 1", "snowflake").rel
     (k,) = rel.keys
-    assert k.strict and "ROW_NUMBER" in k.basis
+    assert k.strict
+    assert "ROW_NUMBER" in k.basis
 
 
 def test_rn_filter_in_outer_query_of_join(g):
@@ -157,72 +168,92 @@ def test_dedup_then_join_is_many_to_one(g):
 # top-level conjunct, and not when a RIGHT/FULL join could NULL-extend r afterwards)
 OUTER_RN = [
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.rn = 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.rn = 1"
+        ),
         "(order_id)",
         ["many_to_one"],
     ),
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.rn <= 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.rn <= 1"
+        ),
         "(order_id)",
         ["many_to_one"],
     ),
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
-        "where o.amount > 0 and l.rn = 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
+            "where o.amount > 0 and l.rn = 1"
+        ),
         "(order_id)",
         ["many_to_one"],
     ),
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where rn = 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where rn = 1"
+        ),
         "(order_id)",
         ["many_to_one"],
     ),
     # LEFT JOIN: the filter rejects the unmatched rows, so the join is an inner join
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o left join latest l on l.user_id = o.customer_id where l.rn = 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o left join latest l on l.user_id = o.customer_id where l.rn = 1"
+        ),
         "(order_id)",
         ["many_to_one"],
     ),
     # both sides deduplicated: one-to-one
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select c.customer_id, l.type from customers c left join latest l on l.user_id = c.customer_id "
-        "where l.rn = 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select c.customer_id, l.type from customers c left join latest l on l.user_id = c.customer_id "
+            "where l.rn = 1"
+        ),
         "(customer_id)",
         ["one_to_one"],
     ),
     # not a top-level conjunct: nothing is narrowed
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
-        "where l.rn = 1 or o.amount > 0",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
+            "where l.rn = 1 or o.amount > 0"
+        ),
         "unknown",
         ["many_to_many"],
     ),
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o left join latest l on l.user_id = o.customer_id "
-        "where (l.rn = 1 or l.rn is null)",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o left join latest l on l.user_id = o.customer_id "
+            "where (l.rn = 1 or l.rn is null)"
+        ),
         "unknown",
         ["many_to_many"],
     ),
     # a filter on another column of r is still applied where it is written
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.type = 'x'",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id where l.type = 'x'"
+        ),
         "unknown",
         ["many_to_many"],
     ),
     # a later FULL join can NULL-extend r: the filter does not commute with it
     (
-        "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
-        "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
-        "full join payments p on p.order_id = o.order_id where l.rn = 1",
+        (
+            "with latest as (select user_id, type, row_number() over (partition by user_id order by ts desc) as rn "
+            "from events) select o.order_id, l.type from orders o join latest l on l.user_id = o.customer_id "
+            "full join payments p on p.order_id = o.order_id where l.rn = 1"
+        ),
         "unknown",
         ["many_to_many", "many_to_many"],
     ),
@@ -238,8 +269,11 @@ def test_outer_where_rn_message_and_proof(g):
     sql = OUTER_RN[4][0]
     a = g(sql, "snowflake")
     (j,) = a.joins
-    assert j.kind == "left" and j.right_unique is True and not j.fans_out
-    assert "WHERE l.rn = 1" in j.message and "inner join" in j.message
+    assert j.kind == "left"
+    assert j.right_unique is True
+    assert not j.fans_out
+    assert "WHERE l.rn = 1" in j.message
+    assert "inner join" in j.message
     (k,) = a.rel.keys
     assert "ROW_NUMBER" in k.basis
 

@@ -86,7 +86,8 @@ def test_wildcard_covers_plain_columns_of_that_alias_only():
     assert _wild("(o.amount + 1)") is None
     p = Props(fds=(fd("o.id", "o.*"), fd("o.status", "label")))
     cl = p.closure(["o.id"])
-    assert cl.has("o.anything") and cl.has("o.status")
+    assert cl.has("o.anything")
+    assert cl.has("o.status")
     assert not cl.has("p.anything")
     # a dependency whose determinant is covered by the wildcard fires too
     assert cl.has("label")
@@ -108,7 +109,8 @@ def test_key_status_distinguishes_strict_and_lax():
     assert p.key_status(["id", "other"])[0] == "strict"
     assert p.key_status(["email"])[0] == "lax"
     assert p.key_status(["other"]) is None
-    assert p.is_key(["email"]) and not p.is_strict_key(["email"])
+    assert p.is_key(["email"])
+    assert not p.is_strict_key(["email"])
 
 
 def test_a_superset_of_a_key_reached_through_a_dependency_is_a_key():

@@ -157,7 +157,8 @@ def test_incremental_model_key_survives_two_runs(pa, con):
     r = pa.by_name("daily_activity")
     assert r.node.materialized == "incremental"
     (t,) = r.tests
-    assert t.verdict == "proven" and "incremental merge on unique_key" in t.basis
+    assert t.verdict == "proven"
+    assert "incremental merge on unique_key" in t.basis
     n, d = con.execute(
         f"select count(*), count(distinct (user_id, activity_date)) from {r.node.relation_name}"
     ).fetchone()

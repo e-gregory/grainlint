@@ -15,12 +15,15 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import replace
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .analyzer import Analyzer, Options
 from .diagnostics import RULES, diagnostics, grain_text, key_explanations
 from .relation import Catalog
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 #: the schema pane is re-parsed only when its text changes
 _schema_cache: dict[tuple, tuple[Catalog, list[dict[str, Any]], str | None]] = {}
@@ -65,7 +68,7 @@ def analyze_request(req: Mapping[str, Any]) -> dict[str, Any]:
     }
     try:
         cat, tables, schema_error = schema_catalog(req.get("schema"), req.get("catalog"), dialect)
-    except Exception as e:  # a malformed catalog spec
+    except Exception as e:  # noqa: BLE001 - a malformed catalog spec is reported, not raised
         cat, tables, schema_error = Catalog(), [], f"{type(e).__name__}: {e}"
     out["schema_tables"] = tables
     out["schema_error"] = schema_error
@@ -75,7 +78,7 @@ def analyze_request(req: Mapping[str, Any]) -> dict[str, Any]:
     opts = replace(Options.strict() if req.get("strict") else Options(), timeout=float(req.get("timeout") or 10))
     try:
         a = Analyzer(cat, dialect, opts).analyze(sql, name=req.get("name") or "query")
-    except Exception as e:  # never let an analyzer bug take the editor down
+    except Exception as e:  # noqa: BLE001 - never let an analyzer bug take the editor down
         out.update(error=f"internal error: {type(e).__name__}: {e}", ms=round((time.perf_counter() - t0) * 1000, 1))
         return out
     diags = diagnostics(a, verbose=bool(req.get("verbose", True)), subqueries=bool(req.get("subqueries", False)))

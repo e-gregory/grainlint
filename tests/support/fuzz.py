@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-import random
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-import duckdb
+if TYPE_CHECKING:
+    import random
+
+    import duckdb
 
 
 @dataclass
@@ -131,7 +134,7 @@ class QueryGen:
         names = [self.fresh("u") for _ in range(width)]
         disc = op == "union all" and rng.random() < 0.7
         for b in range(2 if op in ("except", "intersect") else n):
-            sql, cols = self.select(depth - 1, width=width, names=names)
+            sql, _cols = self.select(depth - 1, width=width, names=names)
             if disc:
                 lit = b if rng.random() < 0.9 else 0
                 sql = f"select {lit} as src, * from ({sql})"
@@ -272,9 +275,9 @@ class QueryGen:
             return self._tail(sql), list(cols)
         if mode == "global":
             n = width or rng.randint(1, 2)
-            aggs = [rng.choice([f"count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})"]) for _ in range(n)]
+            aggs = [rng.choice(["count(*)", f"sum({rng.choice(refs)})", f"max({rng.choice(refs)})"]) for _ in range(n)]
             o = outs(n)
-            return f"select {', '.join(f'{a} as {x}' for a, x in zip(aggs, o))} {sql_from}{where}", o
+            return f"select {', '.join(f'{a} as {x}' for a, x in zip(aggs, o, strict=True))} {sql_from}{where}", o
         if mode == "group":
             gn = rng.randint(1, 3)
             gexprs = [self.expr(refs) if rng.random() < 0.3 else rng.choice(refs) for _ in range(gn)]
@@ -306,9 +309,7 @@ class QueryGen:
                 gby = "grouping sets (" + ", ".join(f"({g})" for g in gexprs) + rng.choice(["", ", ()"]) + ")"
             else:
                 gby = ", ".join(gexprs)
-            sql = (
-                f"select {', '.join(f'{e} as {x}' for e, x in zip(items, o))} {sql_from}{where} group by {gby}{having}"
-            )
+            sql = f"select {', '.join(f'{e} as {x}' for e, x in zip(items, o, strict=True))} {sql_from}{where} group by {gby}{having}"
             return self._tail(sql), o
         if mode == "window":
             pn = rng.randint(0, 2)
@@ -320,7 +321,7 @@ class QueryGen:
             items = [rng.choice(refs) if rng.random() < 0.75 else self.expr(refs) for _ in range(n)]
             items += [p for p in parts if rng.random() < 0.7]
             o = outs(len(items))
-            proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o))
+            proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o, strict=True))
             cmp = rng.choice(["= 1", "= 1", "= 1", "<= 1", "< 2", "= 2"])
             if rng.random() < 0.5:
                 glue = " and " if where else " where "
@@ -357,7 +358,7 @@ class QueryGen:
                 ["unnest([1, 2, 2])", f"unnest([{rng.choice(refs)}, {rng.choice(refs)}])"]
             )
         o = outs(n)
-        proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o))
+        proj = ", ".join(f"{e} as {x}" for e, x in zip(items, o, strict=True))
         if mode == "plain" and rng.random() < 0.05:
             return f"{sql_from} select {proj}{where}", o  # DuckDB's FROM-first form
         sql = f"select {'distinct ' if mode == 'distinct' else ''}{proj} {sql_from}{where}"

@@ -10,9 +10,9 @@ from typing import Any
 from sqlfluff.core.rules import BaseRule, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import RootOnlyCrawler
 
-from ..analyzer import Analysis, Analyzer, Options
-from ..diagnostics import Diagnostic, diagnostics
-from ..relation import Catalog
+from grainlint.analyzer import Analysis, Analyzer, Options
+from grainlint.diagnostics import Diagnostic, diagnostics
+from grainlint.relation import Catalog
 
 #: SQLFluff dialect name -> sqlglot dialect name
 DIALECTS = {
@@ -34,7 +34,7 @@ def _catalog(catalog: str | None, manifest: str | None, strict: bool, _stamp: tu
     if catalog:
         import json
 
-        from ..cli import load_catalog
+        from grainlint.cli import load_catalog
 
         dialect = None
         if catalog.endswith(".json"):
@@ -42,7 +42,7 @@ def _catalog(catalog: str | None, manifest: str | None, strict: bool, _stamp: tu
                 dialect = (json.load(fh) or {}).get("dialect") if True else None
         return load_catalog(catalog), dialect
     if manifest:
-        from ..dbt import analyze_manifest, load_manifest
+        from grainlint.dbt import analyze_manifest, load_manifest
 
         pa = analyze_manifest(load_manifest(manifest), options=Options.strict() if strict else None)
         return pa.catalog(), pa.manifest.dialect
@@ -91,12 +91,12 @@ class _GrainRule:
         catalog = _none(self.grainlint_catalog)  # type: ignore[attr-defined]
         manifest = _none(self.grainlint_manifest)  # type: ignore[attr-defined]
         strict = str(self.grainlint_strict).lower() == "true"  # type: ignore[attr-defined]
-        dialect = _none(self.grainlint_dialect) or DIALECTS.get(context.dialect.name, None)  # type: ignore[attr-defined]
+        dialect = _none(self.grainlint_dialect) or DIALECTS.get(context.dialect.name)  # type: ignore[attr-defined]
         if dialect is None and (catalog or manifest):
             dialect = _catalog(catalog, manifest, strict, _stamp(catalog, manifest))[1]
         try:
             a = _analyse(sql, dialect, catalog, manifest, strict, _stamp(catalog, manifest))
-        except Exception as e:  # pragma: no cover - never break a lint run
+        except Exception as e:  # noqa: BLE001  # pragma: no cover - never break a lint run
             self.logger.warning("grainlint could not analyse the file: %s", e)
             return None
         if a.error:
@@ -151,7 +151,7 @@ class Rule_GL01(_GrainRule, BaseRule):
     name = "grainlint.grain"
     groups = ("all", "grainlint", "grainlint.info")
     codes = ("GL01",)
-    config_keywords = _GrainRule.config_keywords + ["report_unknown_grain", "report_subqueries"]
+    config_keywords = [*_GrainRule.config_keywords, "report_unknown_grain", "report_subqueries"]
 
     def _wanted(self, d: Diagnostic) -> bool:
         if d.code != "GL01":

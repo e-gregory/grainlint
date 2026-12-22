@@ -8,16 +8,15 @@ stamp ``meta["start"|"end"|"line"|"col"]`` on the nodes we care about.
 from __future__ import annotations
 
 import re
-from functools import lru_cache
+from functools import cache
 
-import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.bigquery import BigQuery
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.tokens import TokenType
 
-__all__ = ["parse", "parse_one", "SqlError", "position", "line_col"]
+__all__ = ["SqlError", "line_col", "parse", "parse_one", "position"]
 
 
 class SqlError(Exception):
@@ -41,7 +40,7 @@ def _stamp(node, tok) -> None:
         meta["end"] = tok.end
 
 
-@lru_cache(maxsize=None)
+@cache
 def _parser_class(base, aggregate_where: bool = False):
     class PositionedParser(base):  # type: ignore[misc, valid-type]
         def _parse_select(self, *args, **kwargs):
@@ -85,7 +84,7 @@ def _aggregate_where(parser, node: exp.Expression) -> exp.Expression:
     """
     index = parser._index
     parser._advance()
-    parse_cond = getattr(parser, "_parse_disjunction", None) or getattr(parser, "_parse_conjunction")
+    parse_cond = getattr(parser, "_parse_disjunction", None) or parser._parse_conjunction
     cond = parse_cond()
     if cond is None or parser._curr is None or parser._curr.token_type not in _AFTER_AGG_WHERE:
         parser._retreat(index)

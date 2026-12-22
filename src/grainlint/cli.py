@@ -15,12 +15,16 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .analyzer import Analyzer, Options
 from .diagnostics import annotate, diagnostics
 from .relation import Catalog
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 FAIL_CHOICES = ("fanout", "unknown-join", "double-count", "unknown-grain", "redundant-test", "declared", "error")
 
@@ -102,7 +106,7 @@ def cmd_sql(args: argparse.Namespace) -> int:
     results: list[dict[str, Any]] = []
     failed = False
     for path in files:
-        sql = sys.stdin.read() if path == "-" else open(path, encoding="utf-8").read()
+        sql = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
         name = "<stdin>" if path == "-" else path
         a = an.analyze(sql, name=os.path.splitext(os.path.basename(name))[0] or "query")
         diags = diagnostics(a, verbose=args.verbose)
@@ -157,7 +161,7 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         or ("unknown-join" in fail and c.get("unknown"))
         or ("double-count" in fail and pa.double_counts())
         or ("declared" in fail and pa.declared_issues())
-        or ("error" in fail and any(r.status not in ("ok",) for r in pa.models()))
+        or ("error" in fail and any(r.status != "ok" for r in pa.models()))
     )
     return 1 if failed else 0
 

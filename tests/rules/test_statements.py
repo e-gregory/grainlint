@@ -65,14 +65,16 @@ def test_parse_error_is_reported_not_raised():
     a = analyze("select order_id,\nfrom orders where (")
     assert a.error
     (i,) = a.issues
-    assert i.code == "parse-error" and i.line is not None
+    assert i.code == "parse-error"
+    assert i.line is not None
     assert a.grain == "unknown"
 
 
 def test_empty_and_comment_only_input():
     for sql in ("", "   ", "-- nothing here\n"):
         a = analyze(sql)
-        assert a.grain == "unknown" and a.selects == []
+        assert a.grain == "unknown"
+        assert a.selects == []
 
 
 def test_catalog_dict_shorthand():

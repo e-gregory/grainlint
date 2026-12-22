@@ -46,7 +46,8 @@ def test_a_models_own_test_is_never_used_to_prove_itself():
     assert verdicts(pa, "by_customer") == [(("customer_id",), "unproven", None)]
     assert r.inferred.describe() == "unknown"
     # ...but downstream models may rely on it (dbt would have failed the build otherwise)
-    assert r.grain == "(customer_id)?" and r.grain_origin == "tested"
+    assert r.grain == "(customer_id)?"
+    assert r.grain_origin == "tested"
 
 
 def test_downstream_relies_on_an_unproven_but_enforced_test():
@@ -147,7 +148,8 @@ def test_sources_with_tests_and_unknown_sources():
             deps=["accounts", "notes"])  # fmt: skip
     pa = analyze_manifest(m.data)
     (j,) = pa.by_name("j").joins
-    assert j.cardinality == "unknown" and "n" in j.message
+    assert j.cardinality == "unknown"
+    assert "n" in j.message
     assert [(r.name, x.right) for r, x in pa.unknown_joins()] == [("j", "n")]
     assert j.right_tables == ["source.p.crm.notes"]
 
@@ -171,7 +173,8 @@ def test_incremental_append_keeps_no_key():
     m.model("inc", AGG, deps=["raw_orders"], materialized="incremental")
     pa = analyze_manifest(m.data)
     r = pa.by_name("inc")
-    assert r.grain == "unknown" and r.per_run_only
+    assert r.grain == "unknown"
+    assert r.per_run_only
     assert r.inferred.describe() == "(customer_id, day)"
     assert "per-run keys do not carry over" in r.notes[0]
 
@@ -193,11 +196,14 @@ def test_unproven_unique_key_is_trusted_by_default_and_labelled():
     pa = analyze_manifest(m.data)
     (d,) = pa.by_name("inc").declared
     # raw_orders is one row per id, and id is not selected: nothing makes customer_id unique
-    assert d.verdict == "unproven" and d.tested and "one row per (raw_orders.id)" in d.detail
+    assert d.verdict == "unproven"
+    assert d.tested
+    assert "one row per (raw_orders.id)" in d.detail
     # the model's own test only restates the config: it is the thing that checks it, so it is not redundant
     assert [t.verdict for t in pa.by_name("inc").tests] == ["declared"]
     (t,) = pa.by_name("down").tests
-    assert t.verdict == "proven" and any(a.startswith("config:inc.unique_key") for a in t.assumptions)
+    assert t.verdict == "proven"
+    assert any(a.startswith("config:inc.unique_key") for a in t.assumptions)
     assert pa.redundant_tests(include_assumed=False) == []
 
     strict = analyze_manifest(m.data, trust_unique_key=False)
@@ -210,7 +216,9 @@ def test_declared_key_coarser_than_the_query_grain():
     m.model("inc", AGG, deps=["raw_orders"], materialized="incremental", config={"unique_key": "customer_id"})
     pa = analyze_manifest(m.data)
     (d,) = pa.by_name("inc").declared
-    assert d.verdict == "coarser" and "(customer_id, day)" in d.detail and not d.tested
+    assert d.verdict == "coarser"
+    assert "(customer_id, day)" in d.detail
+    assert not d.tested
     assert [(r.name, x.verdict) for r, x in pa.declared_issues()] == [("inc", "coarser")]
 
 
@@ -219,7 +227,8 @@ def test_declared_key_wider_than_the_query_grain():
     m.model("t", 'select customer_id, max(day) d, sum(amount) total from "db"."main"."raw_orders" group by 1',
             deps=["raw_orders"], materialized="incremental", config={"unique_key": ["customer_id", "d"]})  # fmt: skip
     (d,) = analyze_manifest(m.data).by_name("t").declared
-    assert d.verdict == "narrower" and "(customer_id)" in d.detail
+    assert d.verdict == "narrower"
+    assert "(customer_id)" in d.detail
 
 
 def test_snapshot_keys():
@@ -243,7 +252,9 @@ def test_contract_constraints_are_checked_not_trusted_by_default():
     pa = analyze_manifest(m.data)
     assert pa.by_name("c").grain == "unknown"
     (d,) = pa.by_name("c").declared
-    assert d.source.startswith("constraint") and d.verdict == "unproven" and "raw_orders.id is not selected" in d.detail
+    assert d.source.startswith("constraint")
+    assert d.verdict == "unproven"
+    assert "raw_orders.id is not selected" in d.detail
     assert analyze_manifest(m.data, trust_constraints=True).by_name("c").grain == "(customer_id)"
 
 
@@ -256,7 +267,8 @@ def test_parse_error_is_contained():
     pa = analyze_manifest(m.data)
     assert pa.by_name("bad").status == "parse-error"
     assert pa.by_name("ok").grain == "(id)"
-    assert pa.by_name("after_bad").status == "ok" and pa.by_name("after_bad").grain == "unknown"
+    assert pa.by_name("after_bad").status == "ok"
+    assert pa.by_name("after_bad").grain == "unknown"
     assert pa.summary()["status"] == {"ok": 2, "parse-error": 1}
 
 
@@ -311,8 +323,10 @@ def test_to_dict_and_summary_shape():
     pa = analyze_manifest(m.data)
     d = json.loads(json.dumps(pa.to_dict(with_sql=True)))
     node = next(n for n in d["nodes"] if n["name"] == "orders")
-    assert node["grain"] == "(order_id)" and node["tests"][0]["verdict"] == "proven"
-    assert node["depends_on"] == ["seed.p.raw_orders"] and node["sql"]
+    assert node["grain"] == "(order_id)"
+    assert node["tests"][0]["verdict"] == "proven"
+    assert node["depends_on"] == ["seed.p.raw_orders"]
+    assert node["sql"]
     assert d["summary"]["unique_tests_proven"] == 1
 
 

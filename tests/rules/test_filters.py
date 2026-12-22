@@ -76,7 +76,8 @@ def test_is_not_null_is_not_is_null(g, dialect):
     assert g.grain("select day from daily_rates where currency is null", dialect) == "(day)"
     assert g.grain("select day from daily_rates where not (currency is not null)", dialect) == "(day)"
     rel = g("select email from customers where email is not null", dialect).rel
-    assert rel.describe() == "(email)" and "email" in rel.props.notnull
+    assert rel.describe() == "(email)"
+    assert "email" in rel.props.notnull
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])

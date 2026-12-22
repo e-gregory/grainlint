@@ -15,14 +15,16 @@ intact (induction over the DAG).
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any
 
-from ..analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
-from ..conventions import Conventions, load_conventions
-from ..diagnostics import nullable_key
-from ..props import ALL, Cond, Key, Props
-from ..relation import Catalog, RelType, format_key, format_keys, norm
+from grainlint.analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
+from grainlint.conventions import Conventions, load_conventions
+from grainlint.diagnostics import nullable_key
+from grainlint.props import ALL, Cond, Key, Props
+from grainlint.relation import Catalog, RelType, format_key, format_keys, norm
+
 from .manifest import Manifest, Node, TestFact, load_manifest
 from .render import Relation, Renderer, RenderError
 
@@ -110,11 +112,10 @@ class ModelResult:
         if self.inferred.keys:
             return "inferred"
         if self.known.keys:
-            if any(
-                any(b.startswith("config:") or b.startswith("constraint:") for b in k.basis) for k in self.known.keys
+            if any(any(b.startswith(("config:", "constraint:")) for b in k.basis) for k in self.known.keys) and not any(
+                any(b.startswith("test:") for b in k.basis) for k in self.known.keys
             ):
-                if not any(any(b.startswith("test:") for b in k.basis) for k in self.known.keys):
-                    return "declared"
+                return "declared"
             return "tested"
         return "unknown"
 
@@ -267,7 +268,7 @@ def analyze_manifest(manifest: Manifest | str | Mapping[str, Any], *, options: O
     ctx = _Context(manifest, options, vars, env_vars, trust_unique_key, trust_constraints, assume_relations_exist)
     if not isinstance(conventions, Conventions):
         named = list(conventions or [])
-        declared = ctx._vars.get("grainlint")
+        declared = ctx.vars.get("grainlint")
         if not named and isinstance(declared, Mapping):
             named = list(declared.get("conventions") or [])
         conventions = load_conventions(named)
@@ -309,7 +310,7 @@ class _Context:
         self.tested = Catalog()
         self.current: Node | None = None
         self._renderer: Renderer | None = None
-        self._vars = {**manifest.vars, **dict(vars or {})}
+        self.vars = {**manifest.vars, **dict(vars or {})}
         self._env_vars = env_vars
         self._columns_by_relation: dict[str, list[str]] | None = None
 
@@ -318,7 +319,7 @@ class _Context:
     def renderer(self) -> Renderer:
         if self._renderer is None:
             self._renderer = Renderer(
-                self.m.macros, adapter_type=self.m.adapter_type, project_name=self.m.project_name, vars=self._vars,
+                self.m.macros, adapter_type=self.m.adapter_type, project_name=self.m.project_name, vars=self.vars,
                 resolve_ref=self._ref, resolve_source=self._source, env_vars=self._env_vars, graph=self.m.raw,
                 columns_for=self._columns_for, relations_exist=self.assume_relations_exist,
             )  # fmt: skip
@@ -500,7 +501,7 @@ class _Context:
         an = Analyzer(self.catalog, self.m.dialect, self.options)
         try:
             a = an.analyze(sql, name=node.name)
-        except Exception as e:  # never let one model stop the project
+        except Exception as e:  # noqa: BLE001 - never let one model stop the project
             res.status, res.error = "error", f"{type(e).__name__}: {e}"[:300]
             return RelType(tuple(node.columns), True, Props())
         res.analysis = a
@@ -521,22 +522,31 @@ class _Context:
         ):
             # the grain must hold for the incremental branch of the query too
             try:
-                sql2, _ = self._sql(node, incremental=True)
-                if self.renderer.db_shape:
-                    raise RenderError(f"needs a database ({', '.join(sorted(self.renderer.db_shape))})")
-                a2 = Analyzer(self.catalog, self.m.dialect, self.options).analyze(sql2, name=node.name)
-                if a2.error:
-                    raise RenderError(a2.error)
-                keep = [k for k in rel.keys if ALL not in k.cols and a2.rel.key_status(k.cols)]
-                keep = [Key(k.cols, k.strict and a2.rel.key_status(k.cols)[0] == "strict", k.basis) for k in keep]
+                a2 = self._incremental_branch(node)
+            except RenderError as e:
+                res.notes.append(f"incremental branch not analysed: {e}"[:200])
+                rel = RelType(rel.columns, rel.open, Props((), (), frozenset(), {}, ()))
+            else:
+                keep: list[Key] = []
+                for k in rel.keys:
+                    st = a2.rel.key_status(k.cols) if ALL not in k.cols else None
+                    if st is not None:
+                        keep.append(Key(k.cols, k.strict and st[0] == "strict", k.basis))
                 if len(keep) != len(rel.keys):
                     res.notes.append("some keys hold only for the full-refresh branch of the query")
                 rel = RelType(rel.columns, rel.open, Props(tuple(keep), rel.props.fds, rel.props.notnull & a2.rel.props.notnull,
                                                            {}, ()))  # fmt: skip
-            except RenderError as e:
-                res.notes.append(f"incremental branch not analysed: {e}"[:200])
-                rel = RelType(rel.columns, rel.open, Props((), (), frozenset(), {}, ()))
         return rel
+
+    def _incremental_branch(self, node: Node) -> Analysis:
+        """The analysis of the ``is_incremental()`` branch of a model; RenderError if there is none to trust."""
+        sql2, _ = self._sql(node, incremental=True)
+        if self.renderer.db_shape:
+            raise RenderError(f"needs a database ({', '.join(sorted(self.renderer.db_shape))})")
+        a2 = Analyzer(self.catalog, self.m.dialect, self.options).analyze(sql2, name=node.name)
+        if a2.error:
+            raise RenderError(a2.error)
+        return a2
 
     def _stored(self, node: Node, res: ModelResult, rel: RelType) -> RelType:
         """Grain of the *stored* relation, which can differ from the grain of one run's SELECT."""
@@ -572,7 +582,7 @@ class _Context:
 
     def _snapshot(self, node: Node, rel: RelType) -> RelType:
         cols = tuple(
-            dict.fromkeys(list(rel.columns) + ["dbt_scd_id", "dbt_updated_at", "dbt_valid_from", "dbt_valid_to"])
+            dict.fromkeys([*list(rel.columns), "dbt_scd_id", "dbt_updated_at", "dbt_valid_from", "dbt_valid_to"])
         )
         b = frozenset(["snapshot"])
         keys = [Key(frozenset(["dbt_scd_id"]), True, b)]
@@ -627,9 +637,11 @@ class _Context:
         if node.unique_key and node.resource_type == "model":
             decls.append(("unique_key", node.unique_key))
         if not self.trust_constraints:
-            for c in self.m.constraints.get(node.unique_id, []):
-                if c.kind == "unique":
-                    decls.append((f"constraint:{c.name}", c.columns))
+            decls.extend(
+                (f"constraint:{c.name}", c.columns)
+                for c in self.m.constraints.get(node.unique_id, [])
+                if c.kind == "unique"
+            )
         for key in ("grain", "primary_key", "unique_key"):
             v = node.meta.get(key)
             cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None

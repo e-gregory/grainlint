@@ -84,6 +84,7 @@ ignore = [
   "TRY003",   # exceptions carry their specific message where they are raised; no exception class per message
   "N818",     # `_Return` / `_Timeout` are control-flow signals, not errors
   "A002",     # keyword parameters mirror dbt's and the catalog's field names (`vars`, `type`, `open`) and are passed by name
+  "PERF203",  # try/except in a loop costs nothing from Python 3.11 on, and the loops it flags are tiny
 ]
 
 [tool.ruff.lint.flake8-tidy-imports]
@@ -101,11 +102,15 @@ known-first-party = ["grainlint"]
   "S608",     # tests build SQL for DuckDB on purpose
   "SLF001",   # white-box tests look at internals
 ]
+"src/**" = ["PT"]  # `test_*` functions in the package are about dbt tests, not pytest
+"src/grainlint/sqlparse.py" = ["SLF001"]  # extends sqlglot's Parser and drives its token cursor
 "src/grainlint/dbt/render.py" = ["ARG"]  # stand-ins for dbt's Jinja API must accept (and ignore) dbt's full call signatures
-"src/grainlint/sqlfluff_plugin/rules.py" = ["N801"]  # SQLFluff requires rule classes to be named Rule_<code>
+# SQLFluff requires rule classes to be named Rule_<code>, and declares config_keywords as a plain list attribute
+"src/grainlint/sqlfluff_plugin/rules.py" = ["N801", "RUF012"]
 "src/grainlint/cli.py" = ["T201"]  # a CLI prints
 "playground/build.py" = ["T201", "S603"]  # a build script: prints progress, runs npm/pip with fixed argument lists
-"tests/support/debug.py" = ["T201"]  # interactive debugging helper
+# command-line helpers: the fuzz runner, the corpus builder and the debugging helper print their results
+"tests/{support/debug,support/runner,corpus/make_corpus}.py" = ["T201"]
 
 [tool.ruff.lint.flake8-pytest-style]
 parametrize-names-type = "csv"

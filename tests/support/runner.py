@@ -40,7 +40,7 @@ def run_seed(seed: int, options: Options | None = None, queries: int = 6) -> tup
         stats["queries"] += 1
         try:
             a = an.analyze(sql)
-        except Exception:
+        except Exception:  # noqa: BLE001 - any crash is a finding, reported with its seed
             fails.append(f"seed {seed}: analyzer crashed\n{sql}\n{traceback.format_exc()}")
             continue
         if a.error:

@@ -17,11 +17,11 @@ minified: the site is plain files served as they are.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import gzip
 import http.server
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -29,6 +29,10 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import os
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -46,7 +50,7 @@ def _need(path: Path) -> Path:
     return path
 
 
-def cmd_vendor(args: argparse.Namespace) -> None:
+def cmd_vendor(_args: argparse.Namespace) -> None:
     nm = HERE / "node_modules"
     if VENDOR.exists():
         shutil.rmtree(VENDOR)
@@ -124,7 +128,7 @@ def _grainlint_bundle() -> list[str]:
     return json.loads((VENDOR / "python" / "index.json").read_text())
 
 
-def cmd_python(args: argparse.Namespace) -> None:
+def cmd_python(_args: argparse.Namespace) -> None:
     if not (VENDOR / "python").exists():
         sys.exit("run `python playground/build.py vendor` first")
     print("python:", ", ".join(_grainlint_bundle()))
@@ -182,7 +186,7 @@ def cmd_dist(args: argparse.Namespace) -> None:
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
-    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm", ".js": "text/javascript",
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm", ".js": "text/javascript",  # noqa: RUF012 - same type as the base class attribute
                       ".mjs": "text/javascript", ".gz": "application/gzip"}  # fmt: skip
 
     def end_headers(self) -> None:
@@ -201,10 +205,8 @@ def serve(directory: str | os.PathLike, port: int = 8765, host: str = "127.0.0.1
 def cmd_serve(args: argparse.Namespace) -> None:
     httpd = serve(args.dir or HERE, args.port)
     print(f"http://127.0.0.1:{httpd.server_address[1]}/  (Ctrl-C to stop)")
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
 
 
 def main(argv: list[str] | None = None) -> None:

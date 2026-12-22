@@ -17,8 +17,7 @@ import os
 import pytest
 
 from grainlint import Options
-
-from ..support.runner import run_seed
+from tests.support.runner import run_seed
 
 CHUNK = 25
 MODES = {"default": None, "strict": Options.strict()}

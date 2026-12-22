@@ -98,7 +98,8 @@ def test_all_rules_report_at_the_right_positions(catalog):
 def test_informational_rules_are_warnings_and_do_not_fail_the_run(catalog):
     r = lint("select customer_id, count(*) as n from orders group by 1\n", catalog)
     (v,) = viol(r)
-    assert v.rule_code() == "GL01" and v.warning
+    assert v.rule_code() == "GL01"
+    assert v.warning
     assert v.desc() == "Grain: (customer_id)  [GROUP BY]"
     risky = [v for v in viol(lint(SQL, catalog)) if not v.warning]
     assert sorted(v.rule_code() for v in risky) == ["GL02", "GL03", "GL05"]
@@ -169,7 +170,8 @@ def test_jinja_templated_source_maps_back_to_source_positions(catalog):
 def test_dialects(dialect, sql, grain):
     r = lint(sql, dialect=dialect)
     msgs = [v.desc() for v in viol(r) if v.rule_code() == "GL01"]
-    assert msgs and msgs[0].startswith(f"Grain: {grain}")
+    assert msgs
+    assert msgs[0].startswith(f"Grain: {grain}")
 
 
 def test_unparsable_sql_does_not_crash_the_linter(catalog):
@@ -179,7 +181,7 @@ def test_unparsable_sql_does_not_crash_the_linter(catalog):
 
 def test_multiple_statements(catalog):
     sql = "select customer_id from customers;\n\nselect status from orders;\n"
-    assert [(c, l) for c, l, _ in found(lint(sql, catalog))] == [("GL01", 1), ("GL01", 3)]
+    assert [(c, line) for c, line, _ in found(lint(sql, catalog))] == [("GL01", 1), ("GL01", 3)]
 
 
 def test_manifest_can_be_used_directly(tmp_path):
@@ -222,11 +224,17 @@ def test_sqlfluff_cli_end_to_end(tmp_path, catalog):
     (tmp_path / "risky.sql").write_text(SQL)
     (tmp_path / "fine.sql").write_text("select customer_id, count(*) as n from orders group by 1\n")
     exe = [sys.executable, "-m", "sqlfluff"]
-    ok = subprocess.run([*exe, "lint", "fine.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True)
+    ok = subprocess.run(
+        [*exe, "lint", "fine.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
     assert ok.returncode == 0, ok.stdout + ok.stderr  # only a warning-level grain annotation
     (v,) = json.loads(ok.stdout)[0]["violations"]
-    assert v["code"] == "GL01" and v["warning"] and v["description"] == "Grain: (customer_id)  [GROUP BY]"
-    bad = subprocess.run([*exe, "lint", "risky.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True)
+    assert v["code"] == "GL01"
+    assert v["warning"]
+    assert v["description"] == "Grain: (customer_id)  [GROUP BY]"
+    bad = subprocess.run(
+        [*exe, "lint", "risky.sql", "--format", "json"], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
     assert bad.returncode == 1
     codes = [v["code"] for v in json.loads(bad.stdout)[0]["violations"]]
     assert codes == ["GL01", "GL05", "GL02", "GL01", "GL01", "GL04", "GL04", "GL03"]
@@ -237,5 +245,7 @@ def test_rule_documentation_is_complete():
 
     for rule in RULES:
         doc = rule.__doc__
-        assert "**Anti-pattern**" in doc and "**Best practice**" in doc
-        assert rule.name.startswith("grainlint.") and "grainlint" in rule.groups
+        assert "**Anti-pattern**" in doc
+        assert "**Best practice**" in doc
+        assert rule.name.startswith("grainlint.")
+        assert "grainlint" in rule.groups

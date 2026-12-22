@@ -82,7 +82,7 @@ def true_facts(rows: list[Row]):
 
 
 value = st.sampled_from([None, 0, 1, 2])
-rows_st = st.lists(st.fixed_dictionaries({c: value for c in COLS}), max_size=6)
+rows_st = st.lists(st.fixed_dictionaries(dict.fromkeys(COLS, value)), max_size=6)
 cols_st = st.sets(st.sampled_from(COLS)).map(F)
 
 
@@ -216,7 +216,8 @@ def test_candidate_keys_are_sound_visible_and_minimal(w, visible):
         assert k.cols <= set(visible)
         assert holds_key(rows, k.cols, k.strict)
         status = p.key_status(k.cols)
-        assert status is not None and (status[0] == "strict" or not k.strict)
+        assert status is not None
+        assert status[0] == "strict" or not k.strict
         for c in k.cols:  # no column can be dropped and still be derivable as a key of that strength
             smaller = p.key_status(k.cols - {c})
             assert smaller is None or (k.strict and smaller[0] == "lax"), f"{sorted(k.cols)} is not minimal"
@@ -258,7 +259,9 @@ def test_projection_neither_invents_nor_forgets_keys(w, visible, x):
         assert before is not None, "projection invented a key"
         assert not (after[0] == "strict" and before[0] == "lax")
     if before is not None and before[0] == "strict":
-        assert after is not None and after[0] == "strict", f"projection onto {visible} forgot the key {sorted(x)}"
+        forgot = f"projection onto {visible} forgot the key {sorted(x)}"
+        assert after is not None, forgot
+        assert after[0] == "strict", forgot
 
 
 @SETTINGS
@@ -285,7 +288,7 @@ def test_distinct_makes_all_columns_a_key(w):
 @SETTINGS
 @given(world())
 def test_prune_keeps_an_equivalent_set_of_keys(w):
-    rows, p = w
+    rows, _p = w
     keys, _, _ = true_facts(rows)
     kept = _prune(keys)
     for k in keys:
@@ -313,7 +316,7 @@ def test_adding_true_not_null_facts_stays_sound_and_only_strengthens(w):
 @given(world(), st.permutations(COLS))
 def test_renaming_columns_commutes_with_inference(w, perm):
     _, p = w
-    m = dict(zip(COLS, perm))
+    m = dict(zip(COLS, perm, strict=True))
     q = p.rename(m)
     for xs in subsets(2):
         ys = F(m[c] for c in xs)

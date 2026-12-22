@@ -90,15 +90,19 @@ GRAINS = [
     # the block of a row is the block of its transaction: a dedup partitioned on the block time is
     # unique on the block number too
     (
-        "select call_tx_hash, call_block_number, v from (select *, row_number() over (partition by call_tx_hash, "
-        "call_block_time, v order by call_trace_address) rn from a_ethereum.M_call_getRoyalty) where rn = 1",
+        (
+            "select call_tx_hash, call_block_number, v from (select *, row_number() over (partition by call_tx_hash, "
+            "call_block_time, v order by call_trace_address) rn from a_ethereum.M_call_getRoyalty) where rn = 1"
+        ),
         "(call_tx_hash, v)?",
     ),
     # the month is a function of the day in every relation, a UNION ALL of two aggregations included
     (
-        "with u as (select block_month, block_date, token, sum(x) x from t group by 1, 2, 3 union all "
-        "select block_month, block_date, token, sum(y) from t group by 1, 2, 3) "
-        "select block_month, block_date, token, sum(x) x from u group by 1, 2, 3",
+        (
+            "with u as (select block_month, block_date, token, sum(x) x from t group by 1, 2, 3 union all "
+            "select block_month, block_date, token, sum(y) from t group by 1, 2, 3) "
+            "select block_month, block_date, token, sum(x) x from u group by 1, 2, 3"
+        ),
         "(block_date, token)",
     ),
     (
@@ -111,7 +115,8 @@ GRAINS = [
 @pytest.mark.parametrize("sql,expected", GRAINS)
 def test_grains_over_raw_tables(sql, expected):
     a = analyzer().analyze(sql)
-    assert a.error is None and a.grain == expected
+    assert a.error is None
+    assert a.grain == expected
 
 
 @pytest.mark.parametrize("sql", [s for s, _ in JOINS[:3]] + [s for s, g in GRAINS if g != "unknown"])
@@ -140,13 +145,19 @@ def test_a_pack_from_a_file(tmp_path):
     assert load_conventions([str(yml)]).apply(RelType.unknown(), ["A.T"], source=True).describe() == "(id)?"
 
 
-@pytest.mark.parametrize("spec", ["nope", {"rules": [{"unique": [["a"]]}]}, {"rules": [{"match": "*", "key": [["a"]]}]},
-                                  {"rules": [{"match": "*", "scope": "all"}]}, {"name": "x"}])  # fmt: skip
-def test_a_malformed_pack_is_an_error(spec):
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("spec, message", [
+    ("nope", "unknown convention pack"),
+    ({"rules": [{"unique": [["a"]]}]}, "needs a 'match' pattern"),
+    ({"rules": [{"match": "*", "key": [["a"]]}]}, "unknown key"),
+    ({"rules": [{"match": "*", "scope": "all"}]}, "scope must be"),
+    ({"name": "x"}, "a mapping with a 'rules' list"),
+])  # fmt: skip
+def test_a_malformed_pack_is_an_error(spec, message):
+    with pytest.raises(ValueError, match=message):
         load_conventions([spec])
 
 
 def test_no_pack_is_built_in_by_accident():
     assert sorted(BUILTIN) == ["dune"]
-    assert not Catalog().conventions and not load_conventions(None)
+    assert not Catalog().conventions
+    assert not load_conventions(None)

@@ -7,8 +7,18 @@ from .relation import Catalog, RelType
 __version__ = "0.1.0"
 
 __all__ = [
-    "Analysis", "Analyzer", "Catalog", "FD", "JoinInfo", "Key", "Options", "Props", "RelType", "SelectInfo",
-    "analyze", "__version__",
+    "FD",
+    "Analysis",
+    "Analyzer",
+    "Catalog",
+    "JoinInfo",
+    "Key",
+    "Options",
+    "Props",
+    "RelType",
+    "SelectInfo",
+    "__version__",
+    "analyze",
 ]  # fmt: skip
 
 

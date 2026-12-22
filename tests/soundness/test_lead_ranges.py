@@ -57,9 +57,9 @@ def load(con, rng: random.Random, unique: bool) -> None:
     seen: set = set()
     rows = []
     for _ in range(rng.randint(5, 30)):
-        row = tuple(None if rng.random() < pnull else rng.randint(0, 4) for _ in range(2)) + (rng.randint(0, 6),)
+        row = (*(None if rng.random() < pnull else rng.randint(0, 4) for _ in range(2)), rng.randint(0, 6))
         if not unique and rows and rng.random() < 0.3:
-            row = rows[-1][:2] + (rng.randint(0, 6),)  # a tie on (p, d), NULLs included
+            row = (*rows[-1][:2], rng.randint(0, 6))  # a tie on (p, d), NULLs included
         if unique and row[:2] in seen:
             continue
         seen.add(row[:2])

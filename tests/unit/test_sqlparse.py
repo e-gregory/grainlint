@@ -106,7 +106,7 @@ def test_dialects_change_what_parses():
     assert parse_one(bq, "bigquery").find(exp.Unnest) is not None
     sf = "select v:customer.id::int as id from raw, lateral flatten(input => v:items) f"
     assert parse_one(sf, "snowflake") is not None
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no_such_dialect"):
         parse_one("select 1", "no_such_dialect")
 
 
@@ -125,7 +125,9 @@ def test_parse_errors_are_readable_and_located(sql, fragment, line):
         parse_one(sql)
     msg = str(e.value)
     assert fragment in msg, msg
-    assert "<Token" not in msg and "TokenType" not in msg and "<class" not in msg
+    assert "<Token" not in msg
+    assert "TokenType" not in msg
+    assert "<class" not in msg
     assert e.value.line == line
     assert e.value.col is not None
     assert f"(line {e.value.line}, col {e.value.col})" in msg
@@ -190,8 +192,9 @@ def test_any_token_soup_either_parses_or_raises_sqlerror(sql):
     try:
         trees = parse(sql)
     except SqlError as e:
-        assert str(e)
-        assert "<Token" not in str(e)
+        message = str(e)
+        assert message
+        assert "<Token" not in message
     else:
         for t in trees:
             for node in t.find_all(exp.Select, exp.Join):
@@ -214,9 +217,9 @@ def test_bigquery_aggregate_where_is_read_as_a_conditional_argument():
     assert len(counts) == 2
     for c in counts:
         (arg,) = c.this.expressions  # DISTINCT IF(cond, x, NULL)
-        assert (
-            isinstance(arg, exp.If) and arg.args["true"].name == "trip_key" and isinstance(arg.args["false"], exp.Null)
-        )
+        assert isinstance(arg, exp.If)
+        assert arg.args["true"].name == "trip_key"
+        assert isinstance(arg.args["false"], exp.Null)
     assert isinstance(tree.find(exp.Sum).this, exp.If)
     # identifiers keep their source positions
     (ident,) = [i for i in tree.find_all(exp.Identifier) if i.name == "is_demand"]
@@ -230,7 +233,8 @@ def test_bigquery_aggregate_where_keeps_order_by_and_limit():
 
 def test_bigquery_aggregate_where_grain(g):
     a = g(AGG_WHERE, "bigquery")
-    assert a.error is None and a.grain == "(feed_key)"
+    assert a.error is None
+    assert a.grain == "(feed_key)"
 
 
 @pytest.mark.parametrize("dialect", [None, "snowflake", "duckdb", "postgres", "trino"])

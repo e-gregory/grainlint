@@ -27,8 +27,9 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
 from .props import FD, Cond, Key, Props, _prune
 from .relation import RelType, norm
@@ -174,26 +175,28 @@ BUILTIN: dict[str, Mapping[str, Any]] = {"dune": DUNE}
 def load_conventions(specs: Iterable[str | Mapping[str, Any]] | None) -> Conventions:
     """Packs by built-in name (``dune``), file path (YAML or JSON) or as mappings."""
     packs: list[tuple[str, tuple[Rule, ...]]] = []
-    for spec in specs or ():
-        if isinstance(spec, str):
-            if spec in BUILTIN:
-                spec = BUILTIN[spec]
-            elif os.path.exists(spec):
-                with open(spec, encoding="utf-8") as fh:
+    for item in specs or ():
+        spec: Any = item
+        if isinstance(item, str):
+            if item in BUILTIN:
+                spec = BUILTIN[item]
+            elif os.path.exists(item):
+                with open(item, encoding="utf-8") as fh:
                     text = fh.read()
-                if spec.endswith((".yml", ".yaml")):
+                if item.endswith((".yml", ".yaml")):
                     import yaml
 
                     data = yaml.safe_load(text) or {}
                 else:
                     data = json.loads(text)
-                data.setdefault("name", os.path.splitext(os.path.basename(spec))[0])
+                data.setdefault("name", os.path.splitext(os.path.basename(item))[0])
                 spec = data
             else:
                 raise ValueError(
-                    f"unknown convention pack {spec!r}: not a file, and the built-in packs are {sorted(BUILTIN)}"
+                    f"unknown convention pack {item!r}: not a file, and the built-in packs are {sorted(BUILTIN)}"
                 )
         if not isinstance(spec, Mapping) or not isinstance(spec.get("rules"), list):
-            raise ValueError("a convention pack is a mapping with a 'rules' list")
+            # a malformed pack file is a bad value for --conventions, so ValueError like the other cases
+            raise ValueError("a convention pack is a mapping with a 'rules' list")  # noqa: TRY004
         packs.append((str(spec.get("name") or "custom"), tuple(_rule(r) for r in spec["rules"])))
     return Conventions(tuple(packs))

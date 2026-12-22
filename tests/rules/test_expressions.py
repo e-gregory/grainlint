@@ -22,8 +22,10 @@ CASES = [
     ("select sha2(order_id::varchar, 256) as sk from orders", "(sk)"),
     # composite surrogate keys: dbt_utils.generate_surrogate_key expands to this
     (
-        "select md5(cast(coalesce(cast(order_id as varchar), '_dbt_utils_surrogate_key_null_') || '-' || "
-        "coalesce(cast(line_no as varchar), '_dbt_utils_surrogate_key_null_') as varchar)) as sk, qty from order_items",
+        (
+            "select md5(cast(coalesce(cast(order_id as varchar), '_dbt_utils_surrogate_key_null_') || '-' || "
+            "coalesce(cast(line_no as varchar), '_dbt_utils_surrogate_key_null_') as varchar)) as sk, qty from order_items"
+        ),
         "(sk)",
     ),
     ("select order_id || '-' || line_no as k from order_items", "(k)"),
@@ -165,8 +167,11 @@ def test_merge_key_built_from_nullable_concat_is_flagged(g):
     a = g(sql, "bigquery")
     assert a.grain == "(order_id) | (unique_id)?"
     d = nullable_key(a.rel, ["unique_id"])
-    assert d is not None and d.code == "GL08" and d.severity == "warning"
-    assert "unique_id" in d.message and "MERGE" in d.message
+    assert d is not None
+    assert d.code == "GL08"
+    assert d.severity == "warning"
+    assert "unique_id" in d.message
+    assert "MERGE" in d.message
     assert nullable_key(a.rel, ["order_id"]) is None
 
 

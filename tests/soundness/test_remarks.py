@@ -14,8 +14,7 @@ import pytest
 
 from grainlint import Analyzer, Catalog
 from grainlint.analyzer import BRANCH
-
-from ..conftest import SHOP
+from tests.conftest import SHOP
 
 CAT = Catalog.from_dict(SHOP)
 
@@ -32,8 +31,10 @@ HIDDEN = [
     ),
     (
         "with a as (select customer_id, amount from orders), b as (select customer_id from a where amount > 1) select * from b",
-        "with a as (select customer_id, amount, order_id from orders), b as (select customer_id, order_id from a where amount > 1) "
-        "select customer_id, order_id as _id1 from b",
+        (
+            "with a as (select customer_id, amount, order_id from orders), b as (select customer_id, order_id from a where amount > 1) "
+            "select customer_id, order_id as _id1 from b"
+        ),
     ),
     (
         "select sum(amount) a from orders group by customer_id",
@@ -49,11 +50,12 @@ HIDDEN = [
 @pytest.mark.parametrize("sql,with_identity", HIDDEN)
 def test_the_hidden_identity_identifies_the_rows(sql, with_identity, shop_dbs):
     rel = Analyzer(CAT, "duckdb").analyze(sql).rel
-    assert rel.hidden is not None and not rel.keys
+    assert rel.hidden is not None
+    assert not rel.keys
     n = len(rel.hidden.missing)
     ids = ", ".join(f"_id{i + 1}" for i in range(n))
-    shown = [c for c, full in zip(rel.hidden.cols, rel.hidden.cols) if full not in rel.hidden.missing and "." not in c]
-    by = ", ".join([ids] + shown)
+    shown = [c for c in rel.hidden.cols if c not in rel.hidden.missing and "." not in c]
+    by = ", ".join([ids, *shown])
     for con in shop_dbs:
         dup = con.execute(
             f"select count(*) from (select {by} from ({with_identity}) group by {by} having count(*) > 1)"
@@ -73,8 +75,10 @@ UNIONS = [
 def test_a_union_remark_holds_in_every_branch(sql, shop_dbs):
     rel = Analyzer(CAT, "duckdb").analyze(sql).rel
     remarks = [c for c in rel.props.conds if c.op == "union"]
-    assert remarks and not rel.keys
-    assert rel.hidden is not None and rel.hidden.missing == (BRANCH,)
+    assert remarks
+    assert not rel.keys
+    assert rel.hidden is not None
+    assert rel.hidden.missing == (BRANCH,)
     body = sql[sql.index("(") + 1 : sql.rindex(")")] if sql.startswith("with") else sql
     branches = body.split(" union all ")
     names = list(rel.columns)

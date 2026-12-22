@@ -29,38 +29,54 @@ QUERIES = [
     f"select evt_tx_hash, evt_block_number, evt_block_time, count(*) n from {SWAP} group by 1, 2, 3",
     f"select evt_block_number, evt_block_time, evt_block_date, sum(amount) a from {SWAP} group by 1, 2, 3",
     f"select s.evt_tx_hash, s.evt_index, m.amount from {SWAP} s join {MINT} m on m.evt_tx_hash = s.evt_tx_hash",
-    f"select s.evt_tx_hash, s.evt_index, m.amount from {SWAP} s left join {MINT} m "
-    "on m.evt_tx_hash = s.evt_tx_hash and m.evt_index = s.evt_index",
+    (
+        f"select s.evt_tx_hash, s.evt_index, m.amount from {SWAP} s left join {MINT} m "
+        "on m.evt_tx_hash = s.evt_tx_hash and m.evt_index = s.evt_index"
+    ),
     f"select s.evt_tx_hash, s.evt_index, l.topic from {SWAP} s join ethereum.logs l on l.tx_hash = s.evt_tx_hash and l.index = s.evt_index",
     f"select s.evt_tx_hash, s.evt_index, l.topic from {SWAP} s left join ethereum.logs l on l.tx_hash = s.evt_tx_hash",
     f"select s.evt_tx_hash, s.evt_index, m.evt_index as mint_index from {SWAP} s join {MINT} m on m.pool = s.pool",
-    f"select c.call_tx_hash, c.call_trace_address, s.amount from {CALL} c join {SWAP} s "
-    "on s.evt_tx_hash = c.call_tx_hash and s.evt_block_number = c.call_block_number",
-    f"select call_tx_hash, call_block_number, amount from (select *, row_number() over (partition by call_tx_hash, call_block_time, "
-    f"amount order by call_trace_address) rn from {CALL}) where rn = 1",
-    f"select s.evt_tx_hash, s.evt_index, r.amount from {SWAP} s left join (select * from (select *, row_number() over ("
-    f"partition by call_tx_hash, call_block_time, amount order by call_trace_address) rn from {CALL}) where rn = 1) r "
-    "on r.call_tx_hash = s.evt_tx_hash and r.call_block_number = s.evt_block_number and r.amount = s.amount",
+    (
+        f"select c.call_tx_hash, c.call_trace_address, s.amount from {CALL} c join {SWAP} s "
+        "on s.evt_tx_hash = c.call_tx_hash and s.evt_block_number = c.call_block_number"
+    ),
+    (
+        f"select call_tx_hash, call_block_number, amount from (select *, row_number() over (partition by call_tx_hash, call_block_time, "
+        f"amount order by call_trace_address) rn from {CALL}) where rn = 1"
+    ),
+    (
+        f"select s.evt_tx_hash, s.evt_index, r.amount from {SWAP} s left join (select * from (select *, row_number() over ("
+        f"partition by call_tx_hash, call_block_time, amount order by call_trace_address) rn from {CALL}) where rn = 1) r "
+        "on r.call_tx_hash = s.evt_tx_hash and r.call_block_number = s.evt_block_number and r.amount = s.amount"
+    ),
     f"select evt_tx_hash, evt_index, 'swap' as kind from {SWAP} union all select evt_tx_hash, evt_index, 'mint' from {MINT}",
     f"select evt_tx_hash, evt_index from {SWAP} union all select evt_tx_hash, evt_index from {MINT}",
     "select tx_id, outer_instruction_index, data from solana.instruction_calls where inner_instruction_index is null",
     "select tx_id, block_slot, block_date, count(*) n from solana.instruction_calls group by 1, 2, 3",
     "select tx_id, outer_instruction_index, inner_instruction_index from solana.instruction_calls",
-    "select i.tx_id, c.amount from solana.instruction_calls i join j_solana.jup_call_route c on c.call_tx_id = i.tx_id "
-    "and c.call_outer_instruction_index = i.outer_instruction_index",
-    "select i.tx_id, i.outer_instruction_index, i.inner_instruction_index, c.amount from solana.instruction_calls i "
-    "join j_solana.jup_call_route c on c.call_tx_id = i.tx_id and c.call_outer_instruction_index = i.outer_instruction_index "
-    "and c.call_inner_instruction_index is not distinct from i.inner_instruction_index",
+    (
+        "select i.tx_id, c.amount from solana.instruction_calls i join j_solana.jup_call_route c on c.call_tx_id = i.tx_id "
+        "and c.call_outer_instruction_index = i.outer_instruction_index"
+    ),
+    (
+        "select i.tx_id, i.outer_instruction_index, i.inner_instruction_index, c.amount from solana.instruction_calls i "
+        "join j_solana.jup_call_route c on c.call_tx_id = i.tx_id and c.call_outer_instruction_index = i.outer_instruction_index "
+        "and c.call_inner_instruction_index is not distinct from i.inner_instruction_index"
+    ),
     "select block_month, block_date, token, sum(x) x from spell.trades group by 1, 2, 3",
-    "with u as (select block_month, block_date, token, sum(x) x from spell.trades group by 1, 2, 3 union all "
-    "select block_month, block_date, token, sum(y) from spell.trades group by 1, 2, 3) "
-    "select block_month, block_date, token, sum(x) x from u group by 1, 2, 3",
+    (
+        "with u as (select block_month, block_date, token, sum(x) x from spell.trades group by 1, 2, 3 union all "
+        "select block_month, block_date, token, sum(y) from spell.trades group by 1, 2, 3) "
+        "select block_month, block_date, token, sum(x) x from u group by 1, 2, 3"
+    ),
     "select block_time, block_date, block_month, count(*) n from spell.trades group by 1, 2, 3",
     # SELECT * over tables with unknown columns
     "select * from (select *, row_number() over (partition by token, block_date order by x desc) as rn from spell.trades) t where rn = 1",
     "select token, y from (select *, row_number() over (partition by token order by x desc, y) as rn from spell.trades) t where rn = 1",
-    "with d as (select t.*, row_number() over (partition by t.token order by t.x, t.y) = 1 as is_first from spell.trades t) "
-    "select * from d where is_first",
+    (
+        "with d as (select t.*, row_number() over (partition by t.token order by t.x, t.y) = 1 as is_first from spell.trades t) "
+        "select * from d where is_first"
+    ),
     f"select * from {SWAP} s join {MINT} m on m.evt_tx_hash = s.evt_tx_hash and m.evt_index = s.evt_index",
 ]
 

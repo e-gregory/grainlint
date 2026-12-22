@@ -76,7 +76,8 @@ def test_select_positions(g):
     a = g(sql)
     cte, final = a.selects
     # a CTE is annotated at its name, the final query at its SELECT keyword
-    assert (cte.line, cte.col) == (1, 6) and sql[cte.start] == "a"
+    assert (cte.line, cte.col) == (1, 6)
+    assert sql[cte.start] == "a"
     assert (final.line, final.col) == (5, 1)
 
 
@@ -89,7 +90,8 @@ def test_correlated_subquery_grain_is_per_outer_row(g):
     # inside the correlated subquery, the outer reference acts as a constant
     a = g("select o.order_id, (select count(*) from payments p where p.order_id = o.order_id) n from orders o")
     sub = [s for s in a.selects if s.kind == "subquery"]
-    assert sub and sub[0].rel.describe() == "(single row)"
+    assert sub
+    assert sub[0].rel.describe() == "(single row)"
 
 
 def test_tables_and_unknown_tables(g):

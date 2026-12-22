@@ -67,7 +67,8 @@ def test_make_normalises_and_prunes():
     assert r.columns == ("id", "email", "x")
     assert not r.open
     assert r.describe() == "(id) | (email)?"
-    assert r.has_grain and not r.single_row
+    assert r.has_grain
+    assert not r.single_row
 
 
 def test_a_unique_column_that_is_not_null_is_a_strict_key():
@@ -80,7 +81,9 @@ def test_open_defaults_to_whether_columns_are_known():
     assert not RelType.make(["id"], [["id"]]).open
     assert RelType.make(["id"], open=True).open
     u = RelType.unknown()
-    assert u.open and not u.has_grain and u.describe() == "unknown"
+    assert u.open
+    assert not u.has_grain
+    assert u.describe() == "unknown"
 
 
 def test_key_status_normalises_names():
@@ -137,9 +140,12 @@ def test_from_dict_semantics():
     assert orders.keys[0].basis == {"declared:orders"}
     assert cat.lookup("rates")[0].describe() == "(ccy, day) | (rate)?"
     regions = cat.lookup("regions")[0]
-    assert regions.describe() == "(region)" and regions.open and not regions.props.notnull
+    assert regions.describe() == "(region)"
+    assert regions.open
+    assert not regions.props.notnull
     events = cat.lookup("analytics.events")[0]
-    assert events.describe() == "(id)" and events.open
+    assert events.describe() == "(id)"
+    assert events.open
 
 
 def test_lookup_prefers_the_most_specific_name_and_ignores_case_and_quotes():
@@ -153,7 +159,8 @@ def test_lookup_prefers_the_most_specific_name_and_ignores_case_and_quotes():
     assert cat.lookup("other.events")[0] is a  # falls back to the bare table name
     assert cat.lookup(["db", "raw", "events"])[0] is b
     assert cat.lookup("missing") is None
-    assert "events" in cat and "missing" not in cat
+    assert "events" in cat
+    assert "missing" not in cat
     assert sorted(cat.names()) == ["events", "raw.events"]
 
 
@@ -167,7 +174,8 @@ def test_copy_is_independent():
     cat = Catalog.from_dict(SPEC)
     other = cat.copy()
     other.add("extra", RelType.unknown())
-    assert "extra" in other and "extra" not in cat
+    assert "extra" in other
+    assert "extra" not in cat
 
 
 def test_to_dict_round_trips_grains():

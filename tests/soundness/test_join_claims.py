@@ -24,8 +24,7 @@ import duckdb
 import pytest
 
 from grainlint import Analyzer, Catalog
-
-from ..support.fuzz import Table, load, random_schema
+from tests.support.fuzz import Table, load, random_schema
 
 KINDS = ["join", "join", "left join", "right join", "full join"]
 
@@ -91,7 +90,8 @@ def check_seed(seed: int) -> dict:
             # the side whose rows the join keeps, so for a RIGHT JOIN the roles swap.
             far_unique = j.left_unique if j.kind == "right" else j.right_unique
             if j.cardinality == "one_to_one":
-                assert j.right_unique is True and j.left_unique is True, where
+                assert j.right_unique is True, where
+                assert j.left_unique is True, where
             if j.cardinality == "many_to_one" and "single-row" not in j.message:
                 assert far_unique is True, where
                 assert j.severity == "info", where

@@ -57,7 +57,8 @@ NOT_HIDDEN = [
 def test_the_row_identity_a_select_leaves_out(g, sql, cols, missing):
     rel = g(sql, "duckdb").rel
     assert not rel.keys
-    assert rel.hidden is not None and (rel.hidden.cols, rel.hidden.missing) == (cols, missing)
+    assert rel.hidden is not None
+    assert (rel.hidden.cols, rel.hidden.missing) == (cols, missing)
 
 
 @pytest.mark.parametrize("sql", NOT_HIDDEN)
@@ -72,8 +73,8 @@ def remarks(rel, op):
 
 
 def test_a_key_of_every_union_all_branch_is_remembered():
-    from tests.conftest import SHOP
     from grainlint import Analyzer, Catalog
+    from tests.conftest import SHOP
 
     an = Analyzer(Catalog.from_dict(SHOP), "duckdb")
     rel = an.analyze("select order_id, amount from orders union all select order_id, amount from orders").rel
@@ -86,13 +87,14 @@ def test_a_key_of_every_union_all_branch_is_remembered():
     assert not remarks(an.analyze("select order_id from orders union all select user_id from events").rel, "union")
     # with a column that tells the branches apart the union has a key of its own; order_id alone still is none
     rel = an.analyze("select order_id, 'a' s from orders union all select order_id, 'b' from orders").rel
-    assert rel.describe() == "(order_id, s)" and remarks(rel, "union") == [("order_id", "2", ("order_id",))]
+    assert rel.describe() == "(order_id, s)"
+    assert remarks(rel, "union") == [("order_id", "2", ("order_id",))]
     assert not remarks(an.analyze("select order_id from orders union select order_id from orders").rel, "union")
 
 
 def test_a_literal_null_column_is_remembered():
-    from tests.conftest import SHOP
     from grainlint import Analyzer, Catalog
+    from tests.conftest import SHOP
 
     an = Analyzer(Catalog.from_dict(SHOP), "duckdb")
     rel = an.analyze("select order_id, cast(null as int) as line_no, null as other from orders").rel

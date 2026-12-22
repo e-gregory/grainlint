@@ -22,7 +22,9 @@ def codes(r):
 @pytest.mark.parametrize("example", EXAMPLES["examples"], ids=lambda e: e["id"])
 def test_playground_examples_say_what_they_claim(example):
     r = analyze_request({"sql": example["sql"], "schema": DDL})
-    assert r["ok"] and r["error"] is None and r["schema_error"] is None
+    assert r["ok"]
+    assert r["error"] is None
+    assert r["schema_error"] is None
     assert r["grain"] == example["expect"]["grain"]
     assert [j["cardinality"] for j in r["joins"]] == example["expect"]["cardinalities"]
     assert codes(r) == example["expect"]["codes"]
@@ -39,16 +41,21 @@ def test_schema_pane_ddl_becomes_the_catalog():
         "products": "(product_id) | (sku)",
         "events": "(event_id)",
     }
-    assert "orders" in cat and "web_sessions" not in cat
+    assert "orders" in cat
+    assert "web_sessions" not in cat
 
 
 def test_declaring_a_table_resolves_an_unknown_join():
     sql = "select o.order_id, s.landing_page from orders o left join web_sessions s on s.customer_id = o.customer_id"
     before = analyze_request({"sql": sql, "schema": DDL})
-    assert before["grain"] == "unknown" and codes(before) == ["GL03"] and before["unknown_tables"] == ["web_sessions"]
+    assert before["grain"] == "unknown"
+    assert codes(before) == ["GL03"]
+    assert before["unknown_tables"] == ["web_sessions"]
     more = DDL + "\ncreate table web_sessions (customer_id int primary key, landing_page text);"
     after = analyze_request({"sql": sql, "schema": more})
-    assert after["grain"] == "(order_id)" and codes(after) == [] and after["unknown_tables"] == []
+    assert after["grain"] == "(order_id)"
+    assert codes(after) == []
+    assert after["unknown_tables"] == []
     assert [j["cardinality"] for j in after["joins"]] == ["many_to_one"]
 
 
@@ -58,7 +65,8 @@ def test_catalog_dict_and_ddl_combine():
         "schema": DDL,
         "catalog": {"fx": {"columns": ["day", "rate"], "primary_key": ["day"]}},
     })  # fmt: skip
-    assert r["grain"] == "(order_id)" and sorted(r["tables"]) == ["fx", "orders"]
+    assert r["grain"] == "(order_id)"
+    assert sorted(r["tables"]) == ["fx", "orders"]
 
 
 def test_response_shape_for_an_editor():
@@ -76,11 +84,14 @@ def test_response_shape_for_an_editor():
         "version",
     }
     for d in r["diagnostics"]:
-        assert d["line"] >= 1 and d["col"] >= 1 and d["severity"] in ("info", "warning")
-    grain = [d for d in r["diagnostics"] if d["code"] == "GL01"][0]
+        assert d["line"] >= 1
+        assert d["col"] >= 1
+        assert d["severity"] in ("info", "warning")
+    grain = next(d for d in r["diagnostics"] if d["code"] == "GL01")
     assert (grain["line"], grain["col"]) == (1, 1)
     sel = r["selects"][-1]
-    assert sel["text"].startswith("grain: (customer_id)") and sel["why"] == ["(customer_id): GROUP BY"]
+    assert sel["text"].startswith("grain: (customer_id)")
+    assert sel["why"] == ["(customer_id): GROUP BY"]
     json.dumps(r)  # everything is serialisable
 
 
@@ -97,15 +108,19 @@ def test_response_shape_for_an_editor():
 )
 def test_half_typed_sql_is_an_error_not_an_exception(sql):
     r = analyze_request({"sql": sql, "schema": DDL})
-    assert r["ok"] is False and r["error"] and r["grain"] is None
+    assert r["ok"] is False
+    assert r["error"]
+    assert r["grain"] is None
     assert [d["code"] for d in r["diagnostics"]] == ["GL07"]
-    assert "Token" not in r["error"] and "<class" not in r["error"]
+    assert "Token" not in r["error"]
+    assert "<class" not in r["error"]
 
 
 def test_parse_error_position_is_reported():
     r = analyze_request({"sql": "select a\nfrom t\nwhere", "schema": ""})
     d = r["diagnostics"][0]
-    assert d["kind"] == "error" and d["line"] == 3
+    assert d["kind"] == "error"
+    assert d["line"] == 3
     assert r["error"].startswith("incomplete WHERE clause")
 
 
@@ -113,14 +128,20 @@ def test_broken_schema_is_reported_separately_and_the_query_still_runs():
     r = analyze_request(
         {"sql": "select order_id from orders group by 1", "schema": "create table orders (order_id int primary key"}
     )
-    assert r["schema_error"] and r["ok"] and r["grain"] == "(order_id)"
+    assert r["schema_error"]
+    assert r["ok"]
+    assert r["grain"] == "(order_id)"
     bad = analyze_request({"sql": "select 1", "catalog": {"t": {"primary_key": 5}}})
-    assert bad["schema_error"] and bad["ok"]
+    assert bad["schema_error"]
+    assert bad["ok"]
 
 
 def test_empty_buffer():
     r = analyze_request({"sql": "  \n ", "schema": DDL})
-    assert r["ok"] and r["empty"] and r["diagnostics"] == [] and len(r["schema_tables"]) == 6
+    assert r["ok"]
+    assert r["empty"]
+    assert r["diagnostics"] == []
+    assert len(r["schema_tables"]) == 6
 
 
 def test_strict_mode_drops_assumptions():
@@ -137,7 +158,8 @@ def test_dialect_is_passed_through():
 
 def test_json_boundary():
     out = json.loads(analyze_json(json.dumps({"sql": "select 1 as one"})))
-    assert out["ok"] and out["grain"] == "(single row)"
+    assert out["ok"]
+    assert out["grain"] == "(single row)"
     assert json.loads(analyze_json("{not json"))["ok"] is False
     assert set(rules()) == {f"GL0{i}" for i in range(9)}
 

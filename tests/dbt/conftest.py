@@ -35,7 +35,7 @@ class ShopBuild:
 def _dbt(cwd: Path, env: dict, *args: str) -> subprocess.CompletedProcess:
     exe = shutil.which("dbt") or str(Path(sys.executable).parent / "dbt")
     return subprocess.run(
-        [exe, *args, "--profiles-dir", "."], cwd=cwd, env=env, capture_output=True, text=True, timeout=600
+        [exe, *args, "--profiles-dir", "."], cwd=cwd, env=env, capture_output=True, text=True, timeout=600, check=False
     )
 
 

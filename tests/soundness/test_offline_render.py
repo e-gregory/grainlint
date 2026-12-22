@@ -15,9 +15,8 @@ import duckdb
 import pytest
 
 from grainlint.dbt import analyze_manifest
-
-from ..dbt.mini import Mini
-from ..support.oracle import check_relation
+from tests.dbt.mini import Mini
+from tests.support.oracle import check_relation
 
 FILL = """{% macro fill_staging_columns(source_columns, staging_columns) %}
 {%- set source_column_names = source_columns|map(attribute='name')|map('lower')|list -%}
@@ -53,12 +52,12 @@ def staging(package: str, present: tuple[str, ...]) -> tuple[Mini, dict[str, str
     m.macro("fill_staging_columns", FILL, package=package)
     m.macro("union_connections", UNION_CONNECTIONS, package=package)
     m.macro("get_charge_columns", COLUMNS)
-    m.model("stg_charge_tmp", "{{ %s.union_connections('x', 'stripe', 'charge') }}" % package, compiled=False)
-    m.model("stg_charge", """with base as (select * from {{ ref('stg_charge_tmp') }}),
-        fields as (select {{ %s.fill_staging_columns(adapter.get_columns_in_relation(ref('stg_charge_tmp')),
-                                                    get_charge_columns()) }} from base)
+    m.model("stg_charge_tmp", f"{{{{ {package}.union_connections('x', 'stripe', 'charge') }}}}", compiled=False)
+    m.model("stg_charge", f"""with base as (select * from {{{{ ref('stg_charge_tmp') }}}}),
+        fields as (select {{{{ {package}.fill_staging_columns(adapter.get_columns_in_relation(ref('stg_charge_tmp')),
+                                                    get_charge_columns()) }}}} from base)
         select *, row_number() over (partition by customer_id order by amount desc, charge_id) = 1 as is_biggest
-        from fields""" % package, deps=["stg_charge_tmp"], compiled=False)  # fmt: skip
+        from fields""", deps=["stg_charge_tmp"], compiled=False)  # fmt: skip
     m.model("refunds", "select refund_id, charge_id, amount from {{ source('stripe', 'refund') }}", compiled=False)
     m.model("joined", "select r.refund_id, c.charge_id, c.customer_id, c.status from {{ ref('refunds') }} r "
                       "join {{ ref('stg_charge') }} c on c.charge_id = r.charge_id",
@@ -162,4 +161,5 @@ def test_facts_from_an_offline_render_hold_on_what_dbt_compiles(scenario):
             checked += 1
             keyed += bool(res.inferred.keys)
         con.close()
-    assert checked and keyed, "the scenario should prove something, or it checks nothing"
+    assert checked, "the scenario should prove something, or it checks nothing"
+    assert keyed, "the scenario should prove something, or it checks nothing"

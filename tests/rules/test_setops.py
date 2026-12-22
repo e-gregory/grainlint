@@ -12,8 +12,10 @@ CASES = [
         "(id, src)",
     ),
     (
-        "select 'o' as src, order_id as id from orders union all select 'p', payment_id from payments "
-        "union all select 'c', customer_id from customers",
+        (
+            "select 'o' as src, order_id as id from orders union all select 'p', payment_id from payments "
+            "union all select 'c', customer_id from customers"
+        ),
         "(id, src)",
     ),
     ("select order_id as id, 1 as kind from orders union all select payment_id, 2 from payments", "(id, kind)"),
@@ -44,13 +46,17 @@ CASES = [
     ("select order_id as a from orders union select payment_id as b from payments", "(a)"),
     # set operations nested in CTEs and regrouped
     (
-        "with u as (select customer_id from orders union all select customer_id from customers) "
-        "select customer_id, count(*) n from u group by 1",
+        (
+            "with u as (select customer_id from orders union all select customer_id from customers) "
+            "select customer_id, count(*) n from u group by 1"
+        ),
         "(customer_id)",
     ),
     (
-        "with u as (select order_id as id, 'o' as src from orders union all select payment_id, 'p' from payments) "
-        "select src, id from u where src = 'o'",
+        (
+            "with u as (select order_id as id, 'o' as src from orders union all select payment_id, 'p' from payments) "
+            "select src, id from u where src = 'o'"
+        ),
         "(id)",
     ),
 ]
@@ -64,12 +70,14 @@ def test_setop(g, sql, grain):
 def test_union_all_discriminator_basis(g):
     rel = g("select order_id as id, 'o' as src from orders union all select payment_id, 'p' from payments").rel
     (k,) = rel.keys
-    assert k.strict and any("UNION ALL" in b for b in k.basis)
+    assert k.strict
+    assert any("UNION ALL" in b for b in k.basis)
 
 
 def test_union_notnull_needs_every_branch(g):
     rel = g("select order_id as id, status from orders union all select payment_id, method from payments").rel
-    assert "id" in rel.props.notnull and "status" not in rel.props.notnull
+    assert "id" in rel.props.notnull
+    assert "status" not in rel.props.notnull
 
 
 def test_union_branch_joins_are_reported(g):

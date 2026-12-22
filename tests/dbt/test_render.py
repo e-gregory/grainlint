@@ -29,7 +29,7 @@ def one_line(s: str) -> str:
 def test_ref_source_this_and_var():
     r = renderer(
         vars={"start": "2024-01-01"},
-        resolve_ref=lambda *a, **k: Relation("db", "main", a[-1], f'"db"."main"."{a[-1]}"'),
+        resolve_ref=lambda *a, **_: Relation("db", "main", a[-1], f'"db"."main"."{a[-1]}"'),
         resolve_source=lambda s, t: Relation("raw", s, t, f'"raw"."{s}"."{t}"'),
     )
     sql = r.render(
@@ -44,7 +44,7 @@ def test_ref_source_this_and_var():
 
 
 def test_two_argument_ref_uses_the_model_name():
-    r = renderer(resolve_ref=lambda *a, **k: Relation(None, None, a[-1], a[-1].upper()))
+    r = renderer(resolve_ref=lambda *a, **_: Relation(None, None, a[-1], a[-1].upper()))
     assert r.render("{{ ref('pkg', 'orders') }} {{ ref('orders', v=2) }}") == "ORDERS ORDERS"
 
 
@@ -105,15 +105,18 @@ def test_queries_at_compile_time_yield_an_unknown_result():
 select '{{ res.columns[0].values()[0] }}' as v, {{ res | length }} as n"""
     # as a value the result is a placeholder; looping over it and measuring it shaped the SQL
     assert one_line(r.render(raw)) == "select '__grainlint_db_value__1' as v, 0 as n"
-    assert r.db_calls == {"run_query"} and r.db_shape == {"run_query"}
+    assert r.db_calls == {"run_query"}
+    assert r.db_shape == {"run_query"}
 
 
 def test_a_query_result_used_only_as_a_value_does_not_shape_the_sql():
     r = renderer()
     raw = "{% set d = run_query('select max(d) from t').columns[0].values()[0] %}select * from t where d > '{{ d }}' and e > {{ d }}"
     assert r.render(raw) == "select * from t where d > '__grainlint_db_value__1' and e > __grainlint_db_value__2"
-    assert r.db_calls == {"run_query"} and r.db_shape == set()
-    assert r.render("select 1") == "select 1" and r.db_calls == set()  # nothing leaks into the next render
+    assert r.db_calls == {"run_query"}
+    assert r.db_shape == set()
+    assert r.render("select 1") == "select 1"
+    assert r.db_calls == set()
 
 
 def test_statement_blocks_and_load_result():
@@ -159,9 +162,12 @@ def test_runaway_recursion_is_stopped():
 
 def test_union_relations_and_star_replacements():
     r = renderer({"dbt_utils.noop": "{% macro noop() %}{% endmacro %}"},
-                 resolve_ref=lambda *a, **k: Relation(None, None, a[-1], a[-1]))  # fmt: skip
+                 resolve_ref=lambda *a, **_: Relation(None, None, a[-1], a[-1]))  # fmt: skip
     sql = r.render("{{ dbt_utils.union_relations(relations=[ref('a'), ref('b')]) }}")
-    assert "from a" in sql and "from b" in sql and "union all" in sql and "_dbt_source_relation" in sql
+    assert "from a" in sql
+    assert "from b" in sql
+    assert "union all" in sql
+    assert "_dbt_source_relation" in sql
     assert r.render("select {{ dbt_utils.star(from=ref('a'), except=['x']) }} from a") == "select * from a"
     assert r.render("select {{ dbt_utils.star(from=ref('a'), relation_alias='t') }} from a t") == "select t.* from a t"
 
@@ -178,7 +184,8 @@ def test_manifest_without_compiled_code_is_rendered_and_analysed():
     pa = analyze_manifest(m.data)
     o = pa.by_name("orders")
     assert (o.status, o.sql_origin, o.grain) == ("ok", "rendered", "(order_id)?")
-    assert '"db"."main"."raw_orders"' in o.sql and "round(amount, 2)" in o.sql
+    assert '"db"."main"."raw_orders"' in o.sql
+    assert "round(amount, 2)" in o.sql
     assert pa.by_name("per_customer").grain == "(customer_id)"
 
 

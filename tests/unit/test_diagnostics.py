@@ -17,8 +17,7 @@ from grainlint.diagnostics import (
     key_explanations,
 )
 from grainlint.sqlparse import parse_one
-
-from ..conftest import SHOP
+from tests.conftest import SHOP
 
 CAT = Catalog.from_dict(SHOP)
 
@@ -47,7 +46,8 @@ def test_diagnostic_format_is_path_line_col_code_message():
     d = Diagnostic("GL02", "warning", "fan-out", 3, 7)
     assert d.format("models/a.sql") == "models/a.sql:3:7: GL02 fan-out"
     assert Diagnostic("GL01", "info", "grain: (a)").format() == "<sql>:0:0: GL01 grain: (a)"
-    assert d.to_dict()["code"] == "GL02" and d.to_dict()["line"] == 3
+    assert d.to_dict()["code"] == "GL02"
+    assert d.to_dict()["line"] == 3
 
 
 def test_grain_diagnostic_points_at_the_select_keyword():
@@ -156,7 +156,7 @@ def test_annotate_inserts_comment_lines_and_keeps_the_sql_valid():
     lines = out.split("\n")
     assert lines[0].startswith("-- grain: (order_id)")
     assert lines[1].startswith("-- !! GL05 ")
-    assert lines[2] == FANOUT.split("\n")[0]
+    assert lines[2] == FANOUT.split("\n", maxsplit=1)[0]
     assert any(x.startswith("-- !! GL02 ") for x in lines)
     assert [x for x in lines if not x.lstrip().startswith("--")] == FANOUT.split("\n")
     parse_one(out)  # comments only: still parses

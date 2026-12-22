@@ -23,10 +23,14 @@ Many-to-one and semi/anti joins never multiply rows; they are available as
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any
 
-from .analyzer import Analysis, JoinInfo, SelectInfo
 from .relation import RelType, display_order, format_key
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .analyzer import Analysis, JoinInfo, SelectInfo
 
 RULES = {
     "GL00": "Join that preserves the grain (many-to-one, semi/anti)",
@@ -109,9 +113,10 @@ def diagnostics(a: Analysis, *, verbose: bool = False, subqueries: bool = False)
             )
         ]
     for s in a.selects:
-        if s.kind in ("cte", "final", "statement") or subqueries or (s.kind == "branch" and verbose):
-            if s.line is not None:
-                out.append(Diagnostic("GL01", "info", grain_text(s), s.line, s.col, s.start, s.end, "grain", s.name))
+        if (s.kind in ("cte", "final", "statement") or subqueries or (s.kind == "branch" and verbose)) and (
+            s.line is not None
+        ):
+            out.append(Diagnostic("GL01", "info", grain_text(s), s.line, s.col, s.start, s.end, "grain", s.name))
         for j in s.joins:
             d = join_diagnostic(j)
             if d.code != "GL00" or verbose:

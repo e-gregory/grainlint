@@ -13,11 +13,14 @@ checks that every fact grainlint inferred about the result actually holds:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import duckdb
-
-from grainlint import Analysis, RelType
 from grainlint.props import ALL
+
+if TYPE_CHECKING:
+    import duckdb
+
+    from grainlint import Analysis, RelType
 
 
 @dataclass
@@ -37,10 +40,9 @@ def check_relation(con: duckdb.DuckDBPyConnection, table: str, rel: RelType) -> 
     """Check every claim in ``rel`` against the rows of ``table``."""
     out: list[Violation] = []
     actual = [r[0].lower() for r in con.execute(f"select column_name from (describe {table})").fetchall()]
-    if not rel.open:
-        if list(rel.columns) != actual:
-            out.append(Violation("columns", f"claimed {list(rel.columns)} but result has {actual}"))
-            return out
+    if not rel.open and list(rel.columns) != actual:
+        out.append(Violation("columns", f"claimed {list(rel.columns)} but result has {actual}"))
+        return out
     have = set(actual)
     total = con.execute(f"select count(*) from {table}").fetchone()[0]
     p = rel.props

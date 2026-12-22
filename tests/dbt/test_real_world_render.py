@@ -6,8 +6,6 @@ misreport its findings.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from grainlint.dbt import analyze_manifest
@@ -51,7 +49,8 @@ def test_jinja_inside_a_project_var_is_rendered(tmp_path):
     r = pa.by_name("m")
     assert r.status == "ok", r.error
     assert "{{" not in r.sql
-    assert "d >= '2024-01-01'" in r.sql and "w in (3,plain)" in r.sql
+    assert "d >= '2024-01-01'" in r.sql
+    assert "w in (3,plain)" in r.sql
 
 
 def test_env_var_inside_a_project_var_reads_the_environment():
@@ -118,7 +117,8 @@ def test_sql_left_incomplete_by_a_database_lookup_is_reported_as_needing_a_datab
     pa = analyze_manifest(m.data)
     r = pa.by_name("m")
     assert r.status == "needs-database"
-    assert "get_columns_in_relation" in r.error and "dbt compile" in r.error
+    assert "get_columns_in_relation" in r.error
+    assert "dbt compile" in r.error
     assert pa.by_name("n").status == "parse-error"
     assert pa.summary()["status"] == {"ok": 1, "needs-database": 1, "parse-error": 1}
 
@@ -194,7 +194,8 @@ def test_summary_fan_out_count_matches_the_fan_out_listing():
     pa = analyze_manifest(m.data)
     text = project_text(pa)
     cards = pa.summary()["join_cardinality"]
-    assert cards.get("cross") == 1 and len(pa.fanout_joins()) == 1
+    assert cards.get("cross") == 1
+    assert len(pa.fanout_joins()) == 1
     assert "1 fan-out, 1 cross," in text
 
 
