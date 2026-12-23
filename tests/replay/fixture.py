@@ -20,11 +20,12 @@ from typing import TYPE_CHECKING, Any
 
 from grainlint.dbt.manifest import _project_vars, test_fact
 
+from .upstream import detach, resolve, shrink_values
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_ROW = re.compile(r"^\s*,?\s*\(.*\)\s*,?\s*(--.*)?$")
 #: a model whose SQL is longer than this has its literal VALUES rows cut (static token lists)
 BIG_SQL = 100_000
 
@@ -46,22 +47,6 @@ def _columns(cols: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def _clean(d: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
-
-
-def shrink_values(code: str, keep: int = 3) -> str:
-    """Cut long runs of literal ``VALUES`` rows (one per line) down to their first rows and the last."""
-    lines = code.split("\n")
-    out: list[str] = []
-    run: list[str] = []
-    for line in [*lines, None]:
-        if line is not None and _ROW.match(line):
-            run.append(line)
-            continue
-        out += run if len(run) <= keep + 1 else run[:keep] + run[-1:]
-        run = []
-        if line is not None:
-            out.append(line)
-    return "\n".join(out)
 
 
 def _model(n: Mapping[str, Any]) -> dict[str, Any]:
@@ -128,14 +113,18 @@ def standin_macros(package: str, path: str) -> dict[str, dict[str, Any]]:
             for m in _MACRO_DEF.finditer(text)}  # fmt: skip
 
 
+_NOT_INCLUDED = ("The project's SQL is not included, only references to its files (see tests/replay/upstream.py). "
+                 "The dbt packages' macros are Apache-2.0; see tests/replay/README.md")  # fmt: skip
 #: licence notice stored in each fixture, by the ``proj`` of its pack (see LICENSES/ and README.md)
 NOTICES = {
-    "spellbook": "Derived from duneanalytics/spellbook, (c) Dune Analytics AS, Business Source License 1.1 "
-                 "(earlier versions now GPL-3.0-or-later); see tests/replay/LICENSES and tests/replay/README.md",
-    "calitp": "Derived from cal-itp/data-infra, GNU AGPL-3.0; see tests/replay/LICENSES and tests/replay/README.md",
+    "spellbook": "Describes models of duneanalytics/spellbook, (c) Dune Analytics AS, Business Source License 1.1 "
+                 "(earlier versions now GPL-3.0-or-later). " + _NOT_INCLUDED,
+    "calitp": "Describes models of cal-itp/data-infra, GNU AGPL-3.0. " + _NOT_INCLUDED,
     "ft": "Derived from Fivetran dbt packages, Apache-2.0 (fivetran_utils macros replaced by stand-ins); "
           "see tests/replay/LICENSES and tests/replay/README.md",
 }  # fmt: skip
+#: the packs whose code is replaced by references: ``proj`` -> (source, clone below ``--clones``)
+DETACHED = {"spellbook": ("spellbook", "spellbook"), "calitp": ("cal-itp", "data-infra")}
 
 
 def notice(proj: str) -> str:
@@ -182,10 +171,16 @@ def write(data: Mapping[str, Any], path: str) -> None:
         fh.write(gzip.compress(raw, compresslevel=9, mtime=0))
 
 
-def read(path: str) -> dict[str, Any]:
+def read_raw(path: str) -> dict[str, Any]:
+    """A fixture as stored: code this repository may not carry is a reference to an upstream file."""
     with gzip.open(path, "rb") as fh:
         data: dict[str, Any] = json.loads(fh.read())
     return data
+
+
+def read(path: str) -> dict[str, Any]:
+    """A fixture with its upstream code filled in; raises ``MissingUpstream`` if that is not downloaded."""
+    return resolve(read_raw(path))
 
 
 # --------------------------------------------------------------------------- build and check
@@ -219,7 +214,7 @@ def analysis_dict(data: Mapping[str, Any], project_dir: str | None, meta: Mappin
     return _normal(d)
 
 
-def build(pack: str, out: str) -> list[str]:
+def build(pack: str, out: str, clones: str) -> list[str]:
     """Write the fixture of one pack (``meta.json`` + ``pre/`` + ``post/``); return what differs, if anything."""
     import shutil
 
@@ -239,8 +234,17 @@ def build(pack: str, out: str) -> list[str]:
         with open(os.path.join(src, "manifest.json"), encoding="utf-8") as fh:
             orig = json.load(fh)
         path = os.path.join(out, f"{phase}.json.gz")
-        data = slim(orig, src)
-        write({"notice": notice(meta["proj"]), **data}, path)
+        data = {"notice": notice(meta["proj"]), **slim(orig, src)}
+        detached = DETACHED.get(meta["proj"].split(":", 1)[0])
+        if detached:
+            source, clone = detached
+            commits = (meta.get("commits") or {}).get(phase)
+            if not commits and os.path.exists(path):
+                commits = read_raw(path)["upstream"]["commits"]
+            if not commits:
+                raise SystemExit(f'{pack}/meta.json needs "commits": {{"pre": [sha, ...], "post": [sha, ...]}}')
+            data = detach(data, source, os.path.join(clones, clone), commits)
+        write(data, path)
         if analysis_dict(orig, src, meta) != analysis_dict(read(path), None, meta):
             problems.append(f"{os.path.basename(pack)} {phase}: the fixture does not give the same analysis")
     return problems
@@ -251,14 +255,19 @@ def main(argv: list[str] | None = None) -> int:
     import sys
 
     p = argparse.ArgumentParser(prog="python -m tests.replay.fixture", description=__doc__.split("\n")[0])
-    p.add_argument("packs", help="directory of packs: <case>/meta.json, <case>/{pre,post}/manifest.json or *.sql")
+    p.add_argument(
+        "packs",
+        help="directory of packs: <case>/meta.json (proj, kind, select, vars; for spellbook and calitp "
+        "also commits: the upstream commits the code of each phase comes from), <case>/{pre,post}/manifest.json or *.sql",
+    )
     p.add_argument("cases", nargs="*", help="cases to build (default: every pack)")
     p.add_argument("-o", "--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures"))
+    p.add_argument("--clones", default=".", help="directory with full clones of spellbook and data-infra")
     args = p.parse_args(argv)
     cases = args.cases or sorted(os.listdir(args.packs))
     bad = []
     for c in cases:
-        bad += build(os.path.join(args.packs, c), os.path.join(args.out, c))
+        bad += build(os.path.join(args.packs, c), os.path.join(args.out, c), args.clones)
         print(c, file=sys.stderr)
     for b in bad:
         print("DIFF", b, file=sys.stderr)

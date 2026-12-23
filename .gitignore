@@ -16,3 +16,4 @@ logs/
 *.duckdb
 *.duckdb.wal
 .user.yml
+tests/replay/.upstream/

@@ -113,7 +113,7 @@ known-first-party = ["grainlint"]
 "src/grainlint/cli.py" = ["T201"]  # a CLI prints
 "playground/build.py" = ["T201", "S603"]  # a build script: prints progress, runs npm/pip with fixed argument lists
 # command-line helpers: the fuzz runner, the corpus builder and the debugging helper print their results
-"tests/{support/debug,support/runner,corpus/make_corpus,replay/bench,replay/fixture}.py" = ["T201"]  # command-line tools: they print
+"tests/{support/debug,support/runner,corpus/make_corpus,replay/bench,replay/fixture,replay/upstream}.py" = ["T201"]  # command-line tools: they print
 
 [tool.ruff.lint.flake8-pytest-style]
 parametrize-names-type = "csv"
