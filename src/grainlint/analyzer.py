@@ -790,6 +790,7 @@ class Analyzer:
             alias = cte.args.get("alias")
             names = [norm(c.name) for c in (alias.columns if alias is not None else [])]
             if names and not rel.open and len(names) == len(rel.columns):
+                self._rename_lineage(self._last_fid, rel.columns, names)
                 rel = _rename_cols(rel, names)
             frame[cname] = rel
             fids[cname] = self._last_fid
@@ -801,6 +802,18 @@ class Analyzer:
                     s.start, s.end = pos
                     s.alias_positioned = True
                     s.rel = rel
+
+    def _rename_lineage(self, fid: int, old: Sequence[str], new: Sequence[str]) -> None:
+        """``WITH t(a, b) AS (...)`` renames what the query ``fid`` calls its columns."""
+        if fid in self._an.setop_columns:
+            self._an.setop_columns[fid] = tuple(new)
+            return
+        names = list(zip(old, new, strict=True))
+        for q in self._an.queries:
+            if q.fid == fid:
+                q.out_terms = {n: q.out_terms[o] for o, n in names if o in q.out_terms}
+                q.out_deps = {n: q.out_deps[o] for o, n in names if o in q.out_deps}
+                q.made_up = frozenset(n for o, n in names if o in q.made_up)
 
     def _pop_ctes(self) -> None:
         self._ctes.pop()
@@ -996,7 +1009,11 @@ class Analyzer:
         sinfo.out_deps = {name: scope.columns_of([term]) for name, term in scope.out_terms.items()}
         # read off the syntax: evaluating an expression again would analyse its subqueries twice
         made_up: set[str] = set()
-        for i, e in enumerate(sel.expressions):
+        items = [*enumerate(sel.expressions)]
+        items += [
+            (i, r) for i, e in items for star in [e.find(exp.Star)] if star for r in star.args.get("replace") or ()
+        ]
+        for i, e in items:
             if any(
                 isinstance(n, exp.Window)
                 or (isinstance(n, exp.Func) and _func_name(n) in _NONDET_FUNCS)
@@ -1009,13 +1026,15 @@ class Analyzer:
         if scope.grouped:
             return  # a window over groups does not see the joined rows
         roots = [*sel.expressions, *([sel.args["qualify"]] if sel.args.get("qualify") else [])]
+        named = {norm(w.name): w for w in sel.args.get("windows") or ()}
         for w in (
             w for e in roots for w in e.walk(prune=lambda n: isinstance(n, _NESTED)) if isinstance(w, exp.Window)
         ):
-            func = w.this
+            func = w.this.this if isinstance(w.this, exp.Filter) else w.this
             if not _additive(func) or w.find(*_NESTED):
                 continue
-            parts = [self._term(scope, p) for p in (w.args.get("partition_by") or [])]
+            over = named.get(norm(w.alias), w) if w.alias else w  # OVER w ... WINDOW w AS (PARTITION BY ...)
+            parts = [self._term(scope, p) for p in (over.args.get("partition_by") or [])]
             if parts and scope.props.is_strict_key(parts):
                 continue  # partitions of one row
             columns = scope.columns_of(self._einfo(scope, func.this if func.this is not None else func).deps)

@@ -333,7 +333,9 @@ each fan-out join `j` in a SELECT `S` is judged (`src/grainlint/intent.py`):
   (a `unique` test without `not_null` upstream) is accepted, and the message says "where that is not NULL".
 * **no window aggregate**: `SUM(o.amount) OVER (…)`, in `S` or in a later SELECT that hands its rows
   on, counts `o.amount` once per copy however right the number of rows is. `GL05` does not look at
-  windows, so the fan-out stays a warning.
+  windows, so the fan-out stays a warning. As for `GL05`, a value computed from the lines as well
+  (`SUM(i.qty * o.amount) OVER (…)`, a share of revenue) is a value of the line and does not count;
+  that also passes over `SUM(CASE WHEN i.line_no > 0 THEN o.amount END) OVER (…)`, which does repeat it.
 * I-BREAK needs both directions: `D⁺ ⊇ K` (the declared key identifies one row of the repeated
   side) and `K⁺ ⊇ D` (every declared column follows from that row, so its copies agree on `D`),
   and `D` must not be a key of the rows right after `j` (then some later join is the one).

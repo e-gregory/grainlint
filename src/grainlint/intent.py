@@ -83,7 +83,10 @@ def judge_fanouts(a: Analysis, declared: Sequence[Declared], result: RelType | N
     # a key that an outer join fills with NULLs does not say "one row per key": the unmatched rows all have none
     proven = [d for d in declared if (st := status[d]) is not None and (st[0] == "strict" or not _padded(a, d))]
     traced = {d: _trace(a, d) for d in declared}
-    summed = _summed_joins(a) if proven else set()
+    try:
+        summed = _summed_joins(a) if proven else set()
+    except _TooManyWays:
+        proven, summed = [], set()
     for s in a.selects:
         if not s.reaches_output:
             continue
@@ -139,6 +142,10 @@ def breaks_grain(a: Analysis, d: Declared, result: RelType) -> bool:
 _Traced = dict[int, list[dict[str, str]]]
 #: a query read along more ways than this is not followed (nothing is claimed about it)
 _MAX_WAYS = 500
+
+
+class _TooManyWays(Exception):
+    """A query that reads its own CTEs so often that following its columns is not worth the time."""
 
 
 def _trace(a: Analysis, d: Declared) -> _Traced:
@@ -206,7 +213,14 @@ def _summed_joins(a: Analysis) -> set[int]:
     Such a sum counts a value once per copy, however right the number of rows is.
     """
     starts = [(q, columns) for q in a.queries if q.reaches_output for columns in q.window_sums]
-    return {id(q.multiplied[alias]) for q, aliases in _sources(a, starts) for alias in aliases if alias in q.multiplied}
+    # a value computed from the lines too (``i.qty * o.amount``) is a value of the line: copies of the
+    # order make no copy of it.  As for GL05, everything the value is read from has to be repeated
+    return {
+        id(q.multiplied[alias])
+        for q, aliases in _sources(a, starts)
+        if aliases <= q.multiplied.keys()
+        for alias in aliases
+    }
 
 
 def _padded(a: Analysis, d: Declared) -> bool:
@@ -216,7 +230,10 @@ def _padded(a: Analysis, d: Declared) -> bool:
         for q in a.queries
         if q.fid == a.out_fid
     ]
-    return any(aliases & q.padded for q, aliases in _sources(a, starts))
+    try:
+        return any(aliases & q.padded for q, aliases in _sources(a, starts))
+    except _TooManyWays:
+        return True
 
 
 def _sources(
@@ -231,6 +248,8 @@ def _sources(
         if (id(q), columns) in seen:
             continue
         seen.add((id(q), columns))
+        if len(seen) > _MAX_WAYS:
+            raise _TooManyWays
         aliases = frozenset(c.partition(".")[0] for c in columns)
         yield q, aliases
         for alias in aliases & q.feeds.keys():
@@ -238,8 +257,13 @@ def _sources(
             todo += [
                 (p, frozenset().union(*(p.out_deps.get(_local(a, p, c), frozenset()) for c in read)))
                 for p in by_fid.get(q.feeds[alias], ())
-                if p.passes
+                if p.passes or _merges_nothing(p)
             ]
+
+
+def _merges_nothing(s: SelectInfo) -> bool:
+    """Does the DISTINCT or GROUP BY of ``s`` leave the joined rows as they are, one output row for each?"""
+    return s.collapses and s.joined_props is not None and s.joined_props.key_status(s.out_terms.values()) is not None
 
 
 # --------------------------------------------------------------------------- the two judgements

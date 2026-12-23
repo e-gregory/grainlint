@@ -16,7 +16,9 @@ from grainlint.github import (
     Annotation,
     Changes,
     LineMap,
+    _yaml_entry,
     level_of,
+    model_changed,
     overflow,
     parse_diff,
     project_annotations,
@@ -518,3 +520,67 @@ def test_a_key_declared_in_yaml_belongs_to_the_change_of_that_entry(tmp_path, mo
     assert codes(8, 8) == ["GL02", "DECL"]  # its entry: the grain that the join breaks
     assert codes(5, 5) == codes(10, 10) == ["GL02", "DECL"]
     assert codes(3, 4) == codes(12, 12) == []  # another model's entry
+
+
+@pytest.mark.parametrize(
+    "text, lines",
+    [
+        # a source table of the same name comes first
+        (
+            "sources:\n  - name: raw\n    tables:\n      - name: lines\nmodels:\n  - name: lines\n    description: x\n",
+            (6, 8),
+        ),
+        # so does a column of another model, and a semantic model
+        ("models:\n- name: a\n  columns:\n  - name: lines\n- name: lines\n  meta: {}\nsources: []\n", (5, 6)),
+        ("semantic_models:\n  - name: lines\nmodels:\n  - name: 'lines'  # note\n  - name: b\n", (4, 4)),
+        # a comment does not end an entry, whatever its indentation
+        ("models:\n  - name: lines\n# the keys\n    meta:\n      grain: x\n  - name: b\n", (2, 5)),
+        ("models:\n  -\n    description: x\n    name: lines\n  - name: b\n", (2, 4)),
+        # not found: the whole file
+        ("models: [{name: lines}]\n", (1, 10**9)),
+    ],
+)
+def test_the_yaml_entry_of_a_model(tmp_path, text, lines):
+    (tmp_path / "s.yml").write_text(text)
+    entry = _yaml_entry(str(tmp_path), "s.yml", "lines")
+    assert entry is not None
+    assert entry[1:] == lines
+
+
+def test_hunks_with_context_lines():
+    diff = (
+        "--- a/a.txt\n+++ b/a.txt\n@@ -3,4 +3,4 @@\n-x\n+X\n 4\n 5\n-y\n+Y\n"
+        "--- a/b.txt\n+++ b/b.txt\n@@ -3,3 +3,2 @@\n 3\n-z\n 5\n"
+    )
+    assert parse_diff(diff) == {"a.txt": [(3, 3), (6, 6)], "b.txt": [(3, 4)]}
+
+
+def test_git_settings_that_join_hunks(repo):
+    text = "".join(f"{n}\n" for n in range(1, 9))
+    for name in ("a.txt", "b.txt"):
+        (repo / name).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "numbers")
+    git(repo, "config", "diff.interHunkContext", "5")
+    (repo / "a.txt").write_text(text.replace("3", "three").replace("6", "six"))
+    (repo / "b.txt").write_text(text.replace("4", "four"))
+    assert Changes.since("HEAD", str(repo)).files == {"a.txt": [(3, 3), (6, 6)], "b.txt": [(4, 4)]}
+
+
+def test_what_is_wrong_with_a_file_as_a_whole_is_reported_whatever_line_changed(tmp_path):
+    c = Changes(str(tmp_path), {"a.sql": [(5, 5)]})
+    broken, unproven, elsewhere = (ann("notice", f, 1) for f in ("a.sql", "a.sql", "b.sql"))
+    broken.kinds, unproven.kinds, elsewhere.kinds = (frozenset([k]) for k in ("error", "declared", "error"))
+    assert select([broken, unproven, elsewhere], c) == [broken, unproven]
+
+
+def test_a_test_added_in_yaml_changes_the_model(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "s.yml").write_text(YAML)
+    m = Mini()
+    m.model("lines", "select 1 as order_id")
+    next(iter(m.data["nodes"].values()))["patch_path"] = "p://models/s.yml"
+    r = next(iter(analyze_manifest(m.data).models()))
+    assert model_changed(r, "", Changes(str(tmp_path), {"models/s.yml": [(8, 8)]}))
+    assert not model_changed(r, "", Changes(str(tmp_path), {"models/s.yml": [(3, 3)]}))

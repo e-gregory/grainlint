@@ -340,6 +340,8 @@ base of `BASE` and `HEAD` using `git diff`, and reports
   the config changes the cardinality of a join many lines further down, and these findings are few;
 * in a changed file, a **notice** only when its own lines changed (for a join: the `JOIN` clause
   with its `ON` condition), or when its line is approximate and cannot be compared with the diff;
+* in a changed file, that it could not be analysed or does not prove a declared key: any edit can
+  be the cause;
 * for a model whose entry in a YAML file changed, its warnings and its declared keys, even if the
   SQL file did not change: declaring a grain that a join breaks is reported on that pull request.
 
@@ -347,7 +349,7 @@ What this cannot show is a finding that the change causes in *another* file: a m
 downstream whose join now fans out. Run without `--changed-only` (on the main branch, nightly)
 for the whole picture. `--fail-on warning` exits 1 when a warning-level annotation was
 reported, after the scope filter. With `--changed-only` the other kinds of `--fail-on` also count only
-what was reported (`unknown-grain` and `redundant-test`: only changed files). GitHub displays at most 10 annotations of each level per
+what was reported (`unknown-grain` and `redundant-test`: only changed files, or changed YAML entries of a model). GitHub displays at most 10 annotations of each level per
 step, so warnings are printed first, and the log has all of them.
 
 ### GitHub Action

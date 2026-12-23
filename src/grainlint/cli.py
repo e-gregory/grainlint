@@ -227,8 +227,10 @@ def cmd_dbt(args: argparse.Namespace) -> int:
     fail = set(args.fail_on or ())
     if changes is not None:
         # a check on a pull request fails for what it reports, not for what was there before
-        redundant = [r for r, _ in pa.redundant_tests() if changes.has(os.path.join(root, r.node.path))]
-        return 1 if fail & reported or ("redundant-test" in fail and redundant) else 0
+        from .github import model_changed
+
+        redundant = "redundant-test" in fail and any(model_changed(r, root, changes) for r, _ in pa.redundant_tests())
+        return 1 if fail & reported or redundant else 0
     c = pa.summary()["join_cardinality"]
     failed = (
         ("redundant-test" in fail and pa.redundant_tests())

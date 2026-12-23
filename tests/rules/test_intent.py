@@ -8,6 +8,8 @@ Everything else is left as it was.  ``src/grainlint/intent.py`` states the rule.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from grainlint import Analyzer, Catalog
@@ -431,3 +433,89 @@ def test_the_declared_key_is_followed_to_the_join_by_lineage(sql, grain):
 def test_a_broken_grain_is_found_through_a_rename():
     sql = f"with j as (select o.order_id as a, i.qty from {JOINED}) select a as order_id, qty from j"
     assert intents(sql, "order_id") == [("i", "warning", "breaks")]
+
+
+SHARE = (
+    f"select i.line_uid, i.qty * o.amount / sum(i.qty * o.amount) over (partition by o.order_id) as share from {JOINED}"
+)
+
+
+def test_a_window_over_a_value_of_the_line_is_not_a_double_count():
+    # the share of revenue: the quantity makes the product a value of the line, whatever the price is repeated for
+    assert intents(SHARE, "line_uid") == [("i", "info", "matches")]
+
+
+@pytest.mark.parametrize(
+    "sql, grain",
+    [
+        # a CTE with a column list calls its columns something else
+        (
+            (
+                f"with j(sk, amt) as (select row_number() over (order by o.order_id) as rn, o.amount from {JOINED}) "
+                "select * from j"
+            ),
+            "sk",
+        ),
+        (
+            (
+                "with j(oid, pid) as (select o.order_id, p.payment_id from orders o "
+                "left join payments p on p.order_id = o.order_id) select * from j"
+            ),
+            "pid",
+        ),
+        (
+            (
+                f"with j(a, b, c, x) as (select o.order_id, i.line_no, o.customer_id, o.amount from {JOINED}) "
+                "select a, b, sum(x) over (partition by c) as t from j"
+            ),
+            "a, b",
+        ),
+        # an aggregate with a FILTER
+        (
+            (
+                "select o.order_id, i.line_no, sum(o.amount) filter (where i.qty > 0) over (partition by o.customer_id) as t "
+                f"from {JOINED}"
+            ),
+            "order_id, line_no",
+        ),
+        # a DISTINCT that merges nothing stands between the join and the sum, or the key
+        (
+            (
+                f"with j as (select distinct o.order_id, i.line_no, o.customer_id as c, o.amount as x from {JOINED}) "
+                "select order_id, line_no, sum(x) over (partition by c) as t from j"
+            ),
+            "order_id, line_no",
+        ),
+        (f"select * replace (row_number() over () as amount) from {JOINED}", "amount"),
+    ],
+)
+def test_what_repeats_or_makes_up_a_value_is_seen_through_the_syntax_around_it(sql, grain):
+    got = intents(sql, grain)
+    assert got
+    assert all(severity == "warning" for _, severity, _ in got)
+
+
+def test_a_named_window_is_resolved():
+    sql = f"select o.order_id, i.line_no, sum(o.amount) over w as t from {JOINED} window w as (partition by i.line_uid)"
+    assert intents(sql, "order_id, line_no") == [("i", "info", "matches")]
+
+
+def test_a_column_list_does_not_hide_a_legitimate_grain():
+    sql = f"with j(line_no, order_id) as (select o.order_id, i.line_no from {JOINED}) select * from j"
+    assert intents(sql, "order_id, line_no") == [("i", "info", "matches")]
+
+
+def test_ctes_that_read_each_other_many_times_are_followed_no_further_than_is_worth_it():
+    cols = [f"c{i}" for i in range(24)]
+    ctes = [f"j0 as (select o.order_id, i.line_no, {', '.join(f'o.amount as {c}' for c in cols)} from {JOINED})"]
+    for n in range(1, 25):
+        mixed = ", ".join(f"a.{c} + b.{cols[(k * 7 + n) % 24]} as {c}" for k, c in enumerate(cols))
+        on = "a.order_id = b.order_id and a.line_no = b.line_no"
+        ctes.append(f"j{n} as (select a.order_id, a.line_no, {mixed} from j{n - 1} a join j{n - 1} b on {on})")
+    sql = f"with {', '.join(ctes)} select order_id, line_no, sum(c0 + c1) over () as t from j24"
+    a = Analyzer(UNIQUE, "duckdb").analyze(sql)
+    declared = parse_grain("order_id, line_no")
+    assert declared is not None
+    start = time.monotonic()
+    judge_fanouts(a, [declared])
+    assert time.monotonic() - start < 5
