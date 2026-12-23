@@ -214,10 +214,11 @@ def _summed_joins(a: Analysis) -> set[int]:
     """
     starts = [(q, columns) for q in a.queries if q.reaches_output for columns in q.window_sums]
     # a product with a value of the lines (``i.qty * o.amount``) is a value of the line: copies of the
-    # order make no copy of it (the terms of a sum are looked at one by one).  As for GL05, everything the value is read from has to be repeated
+    # order make no copy of it (the terms of a sum are looked at one by one).  As for GL05, everything
+    # the value is read from has to be repeated
     return {
         id(q.multiplied[alias])
-        for q, aliases in _sources(a, starts, picked=False)
+        for q, aliases in _sources(a, starts, copies=True)
         if aliases <= q.multiplied.keys()
         for alias in aliases
     }
@@ -237,11 +238,11 @@ def _padded(a: Analysis, d: Declared) -> bool:
 
 
 def _sources(
-    a: Analysis, starts: Iterable[tuple[SelectInfo, frozenset[str]]], *, picked: bool = True
+    a: Analysis, starts: Iterable[tuple[SelectInfo, frozenset[str]]], *, copies: bool = False
 ) -> Iterator[tuple[SelectInfo, frozenset[str]]]:
     """Follow source columns back through what they are computed from: each SELECT on the way, and the aliases read there.
 
-    Without ``picked``, not through a SELECT that picks some of its rows (it may have dropped the copies).
+    With ``copies``, not through a SELECT that has dropped the copies its joins made.
     """
     by_fid = _by_fid(a)
     todo = list(starts)
@@ -260,8 +261,25 @@ def _sources(
             todo += [
                 (p, frozenset().union(*(p.out_deps.get(_local(a, p, c), frozenset()) for c in read)))
                 for p in by_fid.get(q.feeds[alias], ())
-                if p.passes or (_merges_nothing(p) and (picked or not p.picks))
+                if p.passes or (_merges_nothing(p) and not (copies and _drops_copies(p)))
             ]
+
+
+def _drops_copies(s: SelectInfo) -> bool:
+    """Is the result of ``s`` one row per row of each side its joins repeat (``QUALIFY``, ``DISTINCT ON``)?"""
+    joined = s.joined_props
+    if joined is None or not s.multiplied:
+        return False
+
+    def once(j: JoinInfo) -> bool:
+        for k in j.repeated_keys:
+            of_side = joined.closure(k.cols).cols
+            status = s.rel.key_status(c for c, t in s.out_terms.items() if t in of_side)
+            if k.cols and status is not None and status[0] == "strict":
+                return True
+        return False
+
+    return all(once(j) for j in s.multiplied.values())
 
 
 def _merges_nothing(s: SelectInfo) -> bool:

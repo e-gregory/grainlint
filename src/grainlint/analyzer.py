@@ -176,8 +176,6 @@ class SelectInfo:
     passes: bool = field(default=False, repr=False, compare=False)
     feeds: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
     single_source: bool = field(default=False, repr=False, compare=False)
-    #: QUALIFY, DISTINCT ON or LIMIT picks some of the joined rows
-    picks: bool = field(default=False, repr=False, compare=False)
     #: output column -> the source columns it is computed from
     out_deps: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
     #: output columns whose value is made up in this SELECT, after its joins (``ROW_NUMBER()``, ``RANDOM()``)
@@ -996,10 +994,6 @@ class Analyzer:
     def _lineage(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo) -> None:
         """Record where the output columns come from, for :mod:`grainlint.intent`."""
         sinfo.passes = not sinfo.collapses
-        distinct = sel.args.get("distinct")
-        sinfo.picks = bool(
-            sel.args.get("qualify") or sel.args.get("limit") or (distinct is not None and distinct.args.get("on"))
-        )
         sinfo.feeds = {alias: s.fid for alias, s in scope.sources.items() if s.fid is not None}
         sinfo.single_source = len(scope.sources) == 1
         sinfo.multiplied = dict(scope.multiplied)
@@ -1043,7 +1037,9 @@ class Analyzer:
             parts = [self._term(scope, p) for p in (over.args.get("partition_by") or [])]
             if parts and scope.props.is_strict_key(parts):
                 continue  # partitions of one row
-            for value in _addends(func.this if func.this is not None else func):
+            arg = func.this if func.this is not None else func
+            # an average of differences (``i.shipped_at - o.ordered_at``) is one of values of the lines
+            for value in [arg] if isinstance(func, exp.Avg) else _addends(arg):
                 columns = scope.columns_of(self._einfo(scope, value).deps)
                 if columns:
                     sinfo.window_sums.append(columns)
@@ -2900,20 +2896,28 @@ def _additive(n: exp.Expr) -> bool:
 
 def _addends(n: exp.Expr) -> Iterator[exp.Expr]:
     """The values a sum of ``n`` adds up: both sides of ``a + b``, the results of a CASE (not its conditions)."""
+    parts: list[exp.Expr | None] = []
     if isinstance(n, (exp.Add, exp.Sub)):
         parts = [n.this, n.expression]
-    elif isinstance(n, (exp.Paren, exp.Neg, exp.Cast)):
+    elif isinstance(n, (exp.Paren, exp.Neg, exp.Cast, exp.Round)):
         parts = [n.this]
+    elif isinstance(n, exp.Coalesce):
+        parts = [n.this, *n.expressions]
     elif isinstance(n, exp.Case):
         parts = [*(i.args.get("true") for i in n.args.get("ifs") or ()), n.args.get("default")]
     elif isinstance(n, exp.If):
         parts = [n.args.get("true"), n.args.get("false")]
-    else:
+    elif isinstance(n, (exp.Mul, exp.Div)) and n.expression.find(exp.Column) is None:
+        parts = [n.this]
+    elif isinstance(n, exp.Mul) and n.this.find(exp.Column) is None:
+        parts = [n.expression]
+    values = [p for p in parts if p is not None]
+    # ``CASE WHEN o.status = 'x' THEN 1 END`` counts what its condition reads
+    if not any(p.find(exp.Column) for p in values):
         yield n
         return
-    for p in parts:
-        if p is not None:
-            yield from _addends(p)
+    for p in values:
+        yield from _addends(p)
 
 
 def _is_row_number(node: exp.Expr | None) -> bool:

@@ -529,6 +529,11 @@ def test_ctes_that_read_each_other_many_times_are_followed_no_further_than_is_wo
         ("case when i.line_no > 0 then o.amount end", False),
         ("case when o.customer_id = 1 then i.qty else 0 end", True),
         ("i.qty * (o.amount + 1)", True),
+        # a count written with constants counts what its condition reads
+        ("case when o.customer_id = 1 then 1 else 0 end", False),
+        ("case when i.qty > 1 then 1 else 0 end", True),
+        ("round((o.amount + i.qty) / 2, 2)", False),
+        ("coalesce(i.qty * o.amount, 0) * 1.0", True),
     ],
 )
 def test_each_term_of_a_window_sum_counts(value, intended):
@@ -536,10 +541,27 @@ def test_each_term_of_a_window_sum_counts(value, intended):
     assert got == [("i", "info", "matches") if intended else ("i", "warning", None)]
 
 
-def test_a_step_that_picks_one_copy_makes_the_sum_right():
+def test_an_average_of_differences_is_one_of_the_lines():
+    sql = f"select i.line_uid, avg(i.qty - o.amount) over () as t from {JOINED}"
+    assert intents(sql, "line_uid") == [("i", "info", "matches")]
+
+
+@pytest.mark.parametrize(
+    "columns, tail, one_copy",
+    [
+        ("", "qualify row_number() over (partition by o.order_id order by i.line_no) = 1", True),
+        ("distinct on (o.order_id)", "", True),
+        ("", "qualify row_number() over (partition by i.line_uid order by i.qty) = 1", False),
+        ("", "qualify count(*) over (partition by o.order_id) > 1", False),
+        ("distinct on (i.line_uid)", "", False),
+        ("", "limit 1000", False),
+        ("distinct", "", False),
+    ],
+)
+def test_only_a_step_that_leaves_one_copy_makes_the_sum_right(columns, tail, one_copy):
     sql = (
-        f"with j as (select o.order_id, i.line_uid, o.amount as x from {JOINED} "
-        "qualify row_number() over (partition by o.order_id order by i.line_no) = 1) "
+        f"with j as (select {columns} o.order_id, i.line_uid, i.qty, o.amount as x from {JOINED} {tail}) "
         "select order_id, line_uid, sum(x) over () as t from j"
     )
-    assert intents(sql, "line_uid") == [("i", "info", "matches")]
+    got = intents(sql, "line_uid")
+    assert [severity for _, severity, _ in got] == ["info" if one_copy else "warning"]

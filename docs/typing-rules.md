@@ -335,9 +335,11 @@ each fan-out join `j` in a SELECT `S` is judged (`src/grainlint/intent.py`):
   on, counts `o.amount` once per copy however right the number of rows is. `GL05` does not look at
   windows, so the fan-out stays a warning. As for `GL05`, a product with
   a value of the lines (`SUM(i.qty * o.amount) OVER (…)`, a share of revenue) is a value of the line
-  and does not count. The terms of `o.amount + i.qty` and the results of a CASE are looked at one by one,
-  in the SELECT of the window; conditions (CASE, FILTER) are not, so a sum that keeps one copy by a
-  condition on the lines stays a warning too.
+  and does not count. The terms of a sum (`o.amount + i.qty`) and the results of a CASE are looked at
+  one by one, in the SELECT of the window; an average is not split. Conditions (CASE, FILTER) are
+  ignored unless the CASE only counts, so a sum that keeps one copy by a condition on the lines stays
+  a warning too. A step in between that leaves one row per row of the repeated side (`QUALIFY`,
+  `DISTINCT ON`) makes the sum right.
 * I-BREAK needs both directions: `D⁺ ⊇ K` (the declared key identifies one row of the repeated
   side) and `K⁺ ⊇ D` (every declared column follows from that row, so its copies agree on `D`),
   and `D` must not be a key of the rows right after `j` (then some later join is the one).
