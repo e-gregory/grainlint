@@ -1039,7 +1039,7 @@ class Analyzer:
                 continue  # partitions of one row
             arg = func.this if func.this is not None else func
             # an average of differences (``i.shipped_at - o.ordered_at``) is one of values of the lines
-            for value in [arg] if isinstance(func, exp.Avg) else _addends(arg):
+            for value in _addends(arg, terms=not isinstance(func, exp.Avg)):
                 columns = scope.columns_of(self._einfo(scope, value).deps)
                 if columns:
                     sinfo.window_sums.append(columns)
@@ -2894,10 +2894,13 @@ def _additive(n: exp.Expr) -> bool:
     return isinstance(n, exp.CountIf)
 
 
-def _addends(n: exp.Expr) -> Iterator[exp.Expr]:
-    """The values a sum of ``n`` adds up: both sides of ``a + b``, the results of a CASE (not its conditions)."""
+def _addends(n: exp.Expr, terms: bool = True) -> Iterator[exp.Expr]:
+    """The values a sum of ``n`` adds up: both sides of ``a + b``, the results of a CASE (not its conditions).
+
+    Without ``terms``, ``a + b`` is one value.
+    """
     parts: list[exp.Expr | None] = []
-    if isinstance(n, (exp.Add, exp.Sub)):
+    if terms and isinstance(n, (exp.Add, exp.Sub)):
         parts = [n.this, n.expression]
     elif isinstance(n, (exp.Paren, exp.Neg, exp.Cast, exp.Round)):
         parts = [n.this]
@@ -2917,7 +2920,7 @@ def _addends(n: exp.Expr) -> Iterator[exp.Expr]:
         yield n
         return
     for p in values:
-        yield from _addends(p)
+        yield from _addends(p, terms)
 
 
 def _is_row_number(node: exp.Expr | None) -> bool:

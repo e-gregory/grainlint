@@ -544,24 +544,33 @@ def test_each_term_of_a_window_sum_counts(value, intended):
 def test_an_average_of_differences_is_one_of_the_lines():
     sql = f"select i.line_uid, avg(i.qty - o.amount) over () as t from {JOINED}"
     assert intents(sql, "line_uid") == [("i", "info", "matches")]
+    sql = f"select i.line_uid, avg(case when i.qty > 1 then o.amount end) over () as t from {JOINED}"
+    assert intents(sql, "line_uid") == [("i", "warning", None)]
 
 
 @pytest.mark.parametrize(
-    "columns, tail, one_copy",
+    "columns, tail",
     [
-        ("", "qualify row_number() over (partition by o.order_id order by i.line_no) = 1", True),
-        ("distinct on (o.order_id)", "", True),
-        ("", "qualify row_number() over (partition by i.line_uid order by i.qty) = 1", False),
-        ("", "qualify count(*) over (partition by o.order_id) > 1", False),
-        ("distinct on (i.line_uid)", "", False),
-        ("", "limit 1000", False),
-        ("distinct", "", False),
+        ("", "qualify row_number() over (partition by i.line_uid order by i.qty) = 1"),
+        ("", "qualify count(*) over (partition by o.order_id) > 1"),
+        ("distinct on (i.line_uid)", ""),
+        ("", "limit 1000"),
+        ("distinct", ""),
     ],
 )
-def test_only_a_step_that_leaves_one_copy_makes_the_sum_right(columns, tail, one_copy):
+def test_a_step_that_drops_other_rows_does_not_make_the_sum_right(columns, tail):
     sql = (
         f"with j as (select {columns} o.order_id, i.line_uid, i.qty, o.amount as x from {JOINED} {tail}) "
         "select order_id, line_uid, sum(x) over () as t from j"
     )
-    got = intents(sql, "line_uid")
-    assert [severity for _, severity, _ in got] == ["info" if one_copy else "warning"]
+    assert intents(sql, "line_uid") == [("i", "warning", None)]
+
+
+def test_a_sum_after_a_step_that_drops_the_copies_of_another_join():
+    sql = (
+        f"with a as (select o.order_id, o.amount, i.line_uid from {JOINED}), "
+        "b as (select a.line_uid, a.amount, t.line_uid as tag from a join items t on t.order_id = a.order_id "
+        "qualify row_number() over (partition by a.line_uid order by t.line_no) = 1) "
+        "select a.line_uid, sum(b.amount) over () as t from a join b on b.line_uid = a.line_uid"
+    )
+    assert intents(sql, "line_uid")[0][1:] == ("warning", None)
