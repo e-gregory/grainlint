@@ -30,6 +30,8 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
       - run: pip install -e ".[dev]"
+      # the replay benchmark's Spellbook and Cal-ITP SQL: not in this repository because of its licences
+      - run: python -m tests.replay.upstream
       - run: pytest -m "not slow and not browser" -q
         env:
           HYPOTHESIS_PROFILE: ci

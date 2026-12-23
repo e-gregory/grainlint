@@ -372,6 +372,7 @@ model's inferred grain is the catalog entry its children see.
 | `dbt_utils.unique_combination_of_columns` | lax key on the combination |
 | `not_null` test | `N` |
 | model contract constraints (`primary_key`, `unique`) | facts only with `--trust-constraints`; otherwise checked like declarations |
+| `meta.grain`, `meta.primary_key`, `meta.unique_key` naming columns (models, snapshots, seeds, sources) | checked like declarations; with `--trust-documented-grain` also a lax key, basis `meta:<model>(…)`. Not used when a named column is known not to exist, or when `grain` is a bare word that is no known column (it may be prose), or on a snapshot when it leaves out `dbt_valid_from` and `dbt_scd_id` (the table repeats it once per version), or when a fan-out join in the model itself (its full-refresh render) can repeat it |
 | incremental model, merge strategy, `unique_key` | key of the table, basis `incremental merge on unique_key` when the batch query proves it, else `config:<model>.unique_key (not proven for a batch)`. Disable with `--no-trust-unique-key` |
 | incremental model without a merge key | per-run keys do not carry over to the table |
 | incremental model, a column that the full-refresh and the incremental render both write as the same literal | a constant (and NOT NULL) column of the table: the value is in the SQL, not in the data. A value fixed only within a run (`WHERE day = (SELECT MAX(day) …)`, `CURRENT_DATE`) has no literal and is not kept. Other dependencies of the batch query are not facts of the table |
@@ -416,7 +417,7 @@ taken as facts for *downstream* models; for the model itself each test gets a ve
 |---|---|
 | `proven` | the model's SQL and its upstream facts imply the test. It cannot fail while the upstream tests pass, so it is safe to skip |
 | `implied` | implied only together with another test on the same model. Of such a group, one test must stay |
-| `declared` | restates an incremental `unique_key` the batch query does not prove. It is the only check of that key: keep it |
+| `declared` | restates an incremental `unique_key` the batch query does not prove. It is the only check of that key: keep it. Also any test that is `unproven` without `--trust-documented-grain` and follows with it: nothing else checks that claim. The project is analysed both ways to tell. Trusting one likewise never reports another declared key as wrong; what it says about joins (fan-out, a join that breaks a declared grain, double counting) is reported like any fact |
 | `unproven` | the analysis cannot derive it. The test is doing real work |
 | `conditional` | the test has a `where` filter and was not evaluated |
 

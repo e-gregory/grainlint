@@ -236,13 +236,30 @@ warehouse; models rendered that way say so in their notes.
 Tests switched off with `enabled: false` are not facts, so the grains they assert are
 unknown; the report warns when a project has any. `--use-disabled-tests` takes them as facts.
 
+Some projects write the grain of a model in its `meta`, which dbt itself ignores:
+
+```yaml
+models:
+  - name: orders
+    config:
+      meta:
+        grain: [order_id]        # or primary_key / unique_key; a single name works too
+```
+
+By default this is only checked against the inferred grain. `--trust-documented-grain` also
+takes it as a fact for everything downstream, on models, sources and seeds. Text that names no
+columns (`grain: one row per order`) is ignored, but a single word in `primary_key` or
+`unique_key` is read as a column name. A note is not trusted when a fan-out join in the
+model itself can repeat it (add a `unique` test if it does hold); the report lists such notes. Nothing verifies such a note, so a test that
+follows only from one is `declared`, never redundant.
+
 Each `unique` test gets a verdict:
 
 | verdict | what to do |
 |---|---|
 | `proven` | the SQL and the upstream tests imply it. Safe to skip |
 | `implied` | follows from another test on the same model. Keep one of the group |
-| `declared` | restates an incremental `unique_key` the query does not prove. Keep it |
+| `declared` | restates an incremental `unique_key` the query does not prove, or rests on a trusted documented grain. Keep it |
 | `unproven` | the test is doing real work. Keep it |
 | `conditional` | has a `where` filter; not evaluated |
 
@@ -449,6 +466,7 @@ pytest                                   # everything fast: about 1,200 tests, u
 pytest -m "slow or not slow"             # + the dbt build and the long fuzz run
 pytest tests/soundness -m slow           # the long fuzz run alone
 pytest tests/realdata -m realdata        # a public dbt project built on real data (network)
+python -m tests.replay.upstream          # download the replay benchmark's Spellbook and Cal-ITP SQL
 python -m tests.replay                   # scorecard of the historical-bug replay benchmark
 HYPOTHESIS_PROFILE=ci pytest             # fixed seeds, as in CI
 ```
@@ -463,7 +481,7 @@ The tests are layered, each layer checking the one below it from further away:
 | dbt | `tests/dbt` | manifest loading, Jinja rendering, test verdicts; an end-to-end run that builds the fixture project with dbt-duckdb and checks every inferred key against the built tables |
 | interfaces | `tests/cli`, `tests/sqlfluff` | the CLI (GitHub annotations and `--changed-only` in a scratch git repository) and the plugin through SQLFluff's own linter |
 | corpus | `tests/corpus` | 98 real models from GitLab's project: golden output, and metamorphic properties that need no expected answer (wrapping a query keeps its grain; hiding a fact never proves more) |
-| replay | `tests/replay` | 73 maintainer-fixed duplicate-row bugs from Spellbook, Cal-ITP, Fivetran packages and bigquery-etl, replayed offline before and after each fix (15 held out from tuning). A bug caught today must stay caught, and the fixed versions may not gain warnings; see `tests/replay/README.md` |
+| replay | `tests/replay` | 73 maintainer-fixed duplicate-row bugs from Spellbook, Cal-ITP, Fivetran packages and bigquery-etl, replayed before and after each fix (15 held out from tuning). The SQL of 48 of them is downloaded, not included. A bug caught today must stay caught, and the fixed versions may not gain warnings; see `tests/replay/README.md` |
 | real data | `tests/realdata` | a public dbt project (matsonj/nba-monte-carlo, real NBA and NFL data) built with dbt-duckdb: every inferred key, NOT NULL and dependency is checked on the built tables and on each CTE, and every join called many-to-one or one-to-one is run on the real inputs (`-m realdata`) |
 | browser | `tests/browser` | the playground in headless Chromium with Playwright (`-m browser`, needs `playground/vendor`) |
 
@@ -498,5 +516,6 @@ in `pyproject.toml`. A `# noqa` or `# type: ignore` names its code and says why.
 
 MIT, as declared in `pyproject.toml`. The GitLab SQL under `tests/corpus/gitlab` and the lineage data under
 `playground/data/gitlab` derive from GitLab's MIT-licensed analytics project; see the
-licence file next to the corpus. The replay fixtures under `tests/replay` keep the licences of their
-sources (BSL 1.1 / GPL-3.0, AGPL-3.0, Apache-2.0, MPL-2.0); see `tests/replay/README.md`.
+licence file next to the corpus. The Fivetran and bigquery-etl fixtures under `tests/replay` keep
+the licences of their sources (Apache-2.0 and MPL-2.0). The SQL of Spellbook (BUSL-1.1 / GPL-3.0) and Cal-ITP
+(AGPL-3.0) is not in this repository: the benchmark downloads it on request. See `tests/replay/README.md`.

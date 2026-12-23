@@ -4,6 +4,8 @@ Every case is a merged pull request in a public project whose purpose was to fix
 rows, a fan-out join, double counting or a bad merge key. ``fixtures/<case>/`` holds the
 pre-fix and post-fix versions: a pruned dbt manifest (``pre.json.gz``, ``post.json.gz``, see
 :mod:`tests.replay.fixture`) or the SQL files (``pre/*.sql``, ``post/*.sql``).
+The SQL of Spellbook and Cal-ITP is not in this repository: ``python -m tests.replay.upstream``
+downloads it (see :mod:`tests.replay.upstream`), and without it only the other cases run.
 ``cases.yaml`` says where the bug is (the *locators*); ``expected.json`` records the verdicts
 grainlint currently reaches, which ``test_replay.py`` holds it to.
 
@@ -43,7 +45,8 @@ from grainlint.analyzer import Analysis, Analyzer, Options
 from grainlint.dbt import analyze_manifest, load_manifest
 from grainlint.diagnostics import join_diagnostic
 
-from .fixture import read
+from .fixture import read, read_raw
+from .upstream import FETCH, REPOS, blobs, cached
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -128,7 +131,10 @@ class Result:
     seconds: float
 
     def to_dict(self) -> dict[str, Any]:
-        return {"verdict": self.verdict, "evidence": [str(f) for f in self.evidence],
+        # the messages quote join conditions: for code this repository may not carry, only say where
+        restricted = self.case.source in REPOS
+        evidence = [f"{f.model}:{f.line or '-'} {f.code}" if restricted else str(f) for f in self.evidence]
+        return {"verdict": self.verdict, "evidence": evidence,
                 "post_alarms": len(self.alarms)}  # fmt: skip
 
 
@@ -147,6 +153,13 @@ def load_cases(path: str = CASES) -> list[Case]:
                         assume_relations_exist=bool(c.get("assume_relations_exist")),
                         out_of_scope=bool(c.get("out_of_scope")), note=c.get("note") or ""))  # fmt: skip
     return out
+
+
+def available(case: Case) -> bool:
+    """Whether the case can run: all of its SQL is in this repository or has been downloaded."""
+    if case.kind == "sql":
+        return True
+    return all(cached(b) for ph in ("pre", "post") for b in blobs(read_raw(os.path.join(case.dir, f"{ph}.json.gz"))))
 
 
 # --------------------------------------------------------------------------- findings
@@ -384,10 +397,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("-o", "--output", help="also write the scorecard (markdown) to this file")
     p.add_argument("-j", "--jobs", type=int, help="processes (default: up to 4)")
     args = p.parse_args(argv)
-    cases = [c for c in load_cases() if not args.cases or c.id in args.cases]
+    selected = [c for c in load_cases() if not args.cases or c.id in args.cases]
+    cases = [c for c in selected if available(c)]
+    if len(cases) < len(selected):
+        print(f"{len(selected) - len(cases)} of {len(selected)} cases need upstream SQL that is not downloaded: "
+              f"run {FETCH}", file=sys.stderr)  # fmt: skip
+        if args.update or not cases:
+            return 2
     t = time.time()
     results = run_all(cases, args.config or tuple(CONFIGS), args.jobs)
     card = scorecard(results, verbose=bool(args.cases))
+    if len(cases) < len(selected):
+        card = f"{len(cases)} of {len(selected)} cases; for the others run {FETCH}\n\n{card}"
     print(card)
     if args.show:
         for config, rs in results.items():
