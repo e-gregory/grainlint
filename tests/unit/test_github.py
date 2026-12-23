@@ -581,6 +581,19 @@ def test_a_test_added_in_yaml_changes_the_model(tmp_path, monkeypatch):
     m = Mini()
     m.model("lines", "select 1 as order_id")
     next(iter(m.data["nodes"].values()))["patch_path"] = "p://models/s.yml"
-    r = next(iter(analyze_manifest(m.data).models()))
-    assert model_changed(r, "", Changes(str(tmp_path), {"models/s.yml": [(8, 8)]}))
-    assert not model_changed(r, "", Changes(str(tmp_path), {"models/s.yml": [(3, 3)]}))
+    pa = analyze_manifest(m.data)
+    r = next(iter(pa.models()))
+    assert model_changed(pa, r, "", Changes(str(tmp_path), {"models/s.yml": [(8, 8)]}))
+    assert not model_changed(pa, r, "", Changes(str(tmp_path), {"models/s.yml": [(3, 3)]}))
+    r.node.package_name = "a_package"  # its YAML file is another one, of the same name
+    assert not model_changed(pa, r, "", Changes(str(tmp_path), {"models/s.yml": [(8, 8)]}))
+
+
+def test_a_stray_carriage_return_loses_no_later_file(repo):
+    (repo / "a.sql").write_bytes(b"select 1\r\r\n  , 2\r\r\n  , 3\r\r\n")
+    (repo / "z.sql").write_text("1\n2\n3\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "line ends")
+    (repo / "a.sql").write_bytes(b"select 1\r\r\n  , 5\r\r\n  , 3\r\r\n")
+    (repo / "z.sql").write_text("1\n2\nthree\n")
+    assert Changes.since("HEAD", str(repo)).files == {"a.sql": [(2, 2)], "z.sql": [(3, 3)]}

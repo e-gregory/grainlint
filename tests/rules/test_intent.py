@@ -519,3 +519,27 @@ def test_ctes_that_read_each_other_many_times_are_followed_no_further_than_is_wo
     start = time.monotonic()
     judge_fanouts(a, [declared])
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    "value, intended",
+    [
+        ("o.amount + i.qty", False),
+        ("-(o.amount - coalesce(i.qty, 0))", False),
+        ("case when i.line_no > 0 then o.amount end", False),
+        ("case when o.customer_id = 1 then i.qty else 0 end", True),
+        ("i.qty * (o.amount + 1)", True),
+    ],
+)
+def test_each_term_of_a_window_sum_counts(value, intended):
+    got = intents(f"select i.line_uid, sum({value}) over () as t from {JOINED}", "line_uid")
+    assert got == [("i", "info", "matches") if intended else ("i", "warning", None)]
+
+
+def test_a_step_that_picks_one_copy_makes_the_sum_right():
+    sql = (
+        f"with j as (select o.order_id, i.line_uid, o.amount as x from {JOINED} "
+        "qualify row_number() over (partition by o.order_id order by i.line_no) = 1) "
+        "select order_id, line_uid, sum(x) over () as t from j"
+    )
+    assert intents(sql, "line_uid") == [("i", "info", "matches")]

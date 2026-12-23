@@ -213,11 +213,11 @@ def _summed_joins(a: Analysis) -> set[int]:
     Such a sum counts a value once per copy, however right the number of rows is.
     """
     starts = [(q, columns) for q in a.queries if q.reaches_output for columns in q.window_sums]
-    # a value computed from the lines too (``i.qty * o.amount``) is a value of the line: copies of the
-    # order make no copy of it.  As for GL05, everything the value is read from has to be repeated
+    # a product with a value of the lines (``i.qty * o.amount``) is a value of the line: copies of the
+    # order make no copy of it (the terms of a sum are looked at one by one).  As for GL05, everything the value is read from has to be repeated
     return {
         id(q.multiplied[alias])
-        for q, aliases in _sources(a, starts)
+        for q, aliases in _sources(a, starts, picked=False)
         if aliases <= q.multiplied.keys()
         for alias in aliases
     }
@@ -237,9 +237,12 @@ def _padded(a: Analysis, d: Declared) -> bool:
 
 
 def _sources(
-    a: Analysis, starts: Iterable[tuple[SelectInfo, frozenset[str]]]
+    a: Analysis, starts: Iterable[tuple[SelectInfo, frozenset[str]]], *, picked: bool = True
 ) -> Iterator[tuple[SelectInfo, frozenset[str]]]:
-    """Follow source columns back through what they are computed from: each SELECT on the way, and the aliases read there."""
+    """Follow source columns back through what they are computed from: each SELECT on the way, and the aliases read there.
+
+    Without ``picked``, not through a SELECT that picks some of its rows (it may have dropped the copies).
+    """
     by_fid = _by_fid(a)
     todo = list(starts)
     seen = set()
@@ -248,7 +251,7 @@ def _sources(
         if (id(q), columns) in seen:
             continue
         seen.add((id(q), columns))
-        if len(seen) > _MAX_WAYS:
+        if len(seen) > 10 * _MAX_WAYS:
             raise _TooManyWays
         aliases = frozenset(c.partition(".")[0] for c in columns)
         yield q, aliases
@@ -257,12 +260,12 @@ def _sources(
             todo += [
                 (p, frozenset().union(*(p.out_deps.get(_local(a, p, c), frozenset()) for c in read)))
                 for p in by_fid.get(q.feeds[alias], ())
-                if p.passes or _merges_nothing(p)
+                if p.passes or (_merges_nothing(p) and (picked or not p.picks))
             ]
 
 
 def _merges_nothing(s: SelectInfo) -> bool:
-    """Does the DISTINCT or GROUP BY of ``s`` leave the joined rows as they are, one output row for each?"""
+    """Does the DISTINCT or GROUP BY of ``s`` leave the joined rows as they are, merging no two of them?"""
     return s.collapses and s.joined_props is not None and s.joined_props.key_status(s.out_terms.values()) is not None
 
 

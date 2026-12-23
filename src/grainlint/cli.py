@@ -229,7 +229,9 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         # a check on a pull request fails for what it reports, not for what was there before
         from .github import model_changed
 
-        redundant = "redundant-test" in fail and any(model_changed(r, root, changes) for r, _ in pa.redundant_tests())
+        redundant = "redundant-test" in fail and any(
+            model_changed(pa, r, root, changes) for r, _ in pa.redundant_tests()
+        )
         return 1 if fail & reported or redundant else 0
     c = pa.summary()["join_cardinality"]
     failed = (

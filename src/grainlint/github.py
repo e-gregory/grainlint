@@ -260,7 +260,7 @@ def project_annotations(
     """
     out: list[Annotation] = []
     for r in pa.models():
-        if not r.node.path or (pa.manifest.project_name and r.node.package_name not in ("", pa.manifest.project_name)):
+        if not _in_project(pa, r):
             continue
         file = os.path.normpath(os.path.join(root, r.node.path)).replace(os.sep, "/")
         raw = r.node.raw_code or ""
@@ -279,8 +279,16 @@ def project_annotations(
     return out
 
 
-def model_changed(r: ModelResult, root: str, changes: Changes, cwd: str = ".") -> bool:
-    """Was the file of a model changed, or its entry in a YAML file?"""
+def _in_project(pa: ProjectAnalysis, r: ModelResult) -> bool:
+    """Is the model one of the project's own, not a package's?"""
+    own = pa.manifest.project_name
+    return bool(r.node.path) and (not own or r.node.package_name in ("", own))
+
+
+def model_changed(pa: ProjectAnalysis, r: ModelResult, root: str, changes: Changes, cwd: str = ".") -> bool:
+    """Was the file of a model of the project changed, or its entry in a YAML file?"""
+    if not _in_project(pa, r):
+        return False
     file = os.path.join(root, r.node.path)
     return _model_changed(file, _yaml_entry(root, r.node.patch_path, r.node.name), changes, cwd)
 
@@ -295,7 +303,7 @@ def _yaml_entry(root: str, patch_path: str, model: str) -> tuple[str, int, int] 
         return None
     file = os.path.normpath(os.path.join(root, patch_path)).replace(os.sep, "/")
     try:
-        with open(file, encoding="utf-8", errors="replace") as fh:
+        with open(file, encoding="utf-8-sig", errors="replace") as fh:
             lines = fh.read().split("\n")
     except OSError:
         return file, 1, 10**9
@@ -416,7 +424,7 @@ def parse_diff(diff: str) -> dict[str, list[tuple[int, int]]]:
     at = 0  # the next line of the new side
     run: int | None = None  # where the run of changed lines being read began
     for line in diff.split("\n"):
-        if (old or new) and line[:1] in ("+", "-", " ", ""):
+        if (old > 0 or new > 0) and line[:1] in ("+", "-", " ", ""):
             changed = line[:1] in ("+", "-")
             if changed and run is None:
                 run = at
@@ -428,7 +436,7 @@ def parse_diff(diff: str) -> dict[str, list[tuple[int, int]]]:
             if line[:1] != "-":
                 new -= 1
                 at += 1
-            if run is not None and not (old or new):
+            if run is not None and old <= 0 and new <= 0:
                 current.append(_changed_lines(run, at))
                 run = None
         elif line.startswith("+++ "):
@@ -459,15 +467,15 @@ def _git(args: Sequence[str], cwd: str) -> str:
             ["git", "-c", "core.quotePath=true", *args],  # noqa: S607 - git from PATH
             cwd=cwd or ".",
             capture_output=True,
-            encoding="utf-8",
-            errors="surrogateescape",  # a diff has the bytes of every changed file, in whatever encoding
             check=False,
         )
     except OSError as e:
         raise ValueError(f"git is not available: {e}") from e
+    # a diff has the bytes of every changed file, in whatever encoding; a lone CR is no line end to git
+    out, err = (b.decode("utf-8", "surrogateescape") for b in (p.stdout, p.stderr))
     if p.returncode != 0:
-        raise ValueError(f"git {' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}")
-    return p.stdout
+        raise ValueError(f"git {' '.join(args)} failed: {err.strip() or out.strip()}")
+    return out
 
 
 def repo_root(cwd: str = ".") -> str | None:

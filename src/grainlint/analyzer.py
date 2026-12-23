@@ -25,7 +25,7 @@ from .relation import Catalog, Hidden, RelType, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from .conventions import Conventions
     from .props import Cols
@@ -176,11 +176,13 @@ class SelectInfo:
     passes: bool = field(default=False, repr=False, compare=False)
     feeds: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
     single_source: bool = field(default=False, repr=False, compare=False)
+    #: QUALIFY, DISTINCT ON or LIMIT picks some of the joined rows
+    picks: bool = field(default=False, repr=False, compare=False)
     #: output column -> the source columns it is computed from
     out_deps: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
     #: output columns whose value is made up in this SELECT, after its joins (``ROW_NUMBER()``, ``RANDOM()``)
     made_up: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
-    #: the source columns each additive window aggregate (``SUM(x) OVER ...``) adds up
+    #: the source columns of each value an additive window aggregate (``SUM(x) OVER ...``) adds up
     window_sums: list[frozenset[str]] = field(default_factory=list, repr=False, compare=False)
     #: alias -> the join that repeats its rows
     multiplied: dict[str, JoinInfo] = field(default_factory=dict, repr=False, compare=False)
@@ -994,6 +996,10 @@ class Analyzer:
     def _lineage(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo) -> None:
         """Record where the output columns come from, for :mod:`grainlint.intent`."""
         sinfo.passes = not sinfo.collapses
+        distinct = sel.args.get("distinct")
+        sinfo.picks = bool(
+            sel.args.get("qualify") or sel.args.get("limit") or (distinct is not None and distinct.args.get("on"))
+        )
         sinfo.feeds = {alias: s.fid for alias, s in scope.sources.items() if s.fid is not None}
         sinfo.single_source = len(scope.sources) == 1
         sinfo.multiplied = dict(scope.multiplied)
@@ -1037,9 +1043,10 @@ class Analyzer:
             parts = [self._term(scope, p) for p in (over.args.get("partition_by") or [])]
             if parts and scope.props.is_strict_key(parts):
                 continue  # partitions of one row
-            columns = scope.columns_of(self._einfo(scope, func.this if func.this is not None else func).deps)
-            if columns:
-                sinfo.window_sums.append(columns)
+            for value in _addends(func.this if func.this is not None else func):
+                columns = scope.columns_of(self._einfo(scope, value).deps)
+                if columns:
+                    sinfo.window_sums.append(columns)
 
     def _prescan(self, sel: exp.Select, scope: _Scope) -> None:
         for e in sel.expressions:
@@ -2889,6 +2896,24 @@ def _additive(n: exp.Expr) -> bool:
         return arg is not None and not isinstance(arg, (exp.Star, exp.Distinct)) and _literal(arg) is None \
             and n.find(exp.Distinct) is None  # fmt: skip
     return isinstance(n, exp.CountIf)
+
+
+def _addends(n: exp.Expr) -> Iterator[exp.Expr]:
+    """The values a sum of ``n`` adds up: both sides of ``a + b``, the results of a CASE (not its conditions)."""
+    if isinstance(n, (exp.Add, exp.Sub)):
+        parts = [n.this, n.expression]
+    elif isinstance(n, (exp.Paren, exp.Neg, exp.Cast)):
+        parts = [n.this]
+    elif isinstance(n, exp.Case):
+        parts = [*(i.args.get("true") for i in n.args.get("ifs") or ()), n.args.get("default")]
+    elif isinstance(n, exp.If):
+        parts = [n.args.get("true"), n.args.get("false")]
+    else:
+        yield n
+        return
+    for p in parts:
+        if p is not None:
+            yield from _addends(p)
 
 
 def _is_row_number(node: exp.Expr | None) -> bool:
