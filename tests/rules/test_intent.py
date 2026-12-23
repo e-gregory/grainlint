@@ -8,6 +8,8 @@ Everything else is left as it was.  ``src/grainlint/intent.py`` states the rule.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from grainlint import Analyzer, Catalog
@@ -288,3 +290,287 @@ def test_breaking_one_declared_grain_is_not_excused_by_matching_another():
     assert verdicts(LINES, "order_id", "order_id, line_no") == [("i", "warning", "breaks")]
     a = judged(LINES, "order_id, line_no", "order_id")
     assert "this breaks the declared grain (--grain): (order_id)" in a.joins[0].message
+
+
+# ----------------------------------------- the declared key says nothing about the join
+UNIQUE = Catalog.from_dict(
+    {
+        "orders": {"columns": ["order_id", "customer_id", "amount"], "keys": [["order_id"]]},
+        "items": {
+            "columns": ["order_id", "line_no", "line_uid", "qty"],
+            "keys": [["order_id", "line_no"], ["line_uid"]],
+        },
+        "payments": {"columns": ["payment_id", "order_id"], "keys": [["payment_id"]]},
+        "refunds": {"columns": ["refund_id", "order_id", "line_no"], "keys": [["refund_id"]]},
+    }
+)
+JOINED = "orders o join items i on i.order_id = o.order_id"
+
+
+def intents(sql: str, grain: str) -> list[tuple[str, str, str | None]]:
+    a = Analyzer(UNIQUE, "duckdb").analyze(sql)
+    assert a.error is None
+    declared = parse_grain(grain, "--grain")
+    assert declared is not None
+    judge_fanouts(a, [declared])
+    return [(j.right, j.severity, j.intent) for j in a.joins]
+
+
+@pytest.mark.parametrize(
+    "sql, grain",
+    [
+        # a number given to the joined rows is unique whatever the join did
+        (f"select row_number() over (order by o.order_id) as sk, o.order_id, o.amount from {JOINED}", "sk"),
+        (
+            f"with j as (select row_number() over (order by o.order_id) as sk, o.amount from {JOINED}) select * from j",
+            "sk",
+        ),
+        (f"select 'x' || cast(row_number() over (order by o.order_id) as varchar) as sk, o.amount from {JOINED}", "sk"),
+        (f"select row_number() over (order by o.order_id) as sk, o.amount from {JOINED} qualify sk < 100", "sk"),
+        (
+            f"select o.order_id, row_number() over (partition by o.order_id order by i.qty) as n from {JOINED}",
+            "order_id, n",
+        ),
+        # an outer join leaves the key NULL on every unmatched row
+        ("select o.order_id, p.payment_id from orders o left join payments p on p.order_id = o.order_id", "payment_id"),
+        (
+            "select o.order_id, p.payment_id from payments p right join orders o on p.order_id = o.order_id",
+            "payment_id",
+        ),
+        (
+            (
+                "with j as (select p.payment_id as x from orders o left join payments p on p.order_id = o.order_id) "
+                "select x as payment_id from j"
+            ),
+            "payment_id",
+        ),
+        (
+            (
+                f"select o.order_id, o.amount, r.refund_id from {JOINED} "
+                "left join refunds r on r.order_id = i.order_id and r.line_no = i.line_no"
+            ),
+            "refund_id",
+        ),
+        # a window adds the order's amount up once per line, here or in a later SELECT
+        (
+            f"select o.order_id, i.line_no, sum(o.amount) over (partition by o.customer_id) as spent from {JOINED}",
+            "order_id, line_no",
+        ),
+        (
+            (
+                f"with j as (select o.order_id, i.line_no, o.customer_id as c, o.amount * 2 as x from {JOINED}) "
+                "select order_id, line_no, sum(x) over (partition by c) as spent from j"
+            ),
+            "order_id, line_no",
+        ),
+        # the CTE has a column of the declared name, but the result's is another
+        (
+            (
+                "with j as (select o.order_id, p.payment_id as id, "
+                "row_number() over (partition by o.order_id order by p.payment_id) as rn "
+                "from orders o join payments p on p.order_id = o.order_id) select order_id as id from j where rn = 1"
+            ),
+            "id",
+        ),
+    ],
+)
+def test_a_declared_key_that_holds_whatever_was_joined_intends_nothing(sql, grain):
+    got = intents(sql, grain)
+    assert got
+    assert all((severity, intent) == ("warning", None) for _, severity, intent in got)
+
+
+@pytest.mark.parametrize(
+    "sql, grain",
+    [
+        # renamed on the way
+        (
+            f"with j as (select o.order_id as a, i.line_no as b from {JOINED}) select a as order_id, b as line_no from j",
+            "order_id, line_no",
+        ),
+        # the declared `id` is the CTE's line_uid, not the CTE's own `id`
+        (
+            f"with j as (select o.order_id as id, i.line_uid from {JOINED}) select line_uid as id, id as order_id from j",
+            "id",
+        ),
+        # branches of a UNION ALL line up by position
+        (
+            (
+                f"select 1 as src, o.order_id as a, i.line_no as b from {JOINED} union all "
+                f"select 2, o.order_id, i.line_no from {JOINED}"
+            ),
+            "src, a, b",
+        ),
+        # the key is read from the other side of a join on it
+        (
+            (
+                f"with j as (select o.order_id, i.line_no from {JOINED}) "
+                "select o2.order_id, j.line_no from orders o2 join j on j.order_id = o2.order_id"
+            ),
+            "order_id, line_no",
+        ),
+        # the unmatched rows are filtered out
+        (
+            (
+                "select o.order_id, p.payment_id from orders o left join payments p on p.order_id = o.order_id "
+                "where p.payment_id is not null"
+            ),
+            "payment_id",
+        ),
+        # a window over the values of the lines themselves counts each once
+        (
+            f"select o.order_id, i.line_no, sum(i.qty) over (partition by o.order_id) as q from {JOINED}",
+            "order_id, line_no",
+        ),
+    ],
+)
+def test_the_declared_key_is_followed_to_the_join_by_lineage(sql, grain):
+    got = intents(sql, grain)
+    assert got
+    assert all((severity, intent) == ("info", "matches") for _, severity, intent in got)
+
+
+def test_a_broken_grain_is_found_through_a_rename():
+    sql = f"with j as (select o.order_id as a, i.qty from {JOINED}) select a as order_id, qty from j"
+    assert intents(sql, "order_id") == [("i", "warning", "breaks")]
+
+
+SHARE = (
+    f"select i.line_uid, i.qty * o.amount / sum(i.qty * o.amount) over (partition by o.order_id) as share from {JOINED}"
+)
+
+
+def test_a_window_over_a_value_of_the_line_is_not_a_double_count():
+    # the share of revenue: the quantity makes the product a value of the line, whatever the price is repeated for
+    assert intents(SHARE, "line_uid") == [("i", "info", "matches")]
+
+
+@pytest.mark.parametrize(
+    "sql, grain",
+    [
+        # a CTE with a column list calls its columns something else
+        (
+            (
+                f"with j(sk, amt) as (select row_number() over (order by o.order_id) as rn, o.amount from {JOINED}) "
+                "select * from j"
+            ),
+            "sk",
+        ),
+        (
+            (
+                "with j(oid, pid) as (select o.order_id, p.payment_id from orders o "
+                "left join payments p on p.order_id = o.order_id) select * from j"
+            ),
+            "pid",
+        ),
+        (
+            (
+                f"with j(a, b, c, x) as (select o.order_id, i.line_no, o.customer_id, o.amount from {JOINED}) "
+                "select a, b, sum(x) over (partition by c) as t from j"
+            ),
+            "a, b",
+        ),
+        # an aggregate with a FILTER
+        (
+            (
+                "select o.order_id, i.line_no, sum(o.amount) filter (where i.qty > 0) over (partition by o.customer_id) as t "
+                f"from {JOINED}"
+            ),
+            "order_id, line_no",
+        ),
+        # a DISTINCT that merges nothing stands between the join and the sum, or the key
+        (
+            (
+                f"with j as (select distinct o.order_id, i.line_no, o.customer_id as c, o.amount as x from {JOINED}) "
+                "select order_id, line_no, sum(x) over (partition by c) as t from j"
+            ),
+            "order_id, line_no",
+        ),
+        (f"select * replace (row_number() over () as amount) from {JOINED}", "amount"),
+    ],
+)
+def test_what_repeats_or_makes_up_a_value_is_seen_through_the_syntax_around_it(sql, grain):
+    got = intents(sql, grain)
+    assert got
+    assert all(severity == "warning" for _, severity, _ in got)
+
+
+def test_a_named_window_is_resolved():
+    sql = f"select o.order_id, i.line_no, sum(o.amount) over w as t from {JOINED} window w as (partition by i.line_uid)"
+    assert intents(sql, "order_id, line_no") == [("i", "info", "matches")]
+
+
+def test_a_column_list_does_not_hide_a_legitimate_grain():
+    sql = f"with j(line_no, order_id) as (select o.order_id, i.line_no from {JOINED}) select * from j"
+    assert intents(sql, "order_id, line_no") == [("i", "info", "matches")]
+
+
+def test_ctes_that_read_each_other_many_times_are_followed_no_further_than_is_worth_it():
+    cols = [f"c{i}" for i in range(24)]
+    ctes = [f"j0 as (select o.order_id, i.line_no, {', '.join(f'o.amount as {c}' for c in cols)} from {JOINED})"]
+    for n in range(1, 25):
+        mixed = ", ".join(f"a.{c} + b.{cols[(k * 7 + n) % 24]} as {c}" for k, c in enumerate(cols))
+        on = "a.order_id = b.order_id and a.line_no = b.line_no"
+        ctes.append(f"j{n} as (select a.order_id, a.line_no, {mixed} from j{n - 1} a join j{n - 1} b on {on})")
+    sql = f"with {', '.join(ctes)} select order_id, line_no, sum(c0 + c1) over () as t from j24"
+    a = Analyzer(UNIQUE, "duckdb").analyze(sql)
+    declared = parse_grain("order_id, line_no")
+    assert declared is not None
+    start = time.monotonic()
+    judge_fanouts(a, [declared])
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    "value, intended",
+    [
+        ("o.amount + i.qty", False),
+        ("-(o.amount - coalesce(i.qty, 0))", False),
+        ("case when i.line_no > 0 then o.amount end", False),
+        ("case when o.customer_id = 1 then i.qty else 0 end", True),
+        ("i.qty * (o.amount + 1)", True),
+        # a count written with constants counts what its condition reads
+        ("case when o.customer_id = 1 then 1 else 0 end", False),
+        ("case when i.qty > 1 then 1 else 0 end", True),
+        ("round((o.amount + i.qty) / 2, 2)", False),
+        ("coalesce(i.qty * o.amount, 0) * 1.0", True),
+    ],
+)
+def test_each_term_of_a_window_sum_counts(value, intended):
+    got = intents(f"select i.line_uid, sum({value}) over () as t from {JOINED}", "line_uid")
+    assert got == [("i", "info", "matches") if intended else ("i", "warning", None)]
+
+
+def test_an_average_of_differences_is_one_of_the_lines():
+    sql = f"select i.line_uid, avg(i.qty - o.amount) over () as t from {JOINED}"
+    assert intents(sql, "line_uid") == [("i", "info", "matches")]
+    sql = f"select i.line_uid, avg(case when i.qty > 1 then o.amount end) over () as t from {JOINED}"
+    assert intents(sql, "line_uid") == [("i", "warning", None)]
+
+
+@pytest.mark.parametrize(
+    "columns, tail",
+    [
+        ("", "qualify row_number() over (partition by i.line_uid order by i.qty) = 1"),
+        ("", "qualify count(*) over (partition by o.order_id) > 1"),
+        ("distinct on (i.line_uid)", ""),
+        ("", "limit 1000"),
+        ("distinct", ""),
+    ],
+)
+def test_a_step_that_drops_other_rows_does_not_make_the_sum_right(columns, tail):
+    sql = (
+        f"with j as (select {columns} o.order_id, i.line_uid, i.qty, o.amount as x from {JOINED} {tail}) "
+        "select order_id, line_uid, sum(x) over () as t from j"
+    )
+    assert intents(sql, "line_uid") == [("i", "warning", None)]
+
+
+def test_a_sum_after_a_step_that_drops_the_copies_of_another_join():
+    sql = (
+        f"with a as (select o.order_id, o.amount, i.line_uid from {JOINED}), "
+        "b as (select a.line_uid, a.amount, t.line_uid as tag from a join items t on t.order_id = a.order_id "
+        "qualify row_number() over (partition by a.line_uid order by t.line_no) = 1) "
+        "select a.line_uid, sum(b.amount) over () as t from a join b on b.line_uid = a.line_uid"
+    )
+    assert intents(sql, "line_uid")[0][1:] == ("warning", None)

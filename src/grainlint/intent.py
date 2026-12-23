@@ -8,8 +8,10 @@ to have.  When that grain is declared (a dbt ``unique_key``, ``meta.grain``, a c
 ``matches``
     The rows the join produces are one per declared key, and they reach the result as they
     are.  The fan-out is how the query gets to its declared grain, so it is reported as
-    information.  Exactly: the declared key is proven for the result; it is proven for the
-    SELECT that contains the join; that SELECT does not group, aggregate or deduplicate (so
+    information.  Exactly: the declared key is proven for the result, and no outer join
+    fills it with NULLs that would leave rows without one; the part of it that comes from the SELECT that contains the join is proven there, without help from a
+    number that SELECT gives its rows (``ROW_NUMBER()`` is unique whatever was joined); no window
+    aggregate adds up the rows the join repeats; that SELECT does not group, aggregate or deduplicate (so
     the proof is about the joined rows, not about what a GROUP BY made of them); and its rows
     reach the result through SELECTs that do not group or deduplicate either.
 
@@ -37,9 +39,10 @@ from typing import TYPE_CHECKING
 from .relation import norm
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
 
     from .analyzer import Analysis, JoinInfo, SelectInfo
+    from .props import Props
     from .relation import RelType
 
 __all__ = ["Declared", "breaks_grain", "judge_fanouts", "parse_grain"]
@@ -76,7 +79,14 @@ def judge_fanouts(a: Analysis, declared: Sequence[Declared], result: RelType | N
     matched = 0
     if a.error or not declared:
         return 0
-    held = [d for d in declared if final.key_status(d.columns) is not None]
+    status = {d: final.key_status(d.columns) for d in declared}
+    # a key that an outer join fills with NULLs does not say "one row per key": the unmatched rows all have none
+    proven = [d for d in declared if (st := status[d]) is not None and (st[0] == "strict" or not _padded(a, d))]
+    traced = {d: _trace(a, d) for d in declared}
+    try:
+        summed = _summed_joins(a) if proven else set()
+    except _TooManyWays:
+        proven, summed = [], set()
     for s in a.selects:
         if not s.reaches_output:
             continue
@@ -85,7 +95,9 @@ def judge_fanouts(a: Analysis, declared: Sequence[Declared], result: RelType | N
                 continue
             # a declared grain the join breaks comes first: when two declarations disagree (a unique
             # test on one key, meta.grain on another), matching one does not excuse breaking the other
-            broken = next(((d, side) for d in declared if d not in held and (side := _broken_side(s, j, d))), None)
+            broken = next(
+                ((d, side) for d in declared if status[d] is None and (side := _broken_side(s, j, d, traced[d]))), None
+            )
             if broken is not None:
                 d, side = broken
                 j.intent, j.declared = "breaks", d.source
@@ -94,10 +106,16 @@ def judge_fanouts(a: Analysis, declared: Sequence[Declared], result: RelType | N
                     "and this join can repeat that row"
                 )
                 continue
-            hit = next((d for d in held if _one_row_per(s, d)), None)
+            if id(j) in summed:
+                continue
+            hit = next((d for d in proven if _one_row_per(s, traced[d])), None)
             if hit is not None:
                 j.intent, j.declared, j.severity = "matches", hit.source, "info"
-                j.message += f"; intended: the result is one row per {hit.text}, the declared grain ({hit.source})"
+                st = status[hit]
+                nulls = "" if st is not None and st[0] == "strict" else " (where that is not NULL)"
+                j.message += (
+                    f"; intended: the result is one row per {hit.text}{nulls}, the declared grain ({hit.source})"
+                )
                 matched += 1
     return matched
 
@@ -106,20 +124,166 @@ def breaks_grain(a: Analysis, d: Declared, result: RelType) -> bool:
     """Does a fan-out join of ``a`` break ``d``, as :func:`judge_fanouts` would say?  Ask before that marks the joins."""
     if a.error or result.key_status(d.columns) is not None:
         return False
+    traced = _trace(a, d)
     return any(
-        s.reaches_output and j.cardinality in _FANOUT and j.severity == "warning" and _broken_side(s, j, d) is not None
+        s.reaches_output
+        and j.cardinality in _FANOUT
+        and j.severity == "warning"
+        and _broken_side(s, j, d, traced) is not None
         for s in a.selects
         for j in s.joins
     )
 
 
-def _one_row_per(s: SelectInfo, d: Declared) -> bool:
+# --------------------------------------------------------------------------- lineage
+
+#: for each SELECT (by ``id``), one mapping per way its rows reach the result: declared column -> output
+#: column of the SELECT.  A declared column that does not come from the SELECT unchanged is left out
+_Traced = dict[int, list[dict[str, str]]]
+#: a query read along more ways than this is not followed (nothing is claimed about it)
+_MAX_WAYS = 500
+
+
+class _TooManyWays(Exception):
+    """A query that reads its own CTEs so often that following its columns is not worth the time."""
+
+
+def _trace(a: Analysis, d: Declared) -> _Traced:
+    """Follow the declared columns from the result back through the SELECTs that hand their rows on.
+
+    By lineage, not by name: a CTE may well have a column of the same name that is another thing.
+    """
+    out: _Traced = {}
+    by_fid = _by_fid(a)
+    todo = [(a.out_fid, {c: c for c in d.columns})]
+    seen = set()
+    while todo:
+        fid, names = todo.pop()
+        way = (fid, frozenset(names.items()))
+        if way in seen:
+            continue
+        seen.add(way)
+        if len(seen) > _MAX_WAYS:
+            return {}
+        for q in by_fid.get(fid, ()):
+            local = {c: _local(a, q, n) for c, n in names.items()}
+            out.setdefault(id(q), []).append(local)
+            if q.passes:
+                todo += [(g, _of_source(q, alias, local)) for alias, g in q.feeds.items()]
+    return out
+
+
+def _by_fid(a: Analysis) -> dict[int, list[SelectInfo]]:
+    out: dict[int, list[SelectInfo]] = {}
+    for q in a.queries:
+        out.setdefault(q.fid, []).append(q)
+    return out
+
+
+def _local(a: Analysis, q: SelectInfo, name: str) -> str:
+    """The name ``q`` itself gives a column of its query: branches of a set operation line up by position."""
+    names = a.setop_columns.get(q.fid)
+    if names is None or name not in names or q.rel.open or len(names) != len(q.rel.columns):
+        return name
+    return q.rel.columns[names.index(name)]
+
+
+def _of_source(q: SelectInfo, alias: str, local: dict[str, str]) -> dict[str, str]:
+    """The columns of ``local`` that ``q`` passes on unchanged from the relation ``alias``."""
+    out: dict[str, str] = {}
+    for c, name in local.items():
+        term = q.out_terms.get(name)
+        if term is None:
+            if q.rel.open and q.single_source:  # SELECT * of a relation whose columns are not all known
+                out[c] = name
+        elif term.startswith(f"{alias}."):
+            out[c] = term.removeprefix(f"{alias}.")
+        elif q.out_props is not None:
+            # the other side of an equality (``ON a.id = b.id``), or the same column selected twice
+            for t in sorted(q.out_props.closure([term]).cols):
+                if t.startswith(f"{alias}.") and not t.endswith(".*") and term in q.out_props.closure([t]).cols:
+                    out[c] = t.removeprefix(f"{alias}.")
+                    break
+    return out
+
+
+def _summed_joins(a: Analysis) -> set[int]:
+    """The joins (by ``id``) whose repeated rows a window aggregate adds up: ``SUM(o.amount) OVER (...)``.
+
+    Such a sum counts a value once per copy, however right the number of rows is.
+    """
+    starts = [(q, columns) for q in a.queries if q.reaches_output for columns in q.window_sums]
+    # a product with a value of the lines (``i.qty * o.amount``) is a value of the line: copies of the
+    # order make no copy of it (the terms of a sum are looked at one by one).  As for GL05, everything
+    # the value is read from has to be repeated
+    return {
+        id(q.multiplied[alias])
+        for q, aliases in _sources(a, starts)
+        if aliases <= q.multiplied.keys()
+        for alias in aliases
+    }
+
+
+def _padded(a: Analysis, d: Declared) -> bool:
+    """Is a declared column computed from the side of an outer join that is NULL where nothing matches?"""
+    starts = [
+        (q, frozenset().union(*(q.out_deps.get(_local(a, q, c), frozenset()) for c in d.columns)))
+        for q in a.queries
+        if q.fid == a.out_fid
+    ]
+    try:
+        return any(aliases & q.padded for q, aliases in _sources(a, starts))
+    except _TooManyWays:
+        return True
+
+
+def _sources(
+    a: Analysis, starts: Iterable[tuple[SelectInfo, frozenset[str]]]
+) -> Iterator[tuple[SelectInfo, frozenset[str]]]:
+    """Follow source columns back through what they are computed from: each SELECT on the way, and the aliases read there."""
+    by_fid = _by_fid(a)
+    todo = list(starts)
+    seen = set()
+    while todo:
+        q, columns = todo.pop()
+        if (id(q), columns) in seen:
+            continue
+        seen.add((id(q), columns))
+        if len(seen) > 10 * _MAX_WAYS:
+            raise _TooManyWays
+        aliases = frozenset(c.partition(".")[0] for c in columns)
+        yield q, aliases
+        for alias in aliases & q.feeds.keys():
+            read = {c.partition(".")[2] for c in columns if c.startswith(f"{alias}.")}
+            todo += [
+                (p, frozenset().union(*(p.out_deps.get(_local(a, p, c), frozenset()) for c in read)))
+                for p in by_fid.get(q.feeds[alias], ())
+                if p.passes or _merges_nothing(p)
+            ]
+
+
+def _merges_nothing(s: SelectInfo) -> bool:
+    """Does the DISTINCT or GROUP BY of ``s`` leave the joined rows as they are, merging no two of them?"""
+    return s.collapses and s.joined_props is not None and s.joined_props.key_status(s.out_terms.values()) is not None
+
+
+# --------------------------------------------------------------------------- the two judgements
+
+
+def _one_row_per(s: SelectInfo, traced: _Traced) -> bool:
     """Are the rows the joins of ``s`` produce one per declared key, and its result too?
 
     ``s`` may be a CTE that does not have every declared column yet (a literal that tells the
     branches of a UNION ALL apart is added later): the declared columns it has must be a key.
+    A number that ``s`` gives the joined rows (``ROW_NUMBER()``) is not one of them: it is unique
+    whatever the joins did, so it says nothing about them.
     """
-    cols = [c for c in d.columns if s.rel.open or c in s.rel.columns]
+    ways = traced.get(id(s))
+    return bool(ways) and all(_one_row_per_way(s, way) for way in ways or ())
+
+
+def _one_row_per_way(s: SelectInfo, way: dict[str, str]) -> bool:
+    cols = [c for c in way.values() if (s.rel.open or c in s.rel.columns) and c not in s.made_up]
     if not cols or s.rel.key_status(cols) is None:
         return False
     if not s.collapses:
@@ -132,17 +296,25 @@ def _one_row_per(s: SelectInfo, d: Declared) -> bool:
     return joined.key_status(s.out_terms[c] for c in cols) is not None
 
 
-def _broken_side(s: SelectInfo, j: JoinInfo, d: Declared) -> str | None:
+def _broken_side(s: SelectInfo, j: JoinInfo, d: Declared, traced: _Traced) -> str | None:
     """The side of ``j`` whose rows the declared key identifies and the join repeats, if that is the case."""
     props = s.out_props
-    if (
-        s.collapses
-        or props is None
-        or s.rel.key_status(d.columns) is not None
-        or not all(c in s.out_terms for c in d.columns)
-    ):
+    ways = traced.get(id(s))
+    if s.collapses or props is None or not ways:
         return None
-    terms = frozenset(s.out_terms[c] for c in d.columns)
+    side = None
+    for way in ways:
+        if len(way) != len(d.columns) or not all(c in s.out_terms for c in way.values()):
+            return None  # some declared column is not a column of these rows
+        if s.rel.key_status(way.values()) is not None:
+            return None
+        side = _identified_side(props, j, frozenset(s.out_terms[c] for c in way.values()))
+        if side is None:
+            return None
+    return side
+
+
+def _identified_side(props: Props, j: JoinInfo, terms: frozenset[str]) -> str | None:
     repeated = [k for k in j.repeated_keys if k.cols]
     if not repeated or replace(props, keys=j.joined_keys, conds=()).key_status(terms) is not None:
         return None  # still a key of the joined rows: this join is not the one that breaks it

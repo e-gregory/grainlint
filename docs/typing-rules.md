@@ -303,7 +303,8 @@ is meant to be, which the SQL does not say. When a grain `D` is declared for the
 `unique_key`, `meta.grain`, a constraint, a uniqueness test on the model; plain SQL: `--grain`),
 each fan-out join `j` in a SELECT `S` is judged (`src/grainlint/intent.py`):
 
-    I-MATCH    result ⊢ key(D)        S reaches the result        rows(S) ⊢ key(D ∩ cols(S))
+    I-MATCH    result ⊢ key(D)        S reaches the result        rows(S) ⊢ key(D ∩ from(S))
+               no outer join pads D        no window aggregate adds up a side that j repeats
                ─────────────────────────────────────────────────────────────────────────────
                j is intended: information
 
@@ -319,8 +320,25 @@ each fan-out join `j` in a SELECT `S` is judged (`src/grainlint/intent.py`):
 * **`rows(S)`** is the relation `S` returns when `S` does not group or deduplicate, and the
   joined and filtered rows *before* the `GROUP BY` / `DISTINCT` / `QUALIFY` when it does: a
   `GROUP BY D` proves `D` whatever was joined, and only one that merges nothing leaves the
-  joined rows as they are. A CTE need not have every column of `D` yet (a literal that tells
-  UNION ALL branches apart is added later); the columns it has must be a key.
+  joined rows as they are.
+* **`from(S)`** are the columns of `S` that `D` is read from, followed through the SELECTs between
+  `S` and the result by lineage, not by name. `S` need not have every column of `D` (a literal that
+  tells UNION ALL branches apart is added later); the ones it has must be a key. A column that `S`
+  computes with a window function or a random function is not counted: `ROW_NUMBER()` is given
+  to the joined rows, so it is unique whatever the join did. A model whose only declared key is
+  such a number keeps its fan-out warnings.
+* **no outer join pads `D`**: unless `D` is a key counting NULLs too, none of its columns is computed
+  from the optional side of an outer join on the way. Every unmatched row has NULL there, so
+  "one row per `D`" would say nothing about them. A key that is only not known to be free of NULLs
+  (a `unique` test without `not_null` upstream) is accepted, and the message says "where that is not NULL".
+* **no window aggregate**: `SUM(o.amount) OVER (…)`, in `S` or in a later SELECT that hands its rows
+  on, counts `o.amount` once per copy however right the number of rows is. `GL05` does not look at
+  windows, so the fan-out stays a warning. As for `GL05`, a product with
+  a value of the lines (`SUM(i.qty * o.amount) OVER (…)`, a share of revenue) is a value of the line
+  and does not count. The terms of a sum (`o.amount + i.qty`) and the results of a CASE are looked at
+  one by one, in the SELECT of the window; the terms of an average are not. Conditions (CASE,
+  FILTER) are ignored unless the CASE only counts. So a sum that is right because a condition, a `QUALIFY`
+  or a `DISTINCT ON` kept one copy of each value stays a warning too.
 * I-BREAK needs both directions: `D⁺ ⊇ K` (the declared key identifies one row of the repeated
   side) and `K⁺ ⊇ D` (every declared column follows from that row, so its copies agree on `D`),
   and `D` must not be a key of the rows right after `j` (then some later join is the one).
@@ -332,7 +350,7 @@ each fan-out join `j` in a SELECT `S` is judged (`src/grainlint/intent.py`):
 Neither rule changes a key, a cardinality or a `GL05`. They change how one finding is reported,
 which is why they are outside the soundness argument: I-MATCH never hides a join that makes the
 declared key fail, because it requires the declared key to be proven. What it can hide is a
-double count *across* SELECTs (the intended rows are also summed in a side CTE), which `GL05`
+double count *across* SELECTs (the intended rows are also summed in a side CTE or a scalar subquery), which `GL05`
 does not see with or without a declaration (section 11).
 
 ## 7. Set operations

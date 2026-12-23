@@ -25,7 +25,7 @@ from .relation import Catalog, Hidden, RelType, format_keys, norm
 from .sqlparse import SqlError, line_col, parse, position
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from .conventions import Conventions
     from .props import Cols
@@ -171,6 +171,21 @@ class SelectInfo:
     out_props: Props | None = field(default=None, repr=False, compare=False)
     #: the facts about the joined and filtered rows, before GROUP BY, QUALIFY and DISTINCT
     joined_props: Props | None = field(default=None, repr=False, compare=False)
+    #: what :mod:`grainlint.intent` needs to follow a column of the result back to this SELECT.
+    #: The rows are handed on unmerged; the queries it reads (alias -> id) out of how many sources
+    passes: bool = field(default=False, repr=False, compare=False)
+    feeds: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+    single_source: bool = field(default=False, repr=False, compare=False)
+    #: output column -> the source columns it is computed from
+    out_deps: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
+    #: output columns whose value is made up in this SELECT, after its joins (``ROW_NUMBER()``, ``RANDOM()``)
+    made_up: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
+    #: the source columns of each value an additive window aggregate (``SUM(x) OVER ...``) adds up
+    window_sums: list[frozenset[str]] = field(default_factory=list, repr=False, compare=False)
+    #: alias -> the join that repeats its rows
+    multiplied: dict[str, JoinInfo] = field(default_factory=dict, repr=False, compare=False)
+    #: the aliases an outer join fills with NULLs where nothing matches
+    padded: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -213,6 +228,11 @@ class Analysis:
     error: str | None = None
     #: relations created by CREATE statements in a script, in order
     created: dict[str, RelType] = field(default_factory=dict)
+    #: every SELECT, the branches of set operations without a join included; the id of the final query;
+    #: and the column names of each set operation, which are those of its first branch
+    queries: list[SelectInfo] = field(default_factory=list, repr=False, compare=False)
+    out_fid: int = field(default=0, repr=False, compare=False)
+    setop_columns: dict[int, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def joins(self) -> list[JoinInfo]:
@@ -328,6 +348,22 @@ class _Scope:
         head, sep, _ = term.partition(".")
         return head if sep and head in self.sources else None
 
+    def columns_of(self, terms: Iterable[str]) -> frozenset[str]:
+        """The source columns that the given terms are computed from."""
+        out: set[str] = set()
+        seen: set[str] = set()
+        todo = list(terms)
+        while todo:
+            t = todo.pop()
+            if t in seen:
+                continue
+            seen.add(t)
+            if self.alias_of(t) is not None:
+                out.add(t)
+            else:
+                todo += self.term_deps.get(t, ())
+        return frozenset(out)
+
     def aliases_of(self, deps: Iterable[str]) -> set[str]:
         out: set[str] = set()
         for d in deps:
@@ -373,6 +409,7 @@ _SRF_NAMES = {
 }  # fmt: skip
 _LOSSY_TYPES = {"DATE", "TIME", "BOOLEAN", "TIMETZ", "DATE32"}
 _RANKS = (exp.Rank, exp.DenseRank)
+_NESTED = (exp.Select, exp.SetOperation, exp.Subquery)
 #: aggregates whose value over a whole partition does not depend on the order the rows are read in
 _WHOLE_PARTITION_AGGS = (exp.Sum, exp.Count, exp.Min, exp.Max, exp.Avg, exp.CountIf)
 
@@ -601,6 +638,7 @@ class Analyzer:
         a = self._an
         a.rel = rel
         a.created = created
+        a.out_fid = self._out_fid
         a.tables = sorted(self._tables)
         a.unknown_tables = sorted(self._unknown)
         for s in a.selects:
@@ -616,7 +654,7 @@ class Analyzer:
             more = {read for reader, read in self._flow if reader in reach} - reach
             grew = bool(more)
             reach |= more
-        for s in a.selects:
+        for s in a.selects + a.queries:
             s.reaches_output = s.fid in reach
         return a
 
@@ -752,6 +790,7 @@ class Analyzer:
             alias = cte.args.get("alias")
             names = [norm(c.name) for c in (alias.columns if alias is not None else [])]
             if names and not rel.open and len(names) == len(rel.columns):
+                self._rename_lineage(self._last_fid, rel.columns, names)
                 rel = _rename_cols(rel, names)
             frame[cname] = rel
             fids[cname] = self._last_fid
@@ -763,6 +802,18 @@ class Analyzer:
                     s.start, s.end = pos
                     s.alias_positioned = True
                     s.rel = rel
+
+    def _rename_lineage(self, fid: int, old: Sequence[str], new: Sequence[str]) -> None:
+        """``WITH t(a, b) AS (...)`` renames what the query ``fid`` calls its columns."""
+        if fid in self._an.setop_columns:
+            self._an.setop_columns[fid] = tuple(new)
+            return
+        names = list(zip(old, new, strict=True))
+        for q in self._an.queries:
+            if q.fid == fid:
+                q.out_terms = {n: q.out_terms[o] for o, n in names if o in q.out_terms}
+                q.out_deps = {n: q.out_deps[o] for o, n in names if o in q.out_deps}
+                q.made_up = frozenset(n for o, n in names if o in q.made_up)
 
     def _pop_ctes(self) -> None:
         self._ctes.pop()
@@ -807,7 +858,7 @@ class Analyzer:
     # ----------------------------------------------------------------- set ops
     def _setop(self, node: exp.SetOperation, parent: _Scope | None, name: str, kind: str) -> RelType:
         self._push_ctes(_arg(node, "with"), parent)
-        fid, mark = self._fid_stack[-1], len(self._flow)
+        fid, mark, first = self._fid_stack[-1], len(self._flow), len(self._an.queries)
         merges = True  # UNION (DISTINCT), EXCEPT, INTERSECT and LIMIT merge or drop the rows of the branches
         try:
             if isinstance(node, exp.Union):
@@ -832,6 +883,12 @@ class Analyzer:
             self._pop_ctes()
         if merges:
             self._flow[mark:] = [e for e in self._flow[mark:] if e[0] != fid]
+            for q in self._an.queries[first:]:
+                q.passes = q.passes and q.fid != fid
+        if rel.open or node.args.get("by_name"):
+            self._an.setop_columns.pop(fid, None)
+        else:
+            self._an.setop_columns[fid] = rel.columns
         if kind != "branch":
             pos = position(node)
             info = SelectInfo(name, kind, rel, pos[0] if pos else None, pos[1] if pos else None)
@@ -919,6 +976,7 @@ class Analyzer:
                 or qualify is not None or sel.args.get("distinct") is not None or limit is not None
                 or sel.args.get("connect") or sel.args.get("match")
             )  # fmt: skip
+            self._lineage(scope, sel, sinfo)
             if not sinfo.collapses:
                 self._flow += [(sinfo.fid, s.fid) for s in scope.sources.values() if s.fid is not None]
             if limit is not None and _limit_one(limit):
@@ -928,9 +986,63 @@ class Analyzer:
         finally:
             self._pop_ctes()
         sinfo.rel = rel
+        self._an.queries.append(sinfo)
         if kind != "branch" or sinfo.joins:
             self._an.selects.append(sinfo)
         return rel
+
+    def _lineage(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo) -> None:
+        """Record where the output columns come from, for :mod:`grainlint.intent`."""
+        sinfo.passes = not sinfo.collapses
+        sinfo.feeds = {alias: s.fid for alias, s in scope.sources.items() if s.fid is not None}
+        sinfo.single_source = len(scope.sources) == 1
+        sinfo.multiplied = dict(scope.multiplied)
+        padded: set[str] = set()
+        aliases = list(scope.sources)
+        for j in sinfo.joins:
+            kind, right = j.kind.upper(), j.right.split(", ")
+            if "LEFT" in kind or "FULL" in kind:
+                padded |= set(right)
+            if "RIGHT" in kind or "FULL" in kind:
+                padded |= set(aliases[: aliases.index(right[0])] if right[0] in aliases else aliases)
+        sinfo.padded = frozenset(padded)
+        sinfo.out_deps = {name: scope.columns_of([term]) for name, term in scope.out_terms.items()}
+        # read off the syntax: evaluating an expression again would analyse its subqueries twice
+        made_up: set[str] = set()
+        items = [*enumerate(sel.expressions)]
+        items += [
+            (i, r) for i, e in items for star in [e.find(exp.Star)] if star for r in star.args.get("replace") or ()
+        ]
+        for i, e in items:
+            if any(
+                isinstance(n, exp.Window)
+                or (isinstance(n, exp.Func) and _func_name(n) in _NONDET_FUNCS)
+                or (isinstance(n, exp.Column) and not n.table and norm(n.name) in made_up)
+                for n in e.walk(prune=lambda n: isinstance(n, _NESTED))
+            ):
+                name = e.alias if isinstance(e, exp.Alias) else e.output_name
+                made_up.add(norm(name) if name else f"_col_{i}")
+        sinfo.made_up = frozenset(made_up)
+        if scope.grouped:
+            return  # a window over groups does not see the joined rows
+        roots = [*sel.expressions, *([sel.args["qualify"]] if sel.args.get("qualify") else [])]
+        named = {norm(w.name): w for w in sel.args.get("windows") or ()}
+        for w in (
+            w for e in roots for w in e.walk(prune=lambda n: isinstance(n, _NESTED)) if isinstance(w, exp.Window)
+        ):
+            func = w.this.this if isinstance(w.this, exp.Filter) else w.this
+            if not _additive(func) or w.find(*_NESTED):
+                continue
+            over = named.get(norm(w.alias), w) if w.alias else w  # OVER w ... WINDOW w AS (PARTITION BY ...)
+            parts = [self._term(scope, p) for p in (over.args.get("partition_by") or [])]
+            if parts and scope.props.is_strict_key(parts):
+                continue  # partitions of one row
+            arg = func.this if func.this is not None else func
+            # an average of differences (``i.shipped_at - o.ordered_at``) is one of values of the lines
+            for value in _addends(arg, terms=not isinstance(func, exp.Avg)):
+                columns = scope.columns_of(self._einfo(scope, value).deps)
+                if columns:
+                    sinfo.window_sums.append(columns)
 
     def _prescan(self, sel: exp.Select, scope: _Scope) -> None:
         for e in sel.expressions:
@@ -2780,6 +2892,35 @@ def _additive(n: exp.Expr) -> bool:
         return arg is not None and not isinstance(arg, (exp.Star, exp.Distinct)) and _literal(arg) is None \
             and n.find(exp.Distinct) is None  # fmt: skip
     return isinstance(n, exp.CountIf)
+
+
+def _addends(n: exp.Expr, terms: bool = True) -> Iterator[exp.Expr]:
+    """The values a sum of ``n`` adds up: both sides of ``a + b``, the results of a CASE (not its conditions).
+
+    Without ``terms``, ``a + b`` is one value.
+    """
+    parts: list[exp.Expr | None] = []
+    if terms and isinstance(n, (exp.Add, exp.Sub)):
+        parts = [n.this, n.expression]
+    elif isinstance(n, (exp.Paren, exp.Neg, exp.Cast, exp.Round)):
+        parts = [n.this]
+    elif isinstance(n, exp.Coalesce):
+        parts = [n.this, *n.expressions]
+    elif isinstance(n, exp.Case):
+        parts = [*(i.args.get("true") for i in n.args.get("ifs") or ()), n.args.get("default")]
+    elif isinstance(n, exp.If):
+        parts = [n.args.get("true"), n.args.get("false")]
+    elif isinstance(n, (exp.Mul, exp.Div)) and n.expression.find(exp.Column) is None:
+        parts = [n.this]
+    elif isinstance(n, exp.Mul) and n.this.find(exp.Column) is None:
+        parts = [n.expression]
+    values = [p for p in parts if p is not None]
+    # ``CASE WHEN o.status = 'x' THEN 1 END`` counts what its condition reads
+    if not any(p.find(exp.Column) for p in values):
+        yield n
+        return
+    for p in values:
+        yield from _addends(p, terms)
 
 
 def _is_row_number(node: exp.Expr | None) -> bool:

@@ -44,7 +44,7 @@ runs:
     - name: Install grainlint
       if: inputs.install == 'true'
       shell: bash
-      run: python -m pip install --quiet "${GITHUB_ACTION_PATH}[dbt]"
+      run: python -m pip install --quiet "${GITHUB_ACTION_PATH}[dbt]" pyyaml
 
     - name: Run grainlint
       shell: bash
@@ -70,7 +70,10 @@ runs:
             # shellcheck disable=SC2206 # word splitting and globbing of the file list are wanted
             files=($GL_FILES)
             if [ "${#files[@]}" -eq 0 ]; then echo "::error::grainlint: the sql command needs the 'files' input"; exit 2; fi
-            cmd+=(sql "${files[@]}")
+            for f in "${files[@]}"; do
+              if [ ! -f "$f" ]; then echo "::error::grainlint: no file matches '${f//$'\n'/ }' (input 'files')"; exit 2; fi
+            done
+            cmd+=(sql)
             ;;
           *)
             echo "::error::grainlint: unknown command '$GL_COMMAND' (dbt or sql)"; exit 2
@@ -79,10 +82,16 @@ runs:
         cmd+=(--format github)
         if [ "$GL_CHANGED_ONLY" = "true" ]; then
           base="$GL_BASE_REF"
+          if [ -z "$base" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] \
+            && [ "$(git rev-parse HEAD)" = "${GITHUB_SHA:-}" ]; then
+            # the checkout is GitHub's merge of the pull request, and its first parent is the base it was
+            # merged with: comparing with that shows the pull request, however far the base has moved since
+            git rev-parse --verify --quiet HEAD^1 >/dev/null || git fetch --no-tags --quiet --deepen=1 origin "$GITHUB_SHA" || true
+            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then base="$(git rev-parse HEAD^1)"; fi
+          fi
           if [ -z "$base" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
             base="origin/$GITHUB_BASE_REF"
-            # a shallow checkout does not have the base branch: fetch its tip (the checkout of a
-            # pull request is the merge with it, so the diff against the tip is the pull request)
+            # another commit was checked out: compare with the base branch, fetching its tip if need be
             git rev-parse --verify --quiet "$base" >/dev/null \
               || git fetch --no-tags --depth=1 origin "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF"
           fi
@@ -96,5 +105,6 @@ runs:
         # shellcheck disable=SC2206 # extra arguments are split on spaces on purpose
         extra=($GL_ARGS)
         cmd+=("${extra[@]+"${extra[@]}"}")
-        echo "+ ${cmd[*]}"
+        if [ "$GL_COMMAND" = "sql" ]; then cmd+=(-- "${files[@]}"); fi  # last: a file name may look like an option
+        printf '+'; printf ' %q' "${cmd[@]}"; echo
         "${cmd[@]}"

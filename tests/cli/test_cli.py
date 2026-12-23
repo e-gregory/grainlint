@@ -378,6 +378,24 @@ def test_changed_only_reports_what_the_branch_touched(repo, capsys, monkeypatch)
 
 
 @pytest.mark.usefixtures("repo")
+def test_fail_on_counts_what_the_change_reports(repo, capsys):
+    base = ("sql", "queries/revenue.sql", "queries/lines.sql", "--catalog", "catalog.json", "--format", "github")
+    kinds = ("--fail-on", "double-count", "--fail-on", "fanout", "--fail-on", "unknown-grain")
+    assert run(capsys, *base, *kinds)[0] == 1
+    (repo / "README").write_text("changed\n")
+    assert run(capsys, *base, *kinds, "--changed-only", "main") == (0, "")  # the old findings are not this change's
+    (repo / "queries" / "revenue.sql").write_text(DOUBLE + "-- a comment\n")
+    assert run(capsys, *base, "--fail-on", "fanout", "--changed-only", "main")[0] == 0  # a notice elsewhere in the file
+    assert run(capsys, *base, "--fail-on", "double-count", "--changed-only", "main")[0] == 1
+
+
+@pytest.mark.usefixtures("repo")
+def test_a_grain_column_the_result_does_not_have_is_pointed_out(capsys):
+    main(["sql", "queries/lines.sql", "--catalog", "catalog.json", "--grain", "order_idd"])
+    assert "queries/lines.sql: --grain (order_idd): the result has no column order_idd" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("repo")
 def test_changed_only_needs_github_format_and_a_base_git_knows():
     with pytest.raises(SystemExit, match="--changed-only goes with --format github"):
         main(["sql", "queries/lines.sql", "--changed-only", "main"])
@@ -473,3 +491,75 @@ def test_the_composite_action_is_well_formed_and_takes_inputs_through_the_enviro
     env = action["runs"]["steps"][-1]["env"]
     assert all(re.fullmatch(r"\$\{\{ inputs\.[a-z-]+ \}\}", v) for v in env.values())
     assert {v.split(".")[1].split(" ")[0] for v in env.values()} <= set(action["inputs"])
+
+
+def _action(cwd, tmp_path, **env):
+    """Run the action's script with a ``grainlint`` that prints its arguments, one per line."""
+    import os
+    from pathlib import Path
+
+    import yaml
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "grainlint").write_text('#!/bin/sh\nfor a; do echo "arg:$a"; done\n')
+    (bin_dir / "grainlint").chmod(0o755)
+    step = yaml.safe_load((Path(__file__).resolve().parents[2] / "action.yml").read_text())["runs"]["steps"][-1]
+    full = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+    full |= dict.fromkeys(step["env"], "") | {"GL_COMMAND": "sql", "GL_CHANGED_ONLY": "true", "GL_FILES": "*.sql"}
+    full |= env | {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    p = subprocess.run(
+        [shutil.which("bash") or "bash", "-c", step["run"]],
+        cwd=cwd,
+        env=full,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return p.returncode, [x[4:] for x in p.stdout.split("\n") if x.startswith("arg:")], p.stdout
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or GIT is None, reason="needs bash and git")
+def test_the_action_compares_with_the_base_the_pull_request_was_merged_with(tmp_path):
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.sql").write_text("select 1")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "base")
+    _git(origin, "checkout", "-qb", "feature")
+    (origin / "--help.sql").write_text("select 2")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "feature")
+    _git(origin, "checkout", "-q", "main")
+    _git(origin, "checkout", "-q", "--detach")
+    _git(origin, "merge", "-q", "--no-ff", "-m", "merge", "feature")
+    _git(origin, "update-ref", "refs/pull/1/merge", "HEAD")
+    _git(origin, "checkout", "-q", "main")
+    (origin / "later.sql").write_text("select 3")
+    _git(origin, "add", "-A")
+    _git(origin, "commit", "-qm", "the base moves on")
+
+    def rev(cwd, name):
+        return subprocess.run(
+            [GIT or "git", "rev-parse", name], cwd=cwd, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    work = tmp_path / "work"  # what actions/checkout does by default
+    work.mkdir()
+    _git(work, "init", "-q")
+    _git(work, "remote", "add", "origin", origin.as_uri())
+    _git(work, "fetch", "-q", "--depth=1", "origin", "refs/pull/1/merge")
+    _git(work, "checkout", "-q", "FETCH_HEAD")
+    pr = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_BASE_REF": "main", "GITHUB_SHA": rev(work, "HEAD")}
+    code, args, _ = _action(work, tmp_path, **pr)
+    assert code == 0
+    assert args[args.index("--changed-only") + 1] == rev(origin, "main~1")
+    assert args[args.index("--") + 1 :] == ["--help.sql", "a.sql"]  # files, whatever their names look like
+    # something else is checked out: the tip of the base branch
+    code, args, _ = _action(work, tmp_path, **(pr | {"GITHUB_SHA": "0" * 40}))
+    assert (code, args[args.index("--changed-only") + 1]) == (0, "origin/main")
+    assert rev(work, "origin/main") == rev(origin, "main")
+    code, _, out = _action(work, tmp_path, **(pr | {"GL_FILES": "nope/*.sql"}))
+    assert code == 2
+    assert "::error::grainlint: no file matches 'nope/*.sql'" in out

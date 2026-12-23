@@ -124,22 +124,24 @@ def _changes(args: argparse.Namespace, cwd: str = ".") -> Changes | None:
         raise SystemExit(f"--changed-only {args.changed_only}: {e}") from e
 
 
-def _emit_github(found: list[Annotation], args: argparse.Namespace, cwd: str = ".") -> bool:
-    """Print the annotations in scope as workflow commands; True when a warning was among them."""
+def _emit_github(found: list[Annotation], changes: Changes | None, cwd: str = ".") -> set[str]:
+    """Print the annotations in scope as workflow commands; the ``--fail-on`` kinds that were among them."""
     from .github import overflow, render, select
 
-    shown = select(found, _changes(args, cwd), cwd)
+    shown = select(found, changes, cwd)
     if shown:
         print(render(shown))
     note = overflow(shown)
     if note:
         print(note, file=sys.stderr)
-    return any(a.level == "warning" for a in shown)
+    kinds = {k for a in shown for k in a.kinds}
+    return kinds | {"warning"} if any(a.level == "warning" for a in shown) else kinds
 
 
 def cmd_sql(args: argparse.Namespace) -> int:
     if args.changed_only and args.format != "github":
         raise SystemExit("--changed-only goes with --format github")
+    changes = _changes(args)
     catalog, dialect = _catalog(args)
     dialect = args.dialect or dialect
     an = Analyzer(catalog, dialect, _options(args))
@@ -147,6 +149,7 @@ def cmd_sql(args: argparse.Namespace) -> int:
     declared = [d for d in (parse_grain(g, "--grain") for g in args.grain or []) if d is not None]
     results: list[dict[str, Any]] = []
     found: list[Annotation] = []
+    fail = set(args.fail_on or ())
     failed = False
     for path in files:
         sql = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
@@ -154,14 +157,20 @@ def cmd_sql(args: argparse.Namespace) -> int:
         a = an.analyze(sql, name=os.path.splitext(os.path.basename(name))[0] or "query")
         judge_fanouts(a, declared)
         diags = diagnostics(a, verbose=args.verbose)
-        fail = set(args.fail_on or ())
-        failed |= bool(
-            ("error" in fail and a.error)
-            or ("fanout" in fail and any(d.code == "GL02" and d.severity == "warning" for d in diags))
-            or ("unknown-join" in fail and any(d.code == "GL03" for d in diags))
-            or ("double-count" in fail and any(d.code == "GL05" for d in diags))
-            or ("unknown-grain" in fail and not a.rel.keys)
+        unseen = (
+            [] if a.error or a.rel.open else [(d, c) for d in declared for c in d.columns if c not in a.rel.columns]
         )
+        for g, c in unseen:
+            print(f"grainlint: {name}: --grain {g.text}: the result has no column {c}", file=sys.stderr)
+        if changes is None or changes.has(path):
+            failed |= "unknown-grain" in fail and not a.rel.keys
+        if changes is None:  # otherwise only what is reported counts, see below
+            failed |= bool(
+                ("error" in fail and a.error)
+                or ("fanout" in fail and any(d.code == "GL02" and d.severity == "warning" for d in diags))
+                or ("unknown-join" in fail and any(d.code == "GL03" for d in diags))
+                or ("double-count" in fail and any(d.code == "GL05" for d in diags))
+            )
         if args.format == "json":
             d = a.to_dict()
             d["file"] = name
@@ -181,8 +190,7 @@ def cmd_sql(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(json.dumps(results if len(results) != 1 else results[0], indent=2))
     if args.format == "github":
-        warned = _emit_github(found, args)
-        failed |= warned and "warning" in (args.fail_on or ())
+        failed |= bool(fail & _emit_github(found, changes))
     return 1 if failed else 0
 
 
@@ -191,13 +199,14 @@ def cmd_dbt(args: argparse.Namespace) -> int:
 
     if args.changed_only and args.format != "github":
         raise SystemExit("--changed-only goes with --format github")
+    changes = _changes(args)
     pa = _project(args)
-    warned = False
+    root = pa.manifest.project_dir or args.project_dir or "."
+    reported: set[str] = set()
     if args.format == "github":
         from .github import project_annotations
 
-        root = pa.manifest.project_dir or args.project_dir or "."
-        warned = _emit_github(project_annotations(pa, root, verbose=args.verbose), args)
+        reported = _emit_github(project_annotations(pa, root, verbose=args.verbose, changes=changes), changes)
         text = ""
     elif args.format == "json":
         text = json.dumps(pa.to_dict(with_sql=args.with_sql), indent=1)
@@ -216,6 +225,14 @@ def cmd_dbt(args: argparse.Namespace) -> int:
     else:
         print(text)
     fail = set(args.fail_on or ())
+    if changes is not None:
+        # a check on a pull request fails for what it reports, not for what was there before
+        from .github import model_changed
+
+        redundant = "redundant-test" in fail and any(
+            model_changed(pa, r, root, changes) for r, _ in pa.redundant_tests()
+        )
+        return 1 if fail & reported or redundant else 0
     c = pa.summary()["join_cardinality"]
     failed = (
         ("redundant-test" in fail and pa.redundant_tests())
@@ -224,7 +241,7 @@ def cmd_dbt(args: argparse.Namespace) -> int:
         or ("double-count" in fail and pa.double_counts())
         or ("declared" in fail and pa.declared_issues())
         or ("error" in fail and any(r.status != "ok" for r in pa.models()))
-        or ("warning" in fail and warned)
+        or ("warning" in fail and "warning" in reported)
     )
     return 1 if failed else 0
 

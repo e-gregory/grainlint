@@ -60,6 +60,8 @@ class Node:
     config: dict[str, Any] = field(default_factory=dict)
     columns: list[str] = field(default_factory=list)
     path: str = ""
+    #: the YAML file that describes the model, relative to its project
+    patch_path: str = ""
     description: str = ""
     tags: list[str] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
@@ -213,6 +215,7 @@ class Manifest:
                 materialized=cfg.get("materialized"),
                 depends_on=list(dict.fromkeys((n.get("depends_on") or {}).get("nodes") or [])), config=dict(cfg),
                 columns=[norm(c) for c in (n.get("columns") or {})], path=n.get("original_file_path") or n.get("path") or "",
+                patch_path=(n.get("patch_path") or "").partition("://")[2],
                 description=n.get("description") or "", tags=list(n.get("tags") or []), meta=dict(n.get("meta") or {}),
                 refs=list(n.get("refs") or []),
             )  # fmt: skip
