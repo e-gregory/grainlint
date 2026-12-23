@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -437,3 +438,83 @@ def test_dbt_models_that_were_not_analysed_and_package_models():
         ("notice", "GL07 Not analysed", "models/broken.sql", 1)
     ]
     assert got[0].message.startswith("parse-error: ")
+
+
+def test_unusual_file_names_settings_and_encodings_do_not_hide_a_change(repo):
+    git(repo, "checkout", "-qb", "feature")
+    names = ["café.sql", 'quo"te.sql', "with space.sql", "tab\there.sql", "b/x.sql"]
+    (repo / "b").mkdir()
+    for n in names:
+        (repo / n).write_text("select 1\n")
+    (repo / "notes.txt").write_bytes(b"caf\xe9\n")  # latin-1
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "names")
+    (repo / "untracked é.sql").write_text("select 1\n")
+    for setting in (("core.quotePath", "false"), ("diff.mnemonicPrefix", "true"), ("diff.noprefix", "true")):
+        git(repo, "config", *setting)
+        c = Changes.since("main", str(repo))
+        assert {*names, "notes.txt", "untracked é.sql"} == set(c.files), setting
+
+
+def test_content_that_looks_like_a_diff_header_is_content():
+    diff = (
+        "--- a/a.sql\n+++ b/a.sql\n@@ -1,2 +1,2 @@\n--- old\n-x\n+++ b/other.sql\n+@@ -1 +9 @@\n@@ -9 +9 @@\n-y\n+z\n"
+    )
+    assert parse_diff(diff) == {"a.sql": [(1, 2), (9, 9)]}
+
+
+def test_a_base_that_looks_like_an_option_is_refused(repo):
+    with pytest.raises(ValueError, match="not a revision"):
+        Changes.since(f"--output={repo}/written", str(repo))
+    assert not (repo / "written").exists()
+
+
+def test_long_generated_sql_is_mapped_quickly():
+    raw = "\n".join(["select", *(f"  {{{{ m({i}) }}}} as column_{i}," for i in range(300)), "from t"])
+    rendered = "\n".join(["select", *(f"  sum(case when k = {i} then v end) as k_{i}," for i in range(5000)), "from t"])
+    start = time.monotonic()
+    lines = LineMap(raw, rendered)
+    assert time.monotonic() - start < 10
+    assert lines.to_raw(5002) == (302, True)
+    assert lines.to_raw(3000) == (1, False)
+
+
+YAML = """version: 2
+models:
+  - name: other
+    description: x
+  - description: one row per order
+    name: lines
+    config:
+      meta: {grain: order_id}
+    columns:
+      - name: order_id
+
+  - name: lines_2
+"""
+
+
+def test_a_key_declared_in_yaml_belongs_to_the_change_of_that_entry(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "s.yml").write_text(YAML)
+    m = Mini()
+    m.source("raw", "orders")
+    m.model("orders", 'select order_id, amount from "raw"."raw"."orders"')
+    m.unique("orders", "order_id")
+    m.model("items", 'select order_id, line_no from "raw"."raw"."orders"')
+    m.combo("items", ["order_id", "line_no"])
+    m.model("lines", "select o.order_id, i.line_no from {{ ref('orders') }} o join {{ ref('items') }} i on i.order_id = o.order_id",
+            deps=["orders", "items"], compiled=False, meta={"grain": "order_id"})  # fmt: skip
+    for n in m.data["nodes"].values():
+        if n.get("name") == "lines":
+            n["patch_path"] = "p://models/s.yml"
+    pa = analyze_manifest(m.data)
+
+    def codes(first: int, last: int) -> list[str]:
+        c = Changes(str(tmp_path), {"models/s.yml": [(first, last)]})
+        return [a.code for a in select(project_annotations(pa, changes=c), c)]
+
+    assert codes(8, 8) == ["GL02", "DECL"]  # its entry: the grain that the join breaks
+    assert codes(5, 5) == codes(10, 10) == ["GL02", "DECL"]
+    assert codes(3, 4) == codes(12, 12) == []  # another model's entry

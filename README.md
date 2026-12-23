@@ -147,6 +147,10 @@ contradicts makes the finding more specific, not quieter. What it does not do:
   fan-out before it intended. Those rows were merged or dropped, which is where double counting
   and arbitrary picks come from. (A `GROUP BY` that merges nothing, because the joined rows are
   already one per declared key, is seen as such.)
+* A key that the query makes up after the join (`ROW_NUMBER() OVER (…) AS id`) does not make the
+  fan-out intended: it is unique whatever was joined. Neither does a key that a LEFT JOIN leaves
+  NULL on unmatched rows, nor a fan-out whose repeated values a window aggregate adds up
+  (`SUM(o.amount) OVER (…)`).
 * `GL05` stays a warning whatever is declared: a grain says how many rows there should be, not
   that a value may be counted twice. So does a fan-out the `GROUP BY` absorbs stay information.
 * A test never proves itself: the declared key has to follow from the SQL and the facts upstream.
@@ -335,12 +339,15 @@ base of `BASE` and `HEAD` using `git diff`, and reports
 * in a changed file, every **warning**, wherever it is. Grain is not local: editing a CTE or
   the config changes the cardinality of a join many lines further down, and these findings are few;
 * in a changed file, a **notice** only when its own lines changed (for a join: the `JOIN` clause
-  with its `ON` condition), or when its line is approximate and cannot be compared with the diff.
+  with its `ON` condition), or when its line is approximate and cannot be compared with the diff;
+* for a model whose entry in a YAML file changed, its warnings and its declared keys, even if the
+  SQL file did not change: declaring a grain that a join breaks is reported on that pull request.
 
 What this cannot show is a finding that the change causes in *another* file: a model
 downstream whose join now fans out. Run without `--changed-only` (on the main branch, nightly)
 for the whole picture. `--fail-on warning` exits 1 when a warning-level annotation was
-reported, after the scope filter. GitHub displays at most 10 annotations of each level per
+reported, after the scope filter. With `--changed-only` the other kinds of `--fail-on` also count only
+what was reported (`unknown-grain` and `redundant-test`: only changed files). GitHub displays at most 10 annotations of each level per
 step, so warnings are printed first, and the log has all of them.
 
 ### GitHub Action
@@ -361,7 +368,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install dbt-core dbt-duckdb && dbt deps && dbt parse   # writes target/manifest.json; no warehouse needed
+      # writes target/manifest.json. No warehouse is needed, but dbt wants a profile: "my_profile" stands
+      # for the `profile:` in your dbt_project.yml. Install your own adapter if your macros depend on it
+      - run: |
+          pip install dbt-core dbt-duckdb
+          mkdir -p ~/.dbt
+          echo 'my_profile: {target: ci, outputs: {ci: {type: duckdb}}}' > ~/.dbt/profiles.yml
+          dbt deps && dbt parse
       - uses: e-gregory/grainlint@main
         with:
           command: dbt                     # or: sql, with files: "queries/*.sql"
@@ -375,7 +388,7 @@ jobs:
 | `command` | `dbt` | `dbt` or `sql` |
 | `project-dir` | `.` | dbt project directory |
 | `manifest` | `<project-dir>/target/manifest.json` | |
-| `files` | | `sql`: files to analyse |
+| `files` | | `sql`: files to analyse, separated by spaces; globs work, names with spaces do not |
 | `changed-only` | `true` | report only what the pull request touches |
 | `base-ref` | the pull request's base branch | what `--changed-only` compares with |
 | `fail-on` | | `--fail-on` kinds, space separated |

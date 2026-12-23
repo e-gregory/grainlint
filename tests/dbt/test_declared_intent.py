@@ -73,7 +73,9 @@ def test_every_way_of_declaring_the_grain_makes_the_fanout_that_produces_it_inte
     r = pa.by_name("lines")
     (j,) = r.joins
     assert (j.severity, j.intent, j.declared) == ("info", "matches", source)
-    assert j.message.endswith(f"intended: the result is one row per (order_id, line_no), the declared grain ({source})")
+    assert j.message.endswith(
+        f"intended: the result is one row per (order_id, line_no) (where that is not NULL), the declared grain ({source})"
+    )
     assert pa.fanout_joins() == []
     assert pa.summary()["fanouts_matching_declared_grain"] == 1
 
