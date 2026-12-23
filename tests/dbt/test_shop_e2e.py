@@ -129,10 +129,13 @@ def test_fanout_joins(pa):
     fan = sorted((r.name, j.right, j.cardinality) for r, j in pa.fanout_joins())
     assert fan == [
         ("customer_payments", "o", "one_to_many"),
-        ("customer_payments", "p", "one_to_many"),
         ("order_revenue_buggy", "i", "many_to_many"),  # the payments fan-out already broke the order grain
         ("order_revenue_buggy", "p", "one_to_many"),
     ]
+    # customer_payments declares two grains that disagree: meta.grain says one row per customer, a unique
+    # test says one per payment.  The join to orders breaks the first; the join to payments produces the second
+    judged = [(j.right, j.severity, j.intent, j.declared) for j in pa.by_name("customer_payments").joins]
+    assert judged == [("o", "warning", "breaks", "meta.grain"), ("p", "info", "matches", "unique test")]
     assert pa.unknown_joins() == []
 
 

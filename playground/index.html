@@ -45,6 +45,10 @@
           <option value="trino">Trino</option>
         </select>
       </label>
+      <label class="field"><span>Declared grain</span>
+        <input type="text" id="declared-grain" placeholder="e.g. order_id, line_no" spellcheck="false" autocomplete="off"
+               title="The grain the result is meant to have. A fan-out join that produces rows at this grain is intended; one that breaks it is flagged.">
+      </label>
       <label class="check"><input type="checkbox" id="show-safe" checked> <span>Label safe joins</span></label>
       <label class="check"><input type="checkbox" id="strict"> <span>Strict mode</span></label>
       <p class="about" id="example-about"></p>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 
@@ -240,3 +241,235 @@ def test_conventions_flag(tmp_path, capsys):
     assert strict == plain
     with pytest.raises(SystemExit, match="unknown convention pack"):
         main(["sql", str(q), "--conventions", "nope"])
+
+
+# ------------------------------------------------------------------ --grain
+LINES = "select o.order_id, i.line_no, i.qty\nfrom orders o\njoin order_items i on i.order_id = o.order_id\n"
+
+
+def test_grain_declares_what_the_result_is_meant_to_be(files, capsys):
+    (files / "lines.sql").write_text(LINES)
+    base = ("sql", files / "lines.sql", "--catalog", files / "catalog.json")
+    code, out = run(capsys, *base, "--fail-on", "fanout")
+    assert code == 1
+    assert "intended" not in out
+    # the fan-out produces the declared grain: reported, as information, and no longer a failure
+    code, out = run(capsys, *base, "--fail-on", "fanout", "--grain", "order_id, line_no")
+    assert code == 0
+    assert "GL02 fan-out join" in out
+    assert "intended: the result is one row per (order_id, line_no), the declared grain (--grain)" in out
+    _, out = run(capsys, *base, "--grain", "order_id, line_no", "--format", "annotate")
+    assert "-- GL02 fan-out join" in out
+    assert "!! GL02" not in out
+    # the fan-out breaks the declared grain: still a failure, and it says why
+    code, out = run(capsys, *base, "--fail-on", "fanout", "--grain", "order_id")
+    assert code == 1
+    assert "this breaks the declared grain (--grain): (order_id) identifies one row of o" in out
+    # several keys can be declared
+    code, _ = run(capsys, *base, "--fail-on", "fanout", "--grain", "customer_id", "--grain", "(order_id, line_no)")
+    assert code == 0
+    _, out = run(capsys, *base, "--grain", "order_id, line_no", "--format", "json")
+    d = json.loads(out)
+    assert [(j["intent"], j["declared"], j["severity"]) for j in d["joins"]] == [("matches", "--grain", "info")]
+    assert [x["intent"] for x in d["diagnostics"] if x["code"] == "GL02"] == ["matches"]
+
+
+def test_fail_on_fanout_does_not_count_a_fanout_reported_as_information(files, capsys):
+    # absorbed by the GROUP BY: information in the output, and not a failure (as in `grainlint dbt`)
+    (files / "abs.sql").write_text(
+        "select o.order_id, sum(i.qty) q from orders o join order_items i on i.order_id = o.order_id group by 1"
+    )
+    code, out = run(capsys, "sql", files / "abs.sql", "--catalog", files / "catalog.json", "--fail-on", "fanout")
+    assert "absorbed by this SELECT's GROUP BY" in out
+    assert code == 0
+
+
+# ----------------------------------------------------------- --format github
+DOUBLE = "select o.customer_id, sum(o.amount) as revenue\nfrom orders o\njoin order_items i\n  on i.order_id = o.order_id\ngroup by 1\n"
+
+
+GIT = shutil.which("git")
+
+
+def _git(cwd, *args):
+    subprocess.run([GIT or "git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                   cwd=cwd, check=True, capture_output=True)  # fmt: skip
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A git repository with a query, a clean one and a catalog committed on main; the tests run inside it."""
+    if GIT is None:
+        pytest.skip("git is not installed")
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "catalog.json").write_text(json.dumps(SHOP))
+    (tmp_path / "queries").mkdir()
+    (tmp_path / "queries" / "revenue.sql").write_text(DOUBLE)
+    (tmp_path / "queries" / "lines.sql").write_text(LINES)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "checkout", "-qb", "feature")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.usefixtures("repo")
+def test_github_format_prints_workflow_commands(capsys):
+    code, out = run(
+        capsys, "sql", "queries/revenue.sql", "queries/lines.sql", "--catalog", "catalog.json", "--format", "github"
+    )
+    assert code == 0
+    assert out.strip().split("\n") == [
+        (
+            "::warning file=queries/revenue.sql,line=1,col=23,title=GL05 Aggregate double counts after a fan-out join::"
+            "SUM(o.amount) double counts: rows of o are repeated by the one-to-many (fan-out) join with i (line 3), "
+            "so values of o can be aggregated several times within one group"
+        ),
+        (
+            "::notice file=queries/lines.sql,line=3,col=1,title=GL02 Fan-out join::fan-out join: i (order_items) is not unique "
+            "on (i.order_id) (its grain is (i.line_no, i.order_id)); each left row can match several i rows"
+        ),
+        (
+            "::notice file=queries/revenue.sql,line=3,col=1,title=GL02 Fan-out join::fan-out join: i (order_items) is not unique "
+            "on (i.order_id) (its grain is (i.line_no, i.order_id)); each left row can match several i rows"
+        ),
+    ]
+
+
+@pytest.mark.usefixtures("repo")
+def test_github_format_fail_on_warning_and_declared_grain(capsys):
+    base = ("sql", "queries/lines.sql", "--catalog", "catalog.json", "--format", "github", "--fail-on", "warning")
+    code, out = run(capsys, *base)
+    assert (code, out.count("::notice"), out.count("::warning")) == (0, 1, 0)  # an undeclared fan-out is a notice
+    code, out = run(capsys, *base, "--grain", "order_id, line_no")
+    assert (code, out) == (0, "")  # intended: nothing to say
+    code, out = run(capsys, *base, "--grain", "order_id")
+    assert code == 1
+    assert out.startswith(
+        "::warning file=queries/lines.sql,line=3,col=1,title=GL02 Fan-out join breaks the declared grain::"
+    )
+    code, out = run(capsys, *base, "--grain", "order_id, line_no", "-v")
+    assert "title=GL02 Intended fan-out join::" in out
+    assert "title=GL01 Grain (unique key) of the query::" in out
+
+
+def test_changed_only_reports_what_the_branch_touched(repo, capsys, monkeypatch):
+    base = ("sql", "queries/revenue.sql", "queries/lines.sql", "--catalog", "catalog.json", "--format", "github")
+    assert run(capsys, *base, "--changed-only", "main") == (0, "")  # nothing changed yet
+    # a change on an unrelated line of revenue.sql: its warning is reported wherever it is, its notice is not
+    (repo / "queries" / "revenue.sql").write_text(DOUBLE + "-- a comment\n")
+    code, out = run(capsys, *base, "--changed-only", "main", "--fail-on", "warning")
+    assert code == 1
+    assert [line.split(" ")[0] + " " + line.split("title=")[1].split(" ")[0] for line in out.strip().split("\n")] == [
+        "::warning GL05"
+    ]
+    # a change to the ON condition of the join: the notice on the JOIN clause is reported too
+    (repo / "queries" / "revenue.sql").write_text(DOUBLE.replace("  on i.order_id", "  on  i.order_id"))
+    _git(repo, "commit", "-qam", "touch the join")
+    code, out = run(capsys, *base, "--diff-base", "main")
+    assert [line.split("title=")[1].split(" ")[0] for line in out.strip().split("\n")] == ["GL05", "GL02"]
+    assert "lines.sql" not in out  # that file did not change
+    # from a subdirectory the files are still named from the repository root
+    monkeypatch.chdir(repo / "queries")
+    code, out = run(
+        capsys, "sql", "revenue.sql", "--catalog", "../catalog.json", "--format", "github", "--changed-only", "main"
+    )
+    assert out.count("file=queries/revenue.sql,") == 2
+
+
+@pytest.mark.usefixtures("repo")
+def test_changed_only_needs_github_format_and_a_base_git_knows():
+    with pytest.raises(SystemExit, match="--changed-only goes with --format github"):
+        main(["sql", "queries/lines.sql", "--changed-only", "main"])
+    with pytest.raises(SystemExit, match="--changed-only goes with --format github"):
+        main(["dbt", "--manifest", "nowhere.json", "--changed-only", "main"])
+    with pytest.raises(SystemExit, match="--changed-only no-such-ref: git diff"):
+        main(["sql", "queries/lines.sql", "--format", "github", "--changed-only", "no-such-ref"])
+
+
+def test_dbt_github_format_and_changed_only(repo, capsys):
+    m = Mini()
+    m.source("raw", "orders")
+    m.source("raw", "items")
+    m.model("orders", 'select order_id, customer_id, amount from "raw"."raw"."orders"')
+    m.unique("orders", "order_id")
+    m.model("items", 'select order_id, line_no, qty from "raw"."raw"."items"')
+    m.combo("items", ["order_id", "line_no"])
+    raw = ("select o.customer_id, sum(o.amount) as revenue\nfrom {{ ref('orders') }} o\njoin {{ ref('items') }} i\n"
+           "  on i.order_id = o.order_id\ngroup by 1\n")  # fmt: skip
+    m.model("revenue", raw, deps=["orders", "items"], compiled=False)
+    m.model("lines", "select o.order_id, i.line_no\nfrom {{ ref('orders') }} o\njoin {{ ref('items') }} i on i.order_id = o.order_id\n",
+            deps=["orders", "items"], compiled=False, meta={"grain": "order_id"})  # fmt: skip
+    proj = repo / "analytics"
+    (proj / "models").mkdir(parents=True)
+    (proj / "target").mkdir()
+    (proj / "dbt_project.yml").write_text("name: p\n")
+    (proj / "target" / "manifest.json").write_text(json.dumps(m.data))
+    for n in m.data["nodes"].values():
+        if n.get("raw_code"):
+            (proj / n["original_file_path"]).write_text(n["raw_code"])
+    (repo / ".gitignore").write_text("target/\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "the dbt project")
+    code, out = run(capsys, "dbt", "--project-dir", "analytics", "--format", "github", "--fail-on", "warning")
+    assert code == 1
+    assert [(x.split(" ")[0], x.split("file=")[1].split(",title")[0], x.split("title=")[1].split("::")[0]) for x in out.strip().split("\n")] == [
+        ("::warning", "analytics/models/lines.sql,line=3,col=1", "GL02 Fan-out join breaks the declared grain"),
+        ("::warning", "analytics/models/revenue.sql,line=1,col=23", "GL05 Aggregate double counts after a fan-out join"),
+        ("::notice", "analytics/models/lines.sql,line=1", "Declared key not proven by the SQL"),
+        ("::notice", "analytics/models/revenue.sql,line=3,col=1", "GL02 Fan-out join"),
+    ]  # fmt: skip
+    # nothing changed since the last commit
+    assert run(
+        capsys,
+        "dbt",
+        "--project-dir",
+        "analytics",
+        "--format",
+        "github",
+        "--changed-only",
+        "HEAD",
+        "--fail-on",
+        "warning",
+    ) == (0, "")
+    # one model edited (not yet committed): only it is reported
+    (proj / "models" / "revenue.sql").write_text(raw + "-- note\n")
+    code, out = run(
+        capsys,
+        "dbt",
+        "--project-dir",
+        "analytics",
+        "--format",
+        "github",
+        "--changed-only",
+        "HEAD",
+        "--fail-on",
+        "warning",
+    )
+    assert code == 1
+    assert out.count("\n") == 1
+    assert "file=analytics/models/revenue.sql,line=1,col=23,title=GL05" in out
+    # -o is not used by this format, and the other formats are untouched
+    code, out = run(capsys, "dbt", "--project-dir", "analytics")
+    assert out.startswith("p: 4 models")
+
+
+# ---------------------------------------------------------------- action.yml
+def test_the_composite_action_is_well_formed_and_takes_inputs_through_the_environment():
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    action = yaml.safe_load((Path(__file__).resolve().parents[2] / "action.yml").read_text())
+    assert action["runs"]["using"] == "composite"
+    assert {"command", "project-dir", "manifest", "files", "changed-only", "base-ref", "fail-on", "args"} <= set(
+        action["inputs"]
+    )
+    for step in action["runs"]["steps"]:
+        assert step["shell"] == "bash"
+        # an input interpolated into a script is a script injection: they come in through env
+        assert not re.search(r"\$\{\{", step["run"]), step["name"]
+    env = action["runs"]["steps"][-1]["env"]
+    assert all(re.fullmatch(r"\$\{\{ inputs\.[a-z-]+ \}\}", v) for v in env.values())
+    assert {v.split(".")[1].split(" ")[0] for v in env.values()} <= set(action["inputs"])

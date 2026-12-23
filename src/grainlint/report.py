@@ -44,6 +44,10 @@ def project_text(pa: ProjectAnalysis) -> str:
         f"  declared unique_key checks: {s['declared_checked']} checked, {s['declared_issues']} not proven or mismatched",
         f"  double-counting aggregates: {len(pa.double_counts())}",
     ]
+    hit, broke = s["fanouts_matching_declared_grain"], s["fanouts_breaking_declared_grain"]
+    if hit or broke:
+        lines.insert(4, f"  fan-outs judged against the declared grain: {hit} produce it (intended, reported as "
+                        f"information), {broke} break it")  # fmt: skip
     bad = {k: v for k, v in s["status"].items() if k != "ok"}
     if bad:
         lines.append("  not analysed: " + ", ".join(f"{v} {k}" for k, v in sorted(bad.items())))
@@ -70,6 +74,8 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
         f"| ... implied by a sibling test | {s['unique_tests_implied_by_sibling']} |",
         f"| Joins | {s['joins']} |",
         f"| ... fan-out | {c.get('one_to_many', 0) + c.get('many_to_many', 0)} |",
+        f"| ... producing the declared grain (intended) | {s['fanouts_matching_declared_grain']} |",
+        f"| ... breaking the declared grain | {s['fanouts_breaking_declared_grain']} |",
         f"| ... cross | {c.get('cross', 0)} |",
         f"| ... unknown granularity | {c.get('unknown', 0)} |",
         f"| Double-counting aggregates | {len(pa.double_counts())} |",
@@ -117,7 +123,9 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
 
     fan = pa.fanout_joins()
     rows = [f"- {_loc(r, j.line)}: {j.message}" for r, j in fan]
-    section("Fan-out joins", rows, len(fan), "Joins where one side is provably not unique on the join key.")
+    section("Fan-out joins", rows, len(fan),
+            "Joins where one side is provably not unique on the join key. A fan-out that produces the grain the model "
+            "declares is intended and not listed; one that breaks it says so.")  # fmt: skip
 
     unk = pa.unknown_joins()
     rows = [f"- {_loc(r, j.line)}: {j.message}" for r, j in unk]

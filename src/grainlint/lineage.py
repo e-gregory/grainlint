@@ -72,7 +72,7 @@ def project_lineage(pa: ProjectAnalysis) -> dict[str, Any]:
             n["mat"] = r.node.materialized
         if r.node.path:
             n["path"] = r.node.path
-        fan = sum(1 for j in r.joins if j.cardinality in FANOUT)
+        fan = sum(1 for j in r.joins if j.cardinality in FANOUT and j.intent != "matches")  # not the intended ones
         unk = sum(1 for j in r.joins if j.cardinality == "unknown")
         dbl = sum(1 for x in issues if x.code == "fanout-aggregate")
         bad = sum(1 for d in r.declared if d.verdict in ("coarser", "narrower", "unproven"))
@@ -101,7 +101,8 @@ def node_detail(r: ModelResult) -> dict[str, Any]:
         "grain": r.grain, "inferred": r.inferred.describe(), "origin": r.grain_origin,
         "keys": [key_to_dict(k) for k in r.known.keys], "columns": len(r.known.columns),
         "tests": [t.to_dict() for t in r.tests], "declared": [x.to_dict() for x in r.declared],
-        "joins": [{"line": j.line, "kind": j.kind, "cardinality": j.cardinality, "message": j.message, "severity": j.severity}
+        "joins": [{"line": j.line, "kind": j.kind, "cardinality": j.cardinality, "message": j.message, "severity": j.severity,
+                   "intent": j.intent}
                   for j in r.joins],
         "issues": [{"code": i.code, "line": i.line, "message": i.message, "severity": i.severity}
                    for i in (r.analysis.issues if r.analysis else []) if i.code == "fanout-aggregate"],

@@ -21,13 +21,17 @@ def codes(r):
 
 @pytest.mark.parametrize("example", EXAMPLES["examples"], ids=lambda e: e["id"])
 def test_playground_examples_say_what_they_claim(example):
-    r = analyze_request({"sql": example["sql"], "schema": DDL})
+    r = analyze_request({"sql": example["sql"], "schema": DDL, "grain": example.get("grain")})
     assert r["ok"]
     assert r["error"] is None
     assert r["schema_error"] is None
     assert r["grain"] == example["expect"]["grain"]
     assert [j["cardinality"] for j in r["joins"]] == example["expect"]["cardinalities"]
     assert codes(r) == example["expect"]["codes"]
+    if "severities" in example["expect"]:
+        assert [d["severity"] for d in r["diagnostics"] if d["code"] not in ("GL00", "GL01")] == example["expect"][
+            "severities"
+        ]
 
 
 def test_schema_pane_ddl_becomes_the_catalog():
@@ -180,3 +184,41 @@ def test_every_prefix_of_a_query_gets_an_answer(cut, sql):
     assert r["ok"] or r["error"]
     for d in r["diagnostics"]:
         assert d["line"] is None or d["line"] <= sql[:cut].count("\n") + 1
+
+
+# ------------------------------------------------------------------ declared grain
+LINES = "select o.order_id, i.line_no, i.qty from orders o join order_items i on i.order_id = o.order_id"
+
+
+@pytest.mark.parametrize("grain", ["order_id, line_no", ["order_id", "line_no"], [["order_id", "line_no"]], [["customer_id"], ["order_id", "line_no"]]])  # fmt: skip
+def test_a_declared_grain_makes_the_fanout_that_produces_it_information(grain):
+    r = analyze_request({"sql": LINES, "schema": DDL, "grain": grain})
+    (j,) = r["joins"]
+    assert (j["cardinality"], j["severity"], j["intent"], j["declared"]) == (
+        "one_to_many",
+        "info",
+        "matches",
+        "declared grain",
+    )
+    (d,) = [d for d in r["diagnostics"] if d["code"] == "GL02"]
+    assert (d["severity"], d["intent"]) == ("info", "matches")
+    assert {"columns": ["order_id", "line_no"], "proven": True} in r["declared"]
+    json.dumps(r)
+
+
+def test_a_declared_grain_the_fanout_breaks_is_said_so():
+    r = analyze_request({"sql": LINES, "schema": DDL, "grain": "order_id"})
+    (j,) = r["joins"]
+    assert (j["severity"], j["intent"]) == ("warning", "breaks")
+    assert "breaks the declared grain (declared grain)" in j["message"]
+    assert r["declared"] == [{"columns": ["order_id"], "proven": False}]
+
+
+@pytest.mark.parametrize("grain", [None, "", "  ", [], 7, {"a": 1}, [[]], "(((", [1, 2]])
+def test_no_or_nonsense_declared_grain_is_not_an_error(grain):
+    r = analyze_request({"sql": LINES, "schema": DDL, "grain": grain})
+    assert r["ok"]
+    (j,) = r["joins"]
+    assert j["severity"] == "warning"
+    assert j["intent"] in (None, "breaks")
+    json.dumps(r)

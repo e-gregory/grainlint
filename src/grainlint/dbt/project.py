@@ -22,6 +22,7 @@ from typing import Any
 from grainlint.analyzer import BRANCH, Analysis, Analyzer, JoinInfo, Options
 from grainlint.conventions import Conventions, load_conventions
 from grainlint.diagnostics import nullable_key
+from grainlint.intent import Declared, judge_fanouts
 from grainlint.props import ALL, FD, Cond, Key, Props
 from grainlint.relation import Catalog, RelType, format_key, format_keys, norm
 
@@ -218,6 +219,8 @@ class ProjectAnalysis:
             "unique_tests_restating_unique_key": sum(1 for t in tests if t.verdict == "declared"),
             "unique_tests_wider_than_needed": sum(1 for t in tests if t.narrower),
             "joins": len(joins), "join_cardinality": cards,
+            "fanouts_matching_declared_grain": sum(1 for j in joins if j.intent == "matches"),
+            "fanouts_breaking_declared_grain": sum(1 for j in joins if j.intent == "breaks"),
             "declared_checked": sum(len(r.declared) for r in ms),
             "declared_issues": len(self.declared_issues()),
             # disabled tests count as facts only with use_disabled_tests; otherwise their grains are missing
@@ -444,6 +447,9 @@ class _Context:
         res.known = self._apply_facts(stored, node, facts)
         if node.resource_type in ("model", "snapshot"):
             self._judge_tests(node, res, stored, facts)
+            if res.analysis is not None and res.status == "ok":
+                # before the declared keys are judged: a fan-out that matches one is no reason to doubt another
+                judge_fanouts(res.analysis, self.declared_grains(node), base)
             self._judge_declared(node, res, base)
         self._register(node, res.known)
         if self.conservative:
@@ -642,11 +648,12 @@ class _Context:
                         break
             res.tests.append(tr)
 
-    def _judge_declared(self, node: Node, res: ModelResult, batch: RelType) -> None:
+    def _declarations(self, node: Node, constraints: bool = True) -> list[tuple[str, tuple[str, ...]]]:
+        """The keys the model's configuration declares: ``unique_key``, contract constraints, ``meta``."""
         decls: list[tuple[str, tuple[str, ...]]] = []
         if node.unique_key and node.resource_type == "model":
             decls.append(("unique_key", node.unique_key))
-        if not self.trust_constraints:
+        if constraints:
             decls.extend(
                 (f"constraint:{c.name}", c.columns)
                 for c in self.m.constraints.get(node.unique_id, [])
@@ -657,6 +664,25 @@ class _Context:
             meta_cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None
             if meta_cols and all(isinstance(c, str) and c.replace("_", "").isalnum() for c in meta_cols):
                 decls.append((f"meta.{key}", tuple(norm(c) for c in meta_cols)))
+        return decls
+
+    def declared_grains(self, node: Node) -> list[Declared]:
+        """Every grain the author declared for the model, as what a fan-out join is judged against.
+
+        The configuration (``unique_key``, constraints, ``meta.grain`` / ``primary_key`` /
+        ``unique_key``) and the uniqueness tests on the model.  A test with a ``where`` filter
+        declares the grain of some rows only and is left out; a warn-only test still says what
+        the author means the grain to be.
+        """
+        out = []
+        for source, cols in self._declarations(node):
+            label = "unique_key in config" if source == "unique_key" else source.replace("constraint:", "constraint ")
+            out.append(Declared(cols, label))
+        out += [Declared(t.columns, f"{t.name} test") for t in node.tests if t.kind == "unique" and not t.where]
+        return list({d.columns: d for d in reversed(out)}.values())[::-1]
+
+    def _judge_declared(self, node: Node, res: ModelResult, batch: RelType) -> None:
+        decls = self._declarations(node, constraints=not self.trust_constraints)
         if res.status != "ok":
             return
         tested = {frozenset(t.columns) for t in node.tests if t.kind == "unique" and not t.where}
