@@ -42,6 +42,11 @@ revenue.sql:10:23: GL05 SUM(o.amount) double counts: rows of o are repeated by t
 revenue.sql:12:1:  GL02 fan-out join: i is not unique on (i.order_id) (its grain is (i.order_id, i.sku)); each left row can match several i rows
 ```
 
+The same analysis runs in a browser [playground](#playground) that you can serve locally. It marks up
+the SQL as you type. Here it is on another query:
+
+![The playground's Query tab. A query joining orders to order_items and payments has both joins labelled as fan-outs and both sums labelled "double counts"; the panel on the right explains each finding.](docs/images/playground-double-count.png)
+
 ## Install
 
 ```
@@ -409,13 +414,27 @@ the file `grainlint_catalog` expects, which is faster to load than a large manif
 `playground/` is a static site: a Monaco editor with the analyzer running in the browser
 under Pyodide, and a lineage view of a dbt DAG.
 
-* **Query** tab: type SQL and the grain appears above each SELECT as you type; fan-out and
+* **Query** tab: type SQL and the grain appears next to each SELECT and CTE as you type; fan-out and
   unknown joins are underlined, with the explanation on hover. A *Declared grain* field says
   what the result is meant to be: a fan-out that produces it is shown as intended. A dbt project can be chosen
   as the catalog, so real table names resolve to real grains.
 * **Lineage** tab: every model of a project with its grain, edges labelled by join
   cardinality, fan-out joins highlighted, and each model's SQL, tests and findings on click.
   Two projects are bundled: a small demo shop, and GitLab's project (4,995 nodes).
+
+Aggregating items and payments to one row per order before joining them avoids the double
+counting in the screenshot at the top of this page. Both joins are one-to-one, and the grain
+of every CTE is labelled. This version returns one row per order, which can then be summed per
+customer safely:
+
+![The Query tab with the fixed query: both CTEs have grain (order_id), both joins are labelled one-to-one, and there are no warnings.](docs/images/playground-fixed.png)
+
+The Lineage tab on the demo shop, with a deliberately buggy model selected. Red edges are the
+fan-out joins:
+
+![The dbt lineage tab: a graph of the demo project's models, each with its grain, and fan-out joins drawn in red. The panel on the right lists the three double-counted sums in order_revenue_buggy.](docs/images/playground-lineage.png)
+
+To run it locally:
 
 ```
 cd playground && npm ci && cd ..
