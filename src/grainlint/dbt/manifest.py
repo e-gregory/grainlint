@@ -33,7 +33,7 @@ class TestFact:
     strict: bool = False  # NULLs compare equal (GROUP BY semantics) rather than being exempt
     where: str | None = None
     severity: str = "error"
-    origin: str = "test"  # test | constraint
+    origin: str = "test"  # test | constraint | meta
     #: False when the test cannot be relied on downstream: severity warn, a lenient error_if, a row limit
     enforced: bool = True
 
@@ -167,6 +167,21 @@ def _constraint_facts(node: Mapping[str, Any]) -> list[TestFact]:
                 out.append(TestFact(uid, t, "unique", (norm(cname),), origin="constraint"))
             if t in ("primary_key", "not_null"):
                 out.append(TestFact(uid, "not_null", "not_null", (norm(cname),), origin="constraint"))
+    return out
+
+
+def documented_keys(node: Node) -> list[TestFact]:
+    """Grains written in ``meta`` (``grain``, ``primary_key``, ``unique_key``) as uniqueness claims.
+
+    Prose (``grain: one row per customer``) names no columns and is left out.
+    """
+    out = []
+    for key in ("grain", "primary_key", "unique_key"):
+        v = node.meta.get(key)
+        cols = [v] if isinstance(v, str) else v if isinstance(v, list) else None
+        if cols and all(isinstance(c, str) and c.replace("_", "").isalnum() for c in cols):
+            columns = tuple(norm(c) for c in cols)
+            out.append(TestFact(node.unique_id, f"meta.{key}", "unique", columns, origin="meta"))
     return out
 
 

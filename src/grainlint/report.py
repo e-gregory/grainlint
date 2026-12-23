@@ -53,7 +53,13 @@ def project_text(pa: ProjectAnalysis) -> str:
         lines.append("  not analysed: " + ", ".join(f"{v} {k}" for k, v in sorted(bad.items())))
     if s.get("unique_tests_disabled"):
         lines.append(_disabled_warning(s["unique_tests_disabled"]))
+    lines += [f"  documented grain not trusted: {t}" for t in _unused_grains(pa)]
     return "\n".join(lines)
+
+
+def _unused_grains(pa: ProjectAnalysis, limit: int = 10) -> list[str]:
+    rows = [f"{r.name}: {why}" for r in pa.results.values() for why in r.unused_grains]
+    return rows[:limit] + ([f"... and {len(rows) - limit} more (all in the JSON notes)"] if len(rows) > limit else [])
 
 
 def _disabled_warning(n: int) -> str:
@@ -84,6 +90,8 @@ def project_markdown(pa: ProjectAnalysis, limit: int = 50) -> str:
     ]  # fmt: skip
     if s.get("unique_tests_disabled"):
         out += [f"> **Warning:** {_disabled_warning(s['unique_tests_disabled']).strip()[len('warning: ') :]}", ""]
+    if unused := _unused_grains(pa):
+        out += ["Documented grains not trusted:", "", *(f"- {t}" for t in unused), ""]
 
     def section(title: str, rows: list[str], total: int, blurb: str) -> None:
         out.append(f"## {title} ({total})")

@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from .analyzer import Analysis, JoinInfo, SelectInfo
     from .relation import RelType
 
-__all__ = ["Declared", "judge_fanouts", "parse_grain"]
+__all__ = ["Declared", "breaks_grain", "judge_fanouts", "parse_grain"]
 
 _FANOUT = ("one_to_many", "many_to_many", "cross")
 
@@ -100,6 +100,17 @@ def judge_fanouts(a: Analysis, declared: Sequence[Declared], result: RelType | N
                 j.message += f"; intended: the result is one row per {hit.text}, the declared grain ({hit.source})"
                 matched += 1
     return matched
+
+
+def breaks_grain(a: Analysis, d: Declared, result: RelType) -> bool:
+    """Does a fan-out join of ``a`` break ``d``, as :func:`judge_fanouts` would say?  Ask before that marks the joins."""
+    if a.error or result.key_status(d.columns) is not None:
+        return False
+    return any(
+        s.reaches_output and j.cardinality in _FANOUT and j.severity == "warning" and _broken_side(s, j, d) is not None
+        for s in a.selects
+        for j in s.joins
+    )
 
 
 def _one_row_per(s: SelectInfo, d: Declared) -> bool:

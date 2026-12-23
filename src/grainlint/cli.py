@@ -80,6 +80,7 @@ def _analyze(
         manifest, options=_options(args), vars=variables, select=getattr(args, "select", None) or None,
         trust_unique_key=not getattr(args, "no_trust_unique_key", False),
         trust_constraints=getattr(args, "trust_constraints", False),
+        trust_documented_grain=getattr(args, "trust_documented_grain", False),
         assume_relations_exist=getattr(args, "assume_relations_exist", False),
         conventions=getattr(args, "conventions", None) or None,
         conservative_tests=getattr(args, "conservative_tests", False),
@@ -299,6 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-trust-unique-key", action="store_true",
                         help="do not take an incremental model's unique_key as the table's key unless the SQL proves it")  # fmt: skip
         sp.add_argument("--trust-constraints", action="store_true", help="treat model contract constraints as facts")
+        sp.add_argument("--trust-documented-grain", action="store_true",
+                        help="treat meta.grain, meta.primary_key and meta.unique_key that name columns as facts "
+                             "downstream; tests that rest on them are still kept")  # fmt: skip
         sp.add_argument("--conservative-tests", action="store_true",
                         help="count a unique test as redundant only when its proof rests on upstream tests, "
                              "not on the grain inferred from the SQL of an upstream table")  # fmt: skip
