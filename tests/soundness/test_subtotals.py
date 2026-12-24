@@ -97,6 +97,16 @@ def test_an_aggregate_that_is_never_null_stays_so():
     assert a.rel.props.notnull == {"n"}
 
 
+def test_parts_of_one_column_are_separate_grouping_columns(con):
+    sql = (
+        "select b % 2 as p, b // 2 as q, row_number() over (partition by b % 2, b // 2 order by sum(c)) as rn "
+        "from t group by rollup (1, 2)"
+    )
+    a = analyze(sql)
+    assert check_query(con, sql, a) == []
+    assert [k.cols for k in a.rel.keys] == [{"p", "q", "rn"}]
+
+
 def test_a_subquery_in_a_subtotal_is_reported_once():
     item = "(select max(x.c) from t x join t y on x.b = y.b)"
     a = analyze(f"select {item} as m, c from t group by rollup (1, 2)")

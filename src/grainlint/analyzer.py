@@ -2599,7 +2599,7 @@ class Analyzer:
             if isinstance(e, exp.Alias):
                 aliases.setdefault(norm(e.alias), i)
         ways: dict[str, tuple[str, int]] = {}  # term -> how the grouping names it
-        reads: dict[str, str] = {}  # input column -> the term that reads it
+        reads: dict[str, frozenset[str]] = {}  # term -> the input columns it reads
         stack = list(group.expressions)
         for kind in ("grouping_sets", "rollup", "cube"):
             nested = group.args.get(kind)
@@ -2635,8 +2635,15 @@ class Analyzer:
                     cols |= info.deps | scope.columns_of(info.deps)
                 if not cols:
                     return True  # a constant that is NULL in the subtotal rows
-                if ways.setdefault(term, way) != way or any(reads.setdefault(c, term) != term for c in cols):
+                if ways.setdefault(term, way) != way:
                     return True
+                for other, theirs in reads.items():
+                    # YEAR(d) next to MONTH(d) is fine: neither can be computed from the other
+                    if other != term and cols & theirs and (
+                        scope.full_terms or _bare(other) in term or _bare(term) in other
+                    ):  # fmt: skip
+                        return True
+                reads[term] = frozenset(cols)
             return False
         finally:
             scope.prefer_alias = False
@@ -3394,6 +3401,11 @@ def _per_row(lp: Props, rp: Props, l_wild: Sequence[str]) -> Props:
 
 #: the part of a UNION ALL's row identity that is not a column
 BRANCH = "<UNION ALL branch>"
+
+
+def _bare(term: str) -> str:
+    """The text of a term as it reads inside a larger expression."""
+    return term[1:-1] if term.startswith("(") else term
 
 
 def _positional(rel: RelType, cols: Sequence[str]) -> Props:

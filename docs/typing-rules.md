@@ -182,7 +182,8 @@ lost. Dependencies and NOT NULL facts are restricted to the selected columns.
                 aggregate such as COUNT(*) are claimed:
                 `SELECT b AS p, b AS q … GROUPING SETS ((2), (b))` groups by p and q separately, so
                 they are NULL in different rows. The same holds for a position next to a `*`, for
-                grouping by a constant, and for grouping by two expressions that read the same column.
+                grouping by a constant, and for grouping by an expression next to a
+                part of it (`b + 1` and `b`, but not YEAR(d) and MONTH(d)).
 
     T-ROWNUM    ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) AS rn   ⊢ strict key (P, rn)
     T-RANK      RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)    ⊢ strict key (P, rank)
