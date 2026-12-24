@@ -1,7 +1,7 @@
-"""A column selected twice under ROLLUP / CUBE / GROUPING SETS.
+"""Claims about grouping columns under ROLLUP / CUBE / GROUPING SETS.
 
-Named in two ways (by position, by alias, by column), it is grouped by twice: the two output
-columns are NULL in different rows, in PostgreSQL as in DuckDB.
+A column named in two ways (by position, by alias, by column) is grouped by twice: two output columns
+showing it are NULL in different rows, in PostgreSQL as in DuckDB.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ def con():
 
 
 def analyze(sql: str):
-    a = Analyzer(Catalog.from_dict({}), "duckdb").analyze(sql)
+    a = Analyzer(Catalog.from_dict({"t": {"columns": ["b", "c"]}}), "duckdb").analyze(sql)
     assert not a.error
     return a
 
@@ -64,6 +64,43 @@ def test_a_column_grouped_by_in_one_way_equals_its_copy(con, group):
     a = analyze(sql)
     assert check_query(con, sql, a) == []
     assert {frozenset(k.cols) for k in a.rel.keys} == {frozenset("p"), frozenset("q")}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # positions count the columns of the star
+        "select *, b as q from t group by grouping sets ((1, 2), (3, 2))",
+        "select distinct t.*, b as q from t group by rollup (1, 2, 3)",
+        # facts about the two grouping columns must not be combined
+        "select distinct on (p) b as p from t group by grouping sets ((1), (b)) having b is null",
+        "select b as p from t group by grouping sets ((p), (b)) having b is null "
+        "qualify row_number() over (partition by p order by p) = 1",
+        "select b as p, c as s from t group by grouping sets ((s, b), (c)) having b is not distinct from s and c is null",
+        # expressions over them
+        "select b as p, b + 1 as x, p + 1 as y from t group by grouping sets ((1), (2))",
+        "select b as p, b as q, p is null as x, q is null as y from t group by grouping sets ((p), (q))",
+        "select c as p, c + 1 as q, p + 1 as r from t group by grouping sets ((c), (q))",
+        # an expression that is not NULL says nothing of a column that the subtotal row made NULL
+        "select b as p, b + 1 as q from t group by grouping sets ((1), (2)) having b + 1 is not null",
+        "select b as p, b + 1 as q from t group by rollup (b + 1, b) having b + 1 = 3",
+        # a constant is NULL in the subtotal rows too
+        "select 1 as q, b as p from t group by grouping sets ((1, 2), (2)) having p is not distinct from q",
+    ],
+)
+def test_claims_hold(con, sql):
+    assert check_query(con, sql, analyze(sql)) == []
+
+
+def test_an_aggregate_that_is_never_null_stays_so():
+    a = analyze("select b as p, b as q, count(*) as n from t group by grouping sets ((1), (2))")
+    assert a.rel.props.notnull == {"n"}
+
+
+def test_a_subquery_in_a_subtotal_is_reported_once():
+    item = "(select max(x.c) from t x join t y on x.b = y.b)"
+    a = analyze(f"select {item} as m, c from t group by rollup (1, 2)")
+    assert len(a.selects) == 2  # the query and its subquery
 
 
 def test_the_nightly_seed_that_found_it():
