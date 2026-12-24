@@ -322,6 +322,8 @@ class _Scope:
         self.hidden: set[str] = set()  # right-hand USING columns omitted from *
         self.grouped = False
         self.subtotals = False  # GROUP BY ROLLUP / CUBE / GROUPING SETS
+        self.split = False  # subtotals in which one expression may be several grouping columns
+        self.counts: set[str] = set()  # aggregates over subtotals that are never NULL
         self.exploded = False  # a set-returning function in the SELECT list
         self.group_terms: frozenset[str] = frozenset()
         self.registered: set[str] = set()
@@ -1312,6 +1314,9 @@ class Analyzer:
         info = self._einfo_inner(scope, e, need_term)
         if info.node is None:
             info.node = e
+        if scope.subtotals and not info.is_col:
+            # evaluated before subtotal rows put NULL into the columns it reads: it says nothing of them
+            info.inj, info.strict_null = None, False
         if info.term is not None and not info.is_col:
             self._register(scope, info)
         return info
@@ -1757,6 +1762,7 @@ class Analyzer:
             scope.term_fds[term] = []
             if info.agg and info.null_free:
                 scope.props = scope.props.with_notnull([term])
+                scope.counts.add(term)
             return
         fds: list[FD] = []
         if info.agg:
@@ -2542,7 +2548,7 @@ class Analyzer:
                 if isinstance(g, (exp.Rollup, exp.Cube, exp.GroupingSets)):
                     keyed = False
                     continue
-                if isinstance(g, exp.Literal) and not g.is_string:
+                if isinstance(g, exp.Literal) and g.is_int:
                     idx = int(g.this) - 1
                     if 0 <= idx < len(sel.expressions):
                         g = _unwrap(sel.expressions[idx])
@@ -2565,6 +2571,7 @@ class Analyzer:
             scope.subtotals = True
             scope.epoch += 1
             scope.group_terms = gset
+            scope.split = group is not None and self._splits(scope, sel, group)
             return False
         old = scope.props
         wild = [f"{a}.*" for a in scope.sources]
@@ -2576,6 +2583,71 @@ class Analyzer:
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
         return False
+
+    def _splits(self, scope: _Scope, sel: exp.Select, group: exp.Expr) -> bool:
+        """Whether ROLLUP / CUBE / GROUPING SETS may group by one expression as if it were several columns.
+
+        In ``SELECT b AS p, b AS q ... GROUP BY GROUPING SETS ((2), (b))`` DuckDB and PostgreSQL group by
+        two columns: ``p`` is NULL in the rows of the first set, ``q`` in those of the second.  So "``b``"
+        no longer stands for one value per row, and no fact about it can be trusted.  Nor can one about
+        ``b + 1`` when it is grouped by next to ``b``: it may be the grouping column or computed from ``b``.
+        """
+        items = sel.expressions
+        starred = any(_is_star(e) for e in items)
+        aliases: dict[str, int] = {}
+        for i, e in enumerate(items):
+            if isinstance(e, exp.Alias):
+                aliases.setdefault(norm(e.alias), i)
+        ways: dict[str, tuple[str, int]] = {}  # term -> how the grouping names it
+        reads: dict[str, frozenset[str]] = {}  # term -> the input columns it reads
+        stack = list(group.expressions)
+        for kind in ("grouping_sets", "rollup", "cube"):
+            nested = group.args.get(kind)
+            stack += nested if isinstance(nested, list) else []
+        issues = len(self._an.issues)
+        scope.prefer_alias = True
+        try:
+            while stack:
+                g = _unwrap(stack.pop())
+                if isinstance(g, (exp.Rollup, exp.Cube, exp.GroupingSets, exp.Tuple)):
+                    stack += g.expressions
+                    continue
+                way = ("itself", 0)
+                if isinstance(g, exp.Literal) and g.is_int:
+                    if starred:
+                        return True  # positions count the columns the star expands to
+                    idx = int(g.this) - 1
+                    if not 0 <= idx < len(items):
+                        continue
+                    g, way = _unwrap(items[idx]), ("position", idx)
+                elif isinstance(g, exp.Column) and not g.table and norm(g.name) in aliases:
+                    idx = aliases[norm(g.name)]
+                    item = _unwrap(items[idx])
+                    if not (isinstance(item, exp.Column) and norm(item.name) == norm(g.name)):  # not ``t.b AS b``
+                        way = ("alias", idx)
+                        if item.find(exp.Query):
+                            g = item
+                # only the names of terms and columns: evaluating the expression would analyse its subqueries again
+                term = self._canon(scope, g)
+                cols: set[str] = set()
+                for c in g.find_all(exp.Column):
+                    info = self._column(scope, c)
+                    cols |= info.deps | scope.columns_of(info.deps)
+                if not cols:
+                    return True  # a constant that is NULL in the subtotal rows
+                if ways.setdefault(term, way) != way:
+                    return True
+                for other, theirs in reads.items():
+                    # YEAR(d) next to MONTH(d) is fine: neither can be computed from the other
+                    if other != term and cols & theirs and (
+                        scope.full_terms or _bare(other) in term or _bare(term) in other
+                    ):  # fmt: skip
+                        return True
+                reads[term] = frozenset(cols)
+            return False
+        finally:
+            scope.prefer_alias = False
+            del self._an.issues[issues:]
 
     def _double_counting(
         self, scope: _Scope, sel: exp.Select, group: frozenset[str], sinfo: SelectInfo | None = None
@@ -2716,9 +2788,15 @@ class Analyzer:
         extra: list[FD] = []
         visible: list[str] = []
         final: list[tuple[str, str]] = []
-        props = scope.props
+        props = Props() if scope.split else scope.props
         for name, out_term in outs:
             term = out_term
+            if scope.split:
+                # every column stands for itself; it still reads the same input columns
+                term = f"({term} as {name})"
+                scope.term_deps[term] = frozenset([out_term])
+                if out_term in scope.counts:
+                    props = props.with_notnull([term])
             if term in first:
                 dup = f"(={name})"
                 extra += [
@@ -3323,6 +3401,11 @@ def _per_row(lp: Props, rp: Props, l_wild: Sequence[str]) -> Props:
 
 #: the part of a UNION ALL's row identity that is not a column
 BRANCH = "<UNION ALL branch>"
+
+
+def _bare(term: str) -> str:
+    """The text of a term as it reads inside a larger expression."""
+    return term[1:-1] if term.startswith("(") else term
 
 
 def _positional(rel: RelType, cols: Sequence[str]) -> Props:
