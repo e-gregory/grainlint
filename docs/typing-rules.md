@@ -176,6 +176,9 @@ lost. Dependencies and NOT NULL facts are restricted to the selected columns.
 
     T-SUBTOTAL  GROUP BY ROLLUP / CUBE / GROUPING SETS: no key, no dependency, no constant and
                 no NOT NULL fact survives (subtotal rows put NULL into grouping columns)
+                a column selected twice equals its copy only if the grouping names it in one way:
+                `SELECT b AS p, b AS q … GROUPING SETS ((2), (b))` groups by p and q separately, so
+                nothing is claimed of either
 
     T-ROWNUM    ROW_NUMBER() OVER (PARTITION BY P ORDER BY …) AS rn   ⊢ strict key (P, rn)
     T-RANK      RANK / DENSE_RANK OVER (PARTITION BY P ORDER BY O)    ⊢ strict key (P, rank)

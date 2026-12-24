@@ -322,6 +322,8 @@ class _Scope:
         self.hidden: set[str] = set()  # right-hand USING columns omitted from *
         self.grouped = False
         self.subtotals = False  # GROUP BY ROLLUP / CUBE / GROUPING SETS
+        #: grouping terms that the subtotals name in more than one way (by position, alias or column)
+        self.split_terms: frozenset[str] = frozenset()
         self.exploded = False  # a set-returning function in the SELECT list
         self.group_terms: frozenset[str] = frozenset()
         self.registered: set[str] = set()
@@ -2565,6 +2567,7 @@ class Analyzer:
             scope.subtotals = True
             scope.epoch += 1
             scope.group_terms = gset
+            scope.split_terms = self._split_terms(scope, sel, group)
             return False
         old = scope.props
         wild = [f"{a}.*" for a in scope.sources]
@@ -2576,6 +2579,41 @@ class Analyzer:
         scope.group_terms = gset
         scope.props = _reduce(scope.props)
         return False
+
+    def _split_terms(self, scope: _Scope, sel: exp.Select, group: exp.Expr | None) -> frozenset[str]:
+        """Grouping expressions that ROLLUP / CUBE / GROUPING SETS name in more than one way.
+
+        In ``SELECT b AS p, b AS q ... GROUP BY GROUPING SETS ((2), (b))`` DuckDB and PostgreSQL group by
+        two columns, not one: ``p`` is NULL in the rows of the first set, ``q`` in those of the second.
+        """
+        if group is None:
+            return frozenset()
+        items = sel.expressions
+        aliases = {norm(e.alias) for e in items if isinstance(e, exp.Alias)}
+        ways: dict[str, set[tuple[str, str]]] = {}
+        stack = list(group.expressions)
+        for kind in ("grouping_sets", "rollup", "cube"):
+            nested = group.args.get(kind)
+            stack += nested if isinstance(nested, list) else []
+        scope.prefer_alias = True
+        while stack:
+            g = _unwrap(stack.pop())
+            if isinstance(g, (exp.Rollup, exp.Cube, exp.GroupingSets, exp.Tuple)):
+                stack += g.expressions
+                continue
+            way = ("column", "")
+            if isinstance(g, exp.Literal) and not g.is_string:
+                idx = int(g.this) - 1 if g.is_int else -1
+                if not 0 <= idx < len(items):
+                    continue
+                g, way = _unwrap(items[idx]), ("position", str(idx))
+            elif isinstance(g, exp.Column) and not g.table and norm(g.name) in aliases:
+                way = ("alias", norm(g.name))
+            term = self._einfo(scope, g, True).term
+            if term is not None:
+                ways.setdefault(term, set()).add(way)
+        scope.prefer_alias = False
+        return frozenset(t for t, w in ways.items() if len(w) > 1)
 
     def _double_counting(
         self, scope: _Scope, sel: exp.Select, group: frozenset[str], sinfo: SelectInfo | None = None
@@ -2719,6 +2757,9 @@ class Analyzer:
         props = scope.props
         for name, out_term in outs:
             term = out_term
+            if term in scope.split_terms:
+                # which of the grouping columns this one is depends on the engine: nothing is known of it
+                term = f"({term} as {name})"
             if term in first:
                 dup = f"(={name})"
                 extra += [
