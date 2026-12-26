@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, Literal
 
 from sqlglot import exp
@@ -291,6 +292,8 @@ class _Source:
     tables: frozenset[str] = frozenset()
     #: the CTE or subquery this reads, as the id of its query (None for a table)
     fid: int | None = None
+    #: the literals of a VALUES list
+    literals: frozenset[str] = frozenset()
 
     @property
     def open(self) -> bool:
@@ -598,6 +601,16 @@ def _all_differ(texts: Iterable[str | None]) -> bool:
     return len(kinds) <= 1 and len(set(keys)) == len(keys)
 
 
+def _bare_literal(e: exp.Expr) -> str | None:
+    """A literal's value without its type (``'-1'`` and ``-1`` alike), else ``None``. NULL is no value."""
+    text = _literal(e)
+    return None if text in (None, "NULL") else text.strip("'")
+
+
+def _literals(e: exp.Expr) -> frozenset[str]:
+    return frozenset(x for x in map(_bare_literal, e.walk()) if x is not None)
+
+
 def _func_name(e: exp.Expr) -> str:
     if isinstance(e, exp.Anonymous):
         return str(e.this).upper()
@@ -672,6 +685,8 @@ class Analyzer:
         self._cte_fids: list[dict[str, int]] = []
         self._fids = 0
         self._fid_stack: list[int] = [0]
+        #: query id -> per output column, the literals that the query itself writes into it
+        self._written: dict[int, tuple[frozenset[str], ...]] = {}
         self._last_fid = 0
         self._out_fid = 0
         self._flow: list[tuple[int, int]] = []
@@ -760,7 +775,9 @@ class Analyzer:
         if isinstance(node, exp.SetOperation):
             return self._setop(node, parent, name, kind)
         if isinstance(node, exp.Values):
-            return _values_rel(node)
+            rel = _values_rel(node)
+            self._record_written([_literals(node)] * len(rel.columns))
+            return rel
         if isinstance(node, exp.Table):
             scope = _Scope(parent)
             return self._source(node, scope).rel
@@ -889,6 +906,8 @@ class Analyzer:
                 q.passes = q.passes and q.fid != fid
         if rel.open or node.args.get("by_name"):
             self._an.setop_columns.pop(fid, None)
+            # the branches do not line up by position: any literal may be in any column
+            self._written[fid] = (frozenset().union(*self._written.get(fid, ())),) * len(rel.columns)
         else:
             self._an.setop_columns[fid] = rel.columns
         if kind != "branch":
@@ -979,6 +998,7 @@ class Analyzer:
                 or sel.args.get("connect") or sel.args.get("match")
             )  # fmt: skip
             self._lineage(scope, sel, sinfo)
+            self._record_written(self._written_columns(scope, sel, rel))
             if not sinfo.collapses:
                 self._flow += [(sinfo.fid, s.fid) for s in scope.sources.values() if s.fid is not None]
             if limit is not None and _limit_one(limit):
@@ -992,6 +1012,74 @@ class Analyzer:
         if kind != "branch" or sinfo.joins:
             self._an.selects.append(sinfo)
         return rel
+
+    def _record_written(self, cols: Sequence[frozenset[str]]) -> None:
+        """Add to the current query's columns; the branches of a set operation line up by position."""
+        fid = self._fid_stack[-1]
+        old = self._written.get(fid, ())
+        self._written[fid] = tuple(a | b for a, b in zip_longest(old, cols, fillvalue=frozenset()))
+
+    def _written_columns(self, scope: _Scope, sel: exp.Select, rel: RelType) -> list[frozenset[str]]:
+        items: dict[str, exp.Expr] = {}
+        for i, e in enumerate(sel.expressions):
+            if isinstance(e, exp.Alias) or e.output_name:
+                items.setdefault(norm(e.alias if isinstance(e, exp.Alias) else e.output_name), e)
+            else:
+                items.setdefault(f"_col_{i}", e)
+        replaced = [x for e in sel.expressions for star in e.find_all(exp.Star) for x in star.args.get("replace") or ()]
+        items.update({norm(x.alias): x for x in replaced if x.alias})
+        out = []
+        for c in rel.columns:
+            e = items.get(c)
+            out.append(self._literals_in(scope, e) if e is not None else self._literals_of(scope, scope.out_terms.get(c)))
+        return out
+
+    def _literals_of(self, scope: _Scope, term: str | None) -> frozenset[str]:
+        """The literals that the subqueries and CTEs of this query write into the columns ``term`` reads."""
+        out: frozenset[str] = frozenset()
+        for t in scope.columns_of([term] if term else []):
+            alias, _, name = t.partition(".")
+            src = scope.sources.get(alias)
+            if src is None:
+                continue
+            out |= src.literals
+            if src.fid is None:
+                continue
+            cols = self._written.get(src.fid, ())
+            if name in src.rel.columns and len(cols) == len(src.rel.columns):
+                out |= cols[src.rel.columns.index(name)]
+            else:
+                out = out.union(*cols)
+        return out
+
+    def _literals_in(self, scope: _Scope, e: exp.Expr, seen: frozenset[str] = frozenset()) -> frozenset[str]:
+        """The literals that the query itself makes a possible value of ``e``."""
+        e = _unwrap(e)
+        lit = _bare_literal(e)
+        if lit is not None:
+            return frozenset([lit])
+        if isinstance(e, exp.Column):
+            name = norm(e.name)
+            alias = scope.aliases.get(name) if not e.table and name not in seen else None
+            if alias is not None and not any(name in s.cols for s in scope.sources.values()):
+                return self._literals_in(scope, alias, seen | {name})
+            return self._literals_of(scope, self._column(scope, e).term)
+        parts: list[exp.Expr | None]
+        if isinstance(e, exp.Case):
+            parts = [*(i.args.get("true") for i in e.args.get("ifs") or ()), e.args.get("default")]
+        elif isinstance(e, exp.If):
+            parts = [e.args.get("true"), e.args.get("false")]
+        elif isinstance(e, (exp.Window, exp.Filter, exp.Nullif, exp.WithinGroup)):
+            parts = [e.this]  # not what it is partitioned, filtered or compared by
+        elif isinstance(e, exp.Query):
+            return frozenset()
+        elif isinstance(e, (exp.Binary, exp.Concat, exp.ConcatWs, exp.Predicate)) or (
+            isinstance(e, exp.Func) and _func_name(e) in _HASH_FUNCS
+        ):
+            return frozenset()  # a new value: only by accident one of the literals it is made of
+        else:
+            parts = list(e.iter_expressions())
+        return frozenset().union(*(self._literals_in(scope, p, seen) for p in parts if p is not None))
 
     def _lineage(self, scope: _Scope, sel: exp.Select, sinfo: SelectInfo) -> None:
         """Record where the output columns come from, for :mod:`grainlint.intent`."""
@@ -1168,7 +1256,9 @@ class Analyzer:
             return _mk_source(a, rel, "unnest", "unnest", frozenset())
         if isinstance(node, exp.Values):
             a = alias or fresh("values")
-            return _mk_source(a, named(_values_rel(node, col_names)), "values", "values", frozenset())
+            src = _mk_source(a, named(_values_rel(node, col_names)), "values", "values", frozenset())
+            src.literals = _literals(node)
+            return src
         if isinstance(node, exp.Paren):
             return self._source_inner(node.this, scope)
         self._issue("unsupported", f"unsupported FROM item {type(node).__name__}", node)
@@ -1466,6 +1556,8 @@ class Analyzer:
                 and kids[1].const not in (None, "NULL")
                 and kids[0].inj == "strict"
                 and self._assume("coalesce")
+                # the literal cannot be taken for a value that never occurs where the query wrote it there itself
+                and (kids[0].null_free or _bare_literal(args[1]) not in self._literals_in(scope, args[0]))
             ):
                 inj = "strict"
                 assumptions = kids[0].assumptions | frozenset(["assume:coalesce"])
@@ -3074,7 +3166,7 @@ def _conventional(src: _Source, conventions: Conventions) -> _Source:
     return (
         src
         if rel is src.rel
-        else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables, src.fid)
+        else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables, src.fid, src.literals)
     )
 
 
