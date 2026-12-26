@@ -140,7 +140,7 @@ For an expression `e` over columns `X`:
   `assume:coalesce` is not made where the query itself writes the sentinel into `x`: if a CTE or
   subquery has `COALESCE(id, -1) AS k` (or `-1` in a CASE, a UNION branch or VALUES) and `k` can
   be NULL again after an outer join or a subtotal, `COALESCE(k, -1)` merges the two. This is seen
-  within one statement, not across models.
+  within one statement, not across models, and not through a CTE that only a scalar subquery reads.
 
   A concatenation that returns NULL when a part is NULL (`||`, and `CONCAT` in BigQuery,
   Snowflake, Trino, Spark, MySQL) is injective only where it is non-NULL, so its key is lax

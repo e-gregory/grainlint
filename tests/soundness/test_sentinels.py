@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import duckdb
 import pytest
 
@@ -54,6 +56,47 @@ def test_a_sentinel_the_query_wrote_itself_can_collide(con, source, wrapped):
 
 
 @pytest.mark.parametrize(
+    "written, sentinel",
+    [
+        ("-1", "cast(-1 as bigint)"),
+        ("cast(-1 as bigint)", "-1"),
+        ("-1", "-1.0"),
+        ("-1", "'-1'::int"),
+        ("-1", "s"),
+        ("(select -1)", "-1"),
+    ],
+)
+def test_the_sentinel_may_be_spelled_differently(con, written, sentinel):
+    sql = (
+        f"with z as (select y.k from u left join (select coalesce(b, {written}) as k, c from t) y on y.c = u.d) "
+        f"select distinct k, coalesce(k, {sentinel}) as x from z cross join (select -1 as s)"
+    )
+    a = analyze(sql)
+    assert check_query(con, sql, a) == []
+    assert not any(k.cols == {"x"} for k in a.rel.keys)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "with recursive z as (select -1 as a, cast(null as int) as k, 0 as n "
+        "union all select k, a, n + 1 from z where n < 1)",
+        "with z as (select k from unnest([-1, null, 2]) as q(k))",
+    ],
+)
+def test_other_ways_to_write_a_sentinel(con, source):
+    sql = f"{source} select distinct k, coalesce(k, -1) as x from z"
+    assert check_query(con, sql, analyze(sql)) == []
+
+
+def test_a_long_chain_of_aliases_is_followed_once_each():
+    chain = ", ".join(f"case when c = {i} then a{i - 1} else a{i - 1} end as a{i}" for i in range(1, 19))
+    start = time.process_time()
+    analyze(f"select b as a0, {chain} from t")
+    assert time.process_time() - start < 1.5  # it doubles with every alias when each reference is followed
+
+
+@pytest.mark.parametrize(
     "source, wrapped",
     [
         ("select b as k from t", "coalesce(k, -1)"),
@@ -61,6 +104,10 @@ def test_a_sentinel_the_query_wrote_itself_can_collide(con, source, wrapped):
         (f"select z.k from u left join ({INNER}) z on z.c = u.d", "coalesce(k, -2)"),
         ("select b as k, coalesce(c, -1) as o from t", "coalesce(k, -1)"),
         (INNER, "coalesce(k, -1)"),
+        # a literal that is no value of the column
+        ("select cast(b as numeric(38, 0)) as k from t", "coalesce(k, 0)"),
+        ("select round(b, 0) as k from t group by 1", "coalesce(k, 0)"),
+        ("select k from (values (1, 0), (2, 1), (null, 2)) v(k, o)", "coalesce(k, 0)"),
         # dbt_utils.generate_surrogate_key over a surrogate key: a hash is not its sentinel
         (
             "select z.k from u left join (select md5(coalesce(cast(b as varchar), '_null_')) as k, c from t) z "
