@@ -24,7 +24,10 @@ def con():
 
 
 def analyze(sql: str):
-    cat = {"t": {"columns": ["b", "c"], "unique": [["b"]]}, "u": {"columns": ["d"], "primary_key": ["d"]}}
+    cat: dict[str, dict[str, object]] = {
+        "t": {"columns": ["b", "c"], "unique": [["b"]]},
+        "u": {"columns": ["d"], "primary_key": ["d"]},
+    }
     a = Analyzer(Catalog.from_dict(cat), "duckdb").analyze(sql)
     assert not a.error
     return a
@@ -79,8 +82,10 @@ def test_the_sentinel_may_be_spelled_differently(con, written, sentinel):
 @pytest.mark.parametrize(
     "source",
     [
-        "with recursive z as (select -1 as a, cast(null as int) as k, 0 as n "
-        "union all select k, a, n + 1 from z where n < 1)",
+        (
+            "with recursive z as (select -1 as a, cast(null as int) as k, 0 as n "
+            "union all select k, a, n + 1 from z where n < 1)"
+        ),
         "with z as (select k from unnest([-1, null, 2]) as q(k))",
     ],
 )
@@ -110,8 +115,10 @@ def test_a_long_chain_of_aliases_is_followed_once_each():
         ("select k from (values (1, 0), (2, 1), (null, 2)) v(k, o)", "coalesce(k, 0)"),
         # dbt_utils.generate_surrogate_key over a surrogate key: a hash is not its sentinel
         (
-            "select z.k from u left join (select md5(coalesce(cast(b as varchar), '_null_')) as k, c from t) z "
-            "on z.c = u.d",
+            (
+                "select z.k from u left join (select md5(coalesce(cast(b as varchar), '_null_')) as k, c from t) z "
+                "on z.c = u.d"
+            ),
             "md5(coalesce(cast(k as varchar), '_null_'))",
         ),
     ],

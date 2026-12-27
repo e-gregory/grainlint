@@ -4,10 +4,10 @@ versions may not gain warnings. See ``bench.py`` for the verdicts and ``README.m
 After an intended change, ``python -m tests.replay --update`` rewrites ``expected.json``; the
 scorecard is printed at the end of the pytest run.
 
-The whole benchmark takes about 30 s on four cores and several minutes on a two-core CI runner,
-and CI runs the fast tests on three Pythons. So under CI only Python 3.12 runs it whole; the
-others run the *quick* subset: the default configuration, without the five cases that type a
-large upstream project. ``GRAINLINT_REPLAY=full`` or ``quick`` overrides the choice.
+The whole benchmark takes several minutes on a CI runner, so CI runs it once, in a job of its own
+(``GRAINLINT_REPLAY=full``). The jobs that run all fast tests on three Pythons take the *quick*
+subset (``GRAINLINT_REPLAY=quick``): the default configuration, without the five cases that type a
+large upstream project. Without the variable the whole benchmark runs.
 
 The Spellbook and Cal-ITP cases need SQL that ``python -m tests.replay.upstream`` downloads. Without
 it they are left out, except under CI or with ``GRAINLINT_REPLAY`` set, where that is a failure.
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -30,9 +29,7 @@ if TYPE_CHECKING:
 
 CASES = bench.load_cases()
 RUNNABLE = [c for c in CASES if bench.available(c)]
-FULL = os.environ.get("GRAINLINT_REPLAY") == "full" or (
-    os.environ.get("GRAINLINT_REPLAY") != "quick" and (not os.environ.get("CI") or sys.version_info[:2] == (3, 12))
-)
+FULL = os.environ.get("GRAINLINT_REPLAY") != "quick"
 
 
 @pytest.fixture(scope="module")

@@ -58,7 +58,9 @@ def test_one_output_column_may_be_null_where_having_says_it_is_not(con):
     assert "q" not in a.rel.props.notnull
 
 
-@pytest.mark.parametrize("group", ["rollup (b, c)", "grouping sets ((b), (t.b), ())", "grouping sets ((2), ())", "1, 2"])
+@pytest.mark.parametrize(
+    "group", ["rollup (b, c)", "grouping sets ((b), (t.b), ())", "grouping sets ((2), ())", "1, 2"]
+)
 def test_a_column_grouped_by_in_one_way_equals_its_copy(con, group):
     sql = f"select distinct b as p, b as q from t group by {group}"
     a = analyze(sql)
@@ -74,8 +76,10 @@ def test_a_column_grouped_by_in_one_way_equals_its_copy(con, group):
         "select distinct t.*, b as q from t group by rollup (1, 2, 3)",
         # facts about the two grouping columns must not be combined
         "select distinct on (p) b as p from t group by grouping sets ((1), (b)) having b is null",
-        "select b as p from t group by grouping sets ((p), (b)) having b is null "
-        "qualify row_number() over (partition by p order by p) = 1",
+        (
+            "select b as p from t group by grouping sets ((p), (b)) having b is null "
+            "qualify row_number() over (partition by p order by p) = 1"
+        ),
         "select b as p, c as s from t group by grouping sets ((s, b), (c)) having b is not distinct from s and c is null",
         # expressions over them
         "select b as p, b + 1 as x, p + 1 as y from t group by grouping sets ((1), (2))",

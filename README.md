@@ -502,7 +502,7 @@ The tests are layered, each layer checking the one below it from further away:
 
 `GRAINLINT_UPDATE_GOLDEN=1 pytest tests/corpus` regenerates the golden file after an
 intended change. CI (`.github/workflows/ci.yml`) runs the fast layers on three Python
-versions (the replay benchmark among them), the dbt and browser layers in their own jobs, the
+versions, the whole replay benchmark and the dbt and browser layers in their own jobs, the
 linters, and nightly a fuzz run with fresh seeds and the real-data build.
 
 ## Linting and type checking
