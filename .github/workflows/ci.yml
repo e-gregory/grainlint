@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main] # other branches run once, as pull requests
   pull_request:
   workflow_dispatch:
   schedule:
@@ -35,6 +35,22 @@ jobs:
       - run: pytest -m "not slow and not browser" -q
         env:
           HYPOTHESIS_PROFILE: ci
+          GRAINLINT_REPLAY: quick # the whole benchmark is the replay job
+
+  # The replay benchmark in full: every real bug, every configuration.
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: python -m tests.replay.upstream
+      - run: pytest tests/replay -q
+        env:
+          GRAINLINT_REPLAY: full
 
   # The dbt fixture project is parsed and built with dbt-duckdb; grainlint's verdicts
   # are compared with what `dbt build` found in the data.

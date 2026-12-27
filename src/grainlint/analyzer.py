@@ -382,7 +382,17 @@ class _Scope:
 
 
 #: functions that can return any of their arguments; the others are followed through their first one
-_ANY_ARGUMENT = (exp.Coalesce, exp.Greatest, exp.Least, exp.Lag, exp.Lead, exp.Nvl2, exp.Anonymous, exp.UDTF, exp.Explode)
+_ANY_ARGUMENT = (
+    exp.Coalesce,
+    exp.Greatest,
+    exp.Least,
+    exp.Lag,
+    exp.Lead,
+    exp.Nvl2,
+    exp.Anonymous,
+    exp.UDTF,
+    exp.Explode,
+)
 
 _HASH_FUNCS = {
     "MD5", "MD5_HEX", "MD5_BINARY", "MD5_NUMBER_LOWER64", "MD5_NUMBER_UPPER64", "SHA", "SHA1", "SHA1_HEX",
@@ -1045,7 +1055,8 @@ class Analyzer:
         """Add to the current query's columns; the branches of a set operation line up by position."""
         fid = self._fid_stack[-1]
         old = self._written.get(fid, ())
-        self._written[fid] = tuple(a | b for a, b in zip_longest(old, cols, fillvalue=frozenset()))
+        nothing: frozenset[str] = frozenset()
+        self._written[fid] = tuple(a | b for a, b in zip_longest(old, cols, fillvalue=nothing))
 
     def _written_columns(self, scope: _Scope, sel: exp.Select, rel: RelType) -> list[frozenset[str]]:
         items: dict[str, exp.Expr] = {}
@@ -1059,7 +1070,9 @@ class Analyzer:
         out = []
         for c in rel.columns:
             e = items.get(c)
-            out.append(self._literals_in(scope, e) if e is not None else self._literals_of(scope, scope.out_terms.get(c)))
+            out.append(
+                self._literals_in(scope, e) if e is not None else self._literals_of(scope, scope.out_terms.get(c))
+            )
         return out
 
     def _literals_of(self, scope: _Scope, term: str | None) -> frozenset[str]:
@@ -1083,9 +1096,10 @@ class Analyzer:
         expanded: set[str] = set()  # SELECT aliases: once each, however often they are referred to
         todo: list[exp.Expr | None] = [e]
         while todo:
-            e = _unwrap(todo.pop())
-            if e is None or isinstance(e, exp.DataType):
+            item = todo.pop()
+            if item is None or isinstance(item, exp.DataType):
                 continue
+            e = _unwrap(item)
             lit = _bare_literal(e)
             if lit is not None:
                 out.add(lit)
@@ -3208,7 +3222,9 @@ def _conventional(src: _Source, conventions: Conventions) -> _Source:
     return (
         src
         if rel is src.rel
-        else _Source(src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables, src.fid, src.literals)
+        else _Source(
+            src.alias, rel, dict.fromkeys(rel.all_columns()), src.name, src.kind, src.tables, src.fid, src.literals
+        )
     )
 
 
